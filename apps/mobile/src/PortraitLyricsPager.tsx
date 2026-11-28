@@ -1,4 +1,6 @@
 import { KaraokeText } from "./KaraokeText";
+import { LyricsDisplayControls } from "./LyricsDisplayControls";
+import { useNavigationPreferences } from "./navigation-preferences";
 import React from "react";
 import { ActivityIndicator, Animated, Image, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions, type ViewProps, type StyleProp, type TextStyle } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -20,12 +22,13 @@ export function LyricsGestureBoundary({ children, ...props }: ViewProps) {
 /** Metadata shares the lyric page backdrop; no separate rectangular panel. */
 export function LyricsTrackHeader({ player: p }: { player: PlayerProps }) {
   const uri = p.metadata.coverUri || "", [failedUri, setFailedUri] = React.useState("");
-  return <View testID="lyrics-track-header" pointerEvents="none" style={styles.trackHeader}>
+  return <View testID="lyrics-track-header" pointerEvents="box-none" style={styles.trackHeader}>
     {uri && failedUri !== uri ? <Image testID="lyrics-track-artwork" source={{ uri }} resizeMode="cover" onError={() => setFailedUri(uri)} style={styles.trackArtwork} /> : <View style={[styles.trackArtwork, styles.trackPlaceholder]}><Text style={{ color: "rgba(255,255,255,.65)", fontSize: 24 }}>♪</Text></View>}
-    <View style={{ flex: 1, minWidth: 0 }}>
+    <View pointerEvents="none" style={{ flex: 1, minWidth: 0 }}>
       <Text testID="lyrics-track-title" numberOfLines={1} style={styles.trackTitle}>{p.metadata.title || p.fileName || "未知歌曲"}</Text>
       <Text testID="lyrics-track-artist" numberOfLines={1} style={styles.trackArtist}>{p.metadata.artist || "未知歌手"}</Text>
     </View>
+    <LyricsGestureBoundary style={{ flexShrink: 0 }}><LyricsDisplayControls /></LyricsGestureBoundary>
   </View>;
 }
 
@@ -57,6 +60,7 @@ export function LyricsBackdrop({ visible, artworkUri, backgroundColor }: { visib
 }
 
 export function LyricsPanel({ player: p, active, compact = false }: { player: PlayerProps; active: boolean; compact?: boolean }) {
+  const { lyricsShowTranslation, lyricsShowRomanization } = useNavigationPreferences();
   const lyrics = useTrackLyrics({ uri: p.selectedUri, metadataLyrics: p.metadata.lyrics, active, attach: p.attachLyrics });
   const document = React.useMemo(() => lyrics.document ? lyricPresentationDocument(lyrics.document) : null, [lyrics.document]);
   const speakerAlignments = React.useMemo(() => document ? lyricSpeakerAlignments(document) : new Map(), [document]);
@@ -68,8 +72,7 @@ export function LyricsPanel({ player: p, active, compact = false }: { player: Pl
     p.seekTo(Math.max(0, Math.min(line.startMs, Math.max(0, p.durationMs - 1))));
   };
   const renderLyricText = (line: LyricLine, sounding: boolean, testID: string, style: StyleProp<TextStyle>) => {
-    const wordsMatch = line.words.length > 0 && line.words.map(word => word.text).join("").replace(/\s+/g, " ").trim() === line.text.replace(/\s+/g, " ").trim();
-    return sounding && wordsMatch ? <KaraokeText testID={testID} line={line} positionMs={p.positionMs} playing={p.playing && !p.paused && !disabled} active={active} style={style} />
+    return sounding && line.words.length > 0 ? <KaraokeText testID={testID} line={line} positionMs={p.positionMs} playing={p.playing && !p.paused && !disabled} active={active} style={style} />
       : <Text testID={testID} style={style}>{line.text || "♪"}</Text>;
   };
   const clock = (ms: number) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
@@ -80,18 +83,18 @@ export function LyricsPanel({ player: p, active, compact = false }: { player: Pl
         const sounding = document.timed && p.positionMs >= line.startMs && p.positionMs < line.endMs;
         const tappable = document.timed && !!p.seekTo && !disabled && p.durationMs > 0;
         const alignment = { textAlign: line.agentIds?.length === 1 ? speakerAlignments.get(line.agentIds[0]!) ?? "left" : "left" };
-        const secondary = [line.translation, line.romanization].filter(Boolean).join("\n");
+        const secondary = [lyricsShowTranslation ? line.translation : undefined, lyricsShowRomanization ? line.romanization : undefined].filter(Boolean).join("\n");
         const supporting = line.vocal === "background" || line.vocal === "chorus";
         return <Pressable key={line.id} testID={`lyric-line-${i}`} accessibilityRole={tappable ? "button" : "text"} accessibilityLabel={line.text ? `${line.text}${tappable ? `，跳转到 ${clock(line.startMs)}` : ""}` : "间奏"} accessibilityState={{ disabled: !tappable, selected: sounding }} disabled={!tappable} onPress={() => seek(line)} onLayout={e => follow.onLineLayout(i, e.nativeEvent.layout.y)} style={({ pressed }) => [styles.line, compact && styles.compactLine, compact && i === 0 && { paddingTop: 0 }, { opacity: pressed ? .55 : 1 }]}>
           {renderLyricText(line, sounding, `lyric-text-${i}`, [supporting ? styles.backingText : styles.lineText, alignment, { color: sounding || !document.timed ? "#ffffff" : "rgba(255,255,255,.38)" }])}
-          {!!secondary && <Text testID={line.translation ? `lyric-translation-${i}` : `lyric-romanization-${i}`} style={[styles.translation, supporting && styles.backingTranslation, alignment, { color: sounding ? "rgba(255,255,255,.8)" : "rgba(255,255,255,.35)" }]}>{secondary}</Text>}
+          {!!secondary && <Text testID={lyricsShowTranslation && line.translation ? `lyric-translation-${i}` : `lyric-romanization-${i}`} style={[styles.translation, supporting && styles.backingTranslation, alignment, { color: sounding ? "rgba(255,255,255,.8)" : "rgba(255,255,255,.35)" }]}>{secondary}</Text>}
           {line.background?.map((backing, n) => {
             const singing = p.positionMs >= backing.startMs && p.positionMs < backing.endMs;
-            const secondary = [backing.translation, backing.romanization].filter(Boolean).join("\n");
+            const secondary = [lyricsShowTranslation ? backing.translation : undefined, lyricsShowRomanization ? backing.romanization : undefined].filter(Boolean).join("\n");
             return <Pressable key={backing.id || n} testID={`lyric-backing-${i}-${n}`} accessibilityRole={tappable ? "button" : "text"} accessibilityLabel={`${backing.text}${tappable ? `，跳转到 ${clock(backing.startMs)}` : ""}`} accessibilityState={{ disabled: !tappable, selected: singing }} disabled={!tappable}
               onPress={event => { event.stopPropagation(); seek(backing); }} style={{ paddingTop: 10, minHeight: 44 }}>
               {renderLyricText(backing, singing, `lyric-backing-text-${i}-${n}`, [styles.backingText, alignment, { color: singing ? "#ffffff" : "rgba(255,255,255,.38)" }])}
-              {!!secondary && <Text testID={backing.translation ? `lyric-backing-translation-${i}-${n}` : `lyric-backing-romanization-${i}-${n}`} style={[styles.translation, styles.backingTranslation, alignment, { color: singing ? "rgba(255,255,255,.8)" : "rgba(255,255,255,.35)" }]}>{secondary}</Text>}
+              {!!secondary && <Text testID={lyricsShowTranslation && backing.translation ? `lyric-backing-translation-${i}-${n}` : `lyric-backing-romanization-${i}-${n}`} style={[styles.translation, styles.backingTranslation, alignment, { color: singing ? "rgba(255,255,255,.8)" : "rgba(255,255,255,.35)" }]}>{secondary}</Text>}
             </Pressable>;
           })}
         </Pressable>;
@@ -120,7 +123,7 @@ export function PortraitLyricsPager({ player, enabled, visible, children, playba
           {children}
         </PlaybackView>
         <View accessibilityElementsHidden={swipe.page !== 1} importantForAccessibility={swipe.page === 1 ? "auto" : "no-hide-descendants"} style={{ width, flexShrink: 0, height: "100%", paddingTop: lyricsInset }}>
-          <View testID="lyrics-page-header" style={{ position: "absolute", top: 0, left: 0, right: 0, height: headerInset }}><LyricsTrackHeader player={player} /></View>
+          <View testID="lyrics-page-header" pointerEvents="box-none" style={{ position: "absolute", top: 0, left: 0, right: 0, height: headerInset }}><LyricsTrackHeader player={player} /></View>
           <LyricsPanel key={player.selectedUri} player={player} active={enabled && visible && swipe.page === 1} />
         </View>
       </Animated.View>

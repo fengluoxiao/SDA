@@ -20,6 +20,22 @@ test('timed text maps whitespace and Unicode to the original displayed paragraph
  const ranges=karaokeWordRanges(line);assert.deepEqual(ranges.map(r=>line.text.slice(r.from,r.to)),['風 ','😀 ','hello']);
  assert.deepEqual(karaokeWordRanges({...line,text:'different text'}),[]);
 });
+test('TTML word spans separated by untimed spaces retain their original timings and glyph positions',()=>{
+ const document=lyrics.parseLyrics({text:'<tt xmlns:itunes="http://music.apple.com/lyric"><body><p begin="1.0" end="4.0"><span begin="1.0" end="2.0">We</span> <span begin="2.0" end="3.0">start</span> <span begin="3.0" end="4.0">here.</span></p></body></tt>'});
+ const line=document.lines[0],ranges=karaokeWordRanges(line);
+ assert.equal(line.text,'We start here.');
+ assert.deepEqual(ranges.map(r=>line.text.slice(r.from,r.to)),['We','start','here.']);
+ assert.deepEqual(ranges.map(r=>[r.startMs,r.endMs]),[[1000,2000],[2000,3000],[3000,4000]]);
+ assert.equal(karaokeFraction(ranges[1].startMs,ranges[1].endMs,2500),.5);
+});
+
+test('untimed whitespace between words maps mixed scripts and emoji without altering the displayed paragraph',()=>{
+ const line={text:'風\u00a0😀\tlet’s  go',words:[{text:'風',startMs:0,endMs:500},{text:'😀',startMs:500,endMs:1000},{text:'let’s',startMs:1000,endMs:1500},{text:'go',startMs:1500,endMs:2000}]};
+ const ranges=karaokeWordRanges(line);
+ assert.deepEqual(ranges.map(r=>line.text.slice(r.from,r.to)),['風','😀','let’s','go']);
+ assert.deepEqual(karaokeWordRanges({...line,text:'風 😀 let’s stop'}),[]);
+});
+
 test('actual native glyph widths position the reveal correctly for proportional fonts and right-aligned singers',()=>{
  const ranges=[{from:0,to:1,startMs:0,endMs:1000},{from:1,to:2,startMs:1000,endMs:2000}],lines=[{text:'Wi',x:76,y:0,width:24,height:40}];
  const pending=karaokeLayout('Wi',ranges,lines,{});assert.deepEqual(pending.requests,[{id:'0:1',text:'W'}]);assert.deepEqual(pending.pieces,[]);

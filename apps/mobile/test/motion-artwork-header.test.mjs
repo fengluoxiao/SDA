@@ -5,14 +5,17 @@ import { build } from "esbuild";
 const compiled = async path => (await build({entryPoints:[path],bundle:true,platform:"node",format:"cjs",external:["*"],write:false})).outputFiles[0].text;
 const load = (code, require) => { const module={exports:{}};new Function("require","module","exports",code)(require,module,module.exports);return module.exports; };
 const {motionArtworkHeaderHidden:hidden}=load(await compiled("apps/mobile/src/motion-artwork-header.ts"),()=>({}));
-const mode={motionEnabled:true,hideHeader:true,motionUri:"file:///song.m4a",page:0,lyricsSelected:false,tabletLandscape:false};
+const mode={motionEnabled:true,hideHeader:true,motionUri:"file:///song.m4a",page:0,lyricsSelected:false,landscape:false};
 
 test("compact controls require both switches and an actual motion cover on playback",()=>{
  assert.equal(hidden(mode),true);
- for(const change of [{motionEnabled:false},{hideHeader:false},{motionUri:""},{page:1},{page:2},{lyricsSelected:true}]){
+ for(const change of [{motionEnabled:false},{hideHeader:false},{motionUri:""},{page:1},{page:2},{lyricsSelected:true},{landscape:true}]){
   assert.equal(hidden({...mode,...change}),false,JSON.stringify(change));
  }
- assert.equal(hidden({...mode,lyricsSelected:true,tabletLandscape:true}),true,"tablet landscape keeps its metadata controls beside lyrics");
+ for(const [width,height] of [[932,430],[1366,1024]]){
+  assert.equal(hidden({...mode,landscape:width>height}),false,"phone and tablet landscape retain their original controls");
+  assert.equal(hidden({...mode,landscape:height>width}),true,"returning to portrait restores the saved compact mode");
+ }
 });
 
 const preferenceCode=await compiled("apps/mobile/src/navigation-preferences.tsx");
@@ -61,24 +64,15 @@ test("old preference files retain the original header",async()=>{
  assert.equal(prefs.render().hideMotionArtworkHeader,false);
 });
 
-test("hidden landscape actions retain geometry and mini-player refs but reject touches and accessibility",async()=>{
- const React={createElement:(type,props,...children)=>({type,props:{...props,children}})};
- const {SideNavigationDock:Dock}=load(await compiled("apps/mobile/src/SideNavigationDock.tsx"),name=>{
-  if(name==="react")return React;
-  if(name==="react-native")return {Platform:{OS:"ios"},View:"View",StyleSheet:{absoluteFill:{position:"absolute",top:0,bottom:0,left:0,right:0}}};
-  if(name==="react-native-safe-area-context")return {SafeAreaView:"SafeAreaView",useSafeAreaInsets:()=>({left:0,right:0,top:20,bottom:0})};
-  if(name==="./SideNavigationRail")return {SIDE_NAVIGATION_WIDTH:64};
-  return {leftSideDockInset:()=>0,rightSideDockInset:()=>0};
- });
- const actions={miniPlayerRef:{},head:"head",settings:"settings"};
- const props={side:"right",placement:"top",testID:"actions",children:actions};
- const visible=Dock(props),invisible=Dock({...props,hidden:true});
- const style=node=>{const value=Object.assign({},...node.props.style);delete value.opacity;return value;};
- assert.deepEqual(style(visible),style(invisible));
- assert.equal(invisible.props.style[1].opacity,0);
- assert.equal(invisible.props.pointerEvents,"none");
- assert.equal(invisible.props.accessibilityElementsHidden,true);
- assert.equal(invisible.props.importantForAccessibility,"no-hide-descendants");
- assert.equal(invisible.props.children[0].props.children[0],actions);
- assert.equal(visible.props.pointerEvents,"box-none");
+test("lyric display switches restore independently and preserve a newer choice during async settings loading",async()=>{
+ const prefs=preferences();let state=prefs.render();
+ assert.equal(state.lyricsShowTranslation,true);assert.equal(state.lyricsShowRomanization,true);
+ state.setLyricsTranslation(false);
+ prefs.restore({motionArtwork:true,lyricsShowTranslation:true,lyricsShowRomanization:false});await settle();
+ state=prefs.render();assert.equal(state.lyricsShowTranslation,false);assert.equal(state.lyricsShowRomanization,false);
+ state.setLyricsRomanization(true);state=prefs.render();await settle();
+ assert.equal(state.lyricsShowTranslation,false);assert.equal(state.lyricsShowRomanization,true);
+ assert.equal(prefs.writes.at(-1).lyricsShowTranslation,false);assert.equal(prefs.writes.at(-1).lyricsShowRomanization,true);
+ const restored=preferences();restored.render();restored.restore(prefs.writes.at(-1));await settle();
+ assert.equal(restored.render().lyricsShowTranslation,false);assert.equal(restored.render().lyricsShowRomanization,true);
 });

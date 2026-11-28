@@ -23,8 +23,12 @@ assert build["packagingMode"] == "device-package-only"
 assert build["testsExecuted"] is False
 assert build["motionArtworkBackdropColorPolicy"] == "source-color-blur-v1"
 assert build["motionArtworkPlaybackPolicy"] == "native-forward-loop-v1"
-assert build["motionArtworkHeaderPolicy"] == "optional-track-head-v1"
+assert build["motionArtworkHeaderPolicy"] == "portrait-track-head-v2"
 assert build["motionArtworkHideHeaderDefault"] is False
+assert build["lyricWhitespacePolicy"] == "untimed-span-spaces-v1"
+assert build["lyricDisplayControlsPolicy"] == "independent-annotations-v1"
+assert build["lyricRomanizationDefaultEnabled"] is True
+assert build["lyricTranslationDefaultEnabled"] is True
 assert build["spatialPresentationAlgorithm"] == "microturn-precedence-envelopment-v1"
 assert build["spatialPresentationPersistentAudioCache"] is False
 assert build["nativeDispatchStackRegression"]["passed"] is False
@@ -43,7 +47,7 @@ for name in ("MotionArtworkBackdrop.swift", "SdaMotionArtworkModule.swift"):
     relative = "apps/mobile/modules/sda-core/ios/" + name
     assert build["sources"][relative] == hashlib.sha256((root / relative).read_bytes()).hexdigest(), relative
 
-for name in ("IOSPlayer.tsx", "IOSNativeSettings.tsx", "AndroidSettings.tsx", "navigation-preferences.tsx", "SideNavigationDock.tsx", "motion-artwork-header.ts"):
+for name in ("IOSPlayer.tsx", "IOSNativeSettings.tsx", "AndroidSettings.tsx", "navigation-preferences.tsx", "SideNavigationDock.tsx", "motion-artwork-header.ts", "PortraitLyricsPager.tsx", "LyricsDisplayControls.tsx", "lyric-karaoke.ts", "AndroidSymbol.tsx"):
     relative = "apps/mobile/src/" + name
     assert build["sources"][relative] == hashlib.sha256((root / relative).read_bytes()).hexdigest(), relative
 

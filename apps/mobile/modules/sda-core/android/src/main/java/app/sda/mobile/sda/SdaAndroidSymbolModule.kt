@@ -59,6 +59,8 @@ class SdaAndroidSymbolView(context: Context, appContext: AppContext) : ExpoView(
                     "speaker.fill" -> Icons.Default.VolumeDown
                     "speaker.wave.2.fill" -> Icons.Default.VolumeUp
                     "person.crop.circle", "person.crop.circle.fill" -> Icons.Default.AccountCircle
+                    "textformat.abc" -> Icons.Default.Abc
+                    "translate" -> Icons.Default.Translate
                     "gearshape" -> Icons.Default.Settings
                     "chevron.left" -> Icons.Default.ChevronLeft
                     "arrow.left" -> Icons.AutoMirrored.Filled.ArrowBack

@@ -7,6 +7,6 @@ const NativeSymbol = Platform.OS === "android" && (globalThis as any).expo?.modu
   ? (requireNativeView as unknown as <P>(name: string) => React.ComponentType<P>)<SymbolProps>("SdaAndroidSymbol") : null;
 export function AndroidSymbol({ name, color, size = 24 }: { name: string; color: string; size?: number }) {
   return <View pointerEvents="none" accessible={false} importantForAccessibility="no-hide-descendants" style={{ width: size + 4, height: size + 4, alignItems: "center", justifyContent: "center" }}>
-    {NativeSymbol ? <NativeSymbol name={name} tint={color} pointerEvents="none" style={{ width: size, height: size }} /> : <Text style={{ color, fontSize: size }}>{name === "pause.fill" ? "Ⅱ" : name === "play.fill" ? "▶" : "•"}</Text>}
+    {NativeSymbol ? <NativeSymbol name={name} tint={color} pointerEvents="none" style={{ width: size, height: size }} /> : <Text style={{ color, fontSize: name === "textformat.abc" ? size * .6 : name === "translate" ? size * .7 : size }}>{name === "textformat.abc" ? "ABC" : name === "translate" ? "文A" : name === "pause.fill" ? "Ⅱ" : name === "play.fill" ? "▶" : "•"}</Text>}
   </View>;
 }

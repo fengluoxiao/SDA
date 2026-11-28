@@ -6,11 +6,11 @@ const source=readFileSync('apps/mobile/src/PortraitLyricsPager.tsx','utf8');
 const compiled=await build({stdin:{contents:source,loader:'tsx',resolveDir:process.cwd()},bundle:true,platform:'node',format:'cjs',external:['*'],write:false});
 const modelBundle=await build({entryPoints:['apps/mobile/src/mobile-lyrics.ts'],bundle:true,platform:'node',format:'cjs',write:false});
 const modelModule={exports:{}};new Function('module','exports',modelBundle.outputFiles[0].text)(modelModule,modelModule.exports);const lyricModel=modelModule.exports;
-function fixture({timed=true,paused=false,busy=false,document:provided,positionMs=2000}={}){
+function fixture({timed=true,paused=false,busy=false,document:provided,positionMs=2000,showTranslation=true,showRomanization=true}={}){
  const calls=[],line={id:'one',text:'歌词',startMs:12345,endMs:20000,words:[]},doc=provided??{timed,lines:[line]};
  const React={createElement:(type,props,...children)=>({type,props:{...props,children}}),useRef:current=>({current}),useState:initial=>[initial,()=>{}],useCallback:fn=>fn,useMemo:fn=>fn(),useEffect(){},useLayoutEffect(){},createContext:()=>({Provider:"LyricsSwipeLockProvider"}),useContext:()=>value=>calls.push(["lock",value])};
  const native={View:'View',Text:'Text',Pressable:'Pressable',ScrollView:'ScrollView',Image:'Image',Animated:{View:'AnimatedView',Value:class{constructor(value){this.value=value;}}},ActivityIndicator:'ActivityIndicator',StyleSheet:{create:x=>x,flatten:value=>Array.isArray(value)?Object.assign({},...value):value},useWindowDimensions:()=>({width:390,height:844})};
- const module={exports:{}};new Function('require','module','exports',compiled.outputFiles[0].text)(name=>name==='react'?React:name==='react-native'?native:name==='react-native-safe-area-context'?{SafeAreaView:'SafeAreaView'}:name.endsWith('KaraokeText')?{KaraokeText:'KaraokeText'}:name.endsWith('use-lyrics-follow')?{useLyricsFollow:()=>({scrollRef:{current:null},viewportHeight:400,index:0,resetManual(){},onViewportLayout(){},onLineLayout(){},onContentSizeChange(){},scrollHandlers:{onScrollBeginDrag(){},onScrollEndDrag(){},onMomentumScrollBegin(){},onMomentumScrollEnd(){}}})}:name.endsWith('use-lyrics-swipe')?{useLyricsSwipe:()=>({panHandlers:{},translation:0,page:0,setBlocked(){}})}:name.endsWith('use-track-lyrics')?{useTrackLyrics:()=>({document:doc,loading:false,importing:false,error:'',importLyrics(){}})}:lyricModel,module,module.exports);
+ const module={exports:{}};new Function('require','module','exports',compiled.outputFiles[0].text)(name=>name==='react'?React:name==='react-native'?native:name==='react-native-safe-area-context'?{SafeAreaView:'SafeAreaView'}:name.endsWith('navigation-preferences')?{useNavigationPreferences:()=>({lyricsShowTranslation:showTranslation,lyricsShowRomanization:showRomanization})}:name.endsWith('LyricsDisplayControls')?{LyricsDisplayControls:'LyricsDisplayControls'}:name.endsWith('KaraokeText')?{KaraokeText:'KaraokeText'}:name.endsWith('use-lyrics-follow')?{useLyricsFollow:()=>({scrollRef:{current:null},viewportHeight:400,index:0,resetManual(){},onViewportLayout(){},onLineLayout(){},onContentSizeChange(){},scrollHandlers:{onScrollBeginDrag(){},onScrollEndDrag(){},onMomentumScrollBegin(){},onMomentumScrollEnd(){}}})}:name.endsWith('use-lyrics-swipe')?{useLyricsSwipe:()=>({panHandlers:{},translation:0,page:0,setBlocked(){}})}:name.endsWith('use-track-lyrics')?{useTrackLyrics:()=>({document:doc,loading:false,importing:false,error:'',importLyrics(){}})}:lyricModel,module,module.exports);
  const player={selectedUri:'file:///song',metadata:{},positionMs,durationMs:30000,playing:true,paused,busy,seekTo:ms=>calls.push(['seek',ms]),togglePause:()=>calls.push(['pause']),play:()=>calls.push(['play'])};
  const tree=module.exports.LyricsPanel({player,active:true,onBack(){}});
  const find=(node,predicate)=>{if(!node||typeof node!=='object')return null;if(predicate(node))return node;for(const child of node.props?.children?.flat(Infinity)??[]){const result=find(child,predicate);if(result)return result;}return null;};
@@ -39,6 +39,8 @@ test('compact track header shows artwork and metadata over the shared page backd
  const tree=f.api.LyricsTrackHeader({player:f.player});assert.equal(tree.props.style.backgroundColor,'transparent');
  assert.equal(tree.props.children[0].type,'Image');assert.equal(tree.props.children[0].props.source.uri,'file:///cover.jpg');
  const labels=tree.props.children[1].props.children;assert.equal(labels[0].props.children[0],'歌曲名');assert.equal(labels[1].props.children[0],'歌手名');
+ assert.equal(tree.props.pointerEvents,'box-none');
+ const actions=tree.props.children[2];assert.equal(actions.type,f.api.LyricsGestureBoundary);assert.equal(actions.props.children[0].type,'LyricsDisplayControls');
 });
 test('both headers travel inside the same horizontal canvas at the same height',()=>{
  const f=fixture(),headerHeight=104,provider=f.api.PortraitLyricsPager({player:f.player,enabled:true,visible:true,children:'album',playbackHeader:'playback controls',headerHeight});
@@ -190,6 +192,17 @@ test('enhanced LRC and TTML share continuous karaoke timing, including backward 
   const ended=fixture({document,positionMs:6000});assert.equal(ended.find(n=>n.props.testID==='lyric-text-0').props.children[0],'风吹过');assert.equal(ended.find(n=>n.props.testID==='lyric-line-0').props.accessibilityState.selected,false);
  }
 });
+test('English TTML with spaces outside timed spans reaches the karaoke renderer',()=>{
+ const document=lyricModel.parseLyrics({text:'<tt xmlns:itunes="http://music.apple.com/lyric"><body><p begin="1.0" end="4.0"><span begin="1.0" end="2.0">We</span> <span begin="2.0" end="3.0">start</span> <span begin="3.0" end="4.0">here.</span></p></body></tt>'});
+ for(const paused of [false,true]){
+  const f=fixture({document,positionMs:2500,paused}),text=f.find(n=>n.props.testID==='lyric-text-0');
+  assert.equal(text.type,'KaraokeText');
+  assert.equal(text.props.line.text,'We start here.');
+  assert.equal(text.props.playing,!paused);
+  assert.equal(text.props.line.words.length,3);
+ }
+});
+
 test('ordinary LRC with only line times stays line-synchronized without invented word timing',()=>{
  const document=lyricModel.parseLyrics({text:'[0:3.0]风吹过\n[0:6.0]下一句'});assert.deepEqual(document.lines[0].words,[]);
  const f=fixture({document,positionMs:3500});assert.equal(f.find(n=>n.props.testID==='lyric-text-0').props.children[0],'风吹过');
@@ -222,4 +235,21 @@ test('a TTML pronunciation-only sidecar produces no translation Text nodes',()=>
 test('real translation and pronunciation retain the existing small-text layout without duplicated content',()=>{
  const document=lyricModel.parseLyrics({text:'<tt><body><p begin="1s" end="3s">你好<span role="x-translation">Hello</span><span role="x-roman">nei hou</span></p><p begin="3s" end="5s">你好<span role="x-translation">Hello</span><span role="x-roman">Hello</span></p></body></tt>'});
  const f=fixture({document});assert.equal(f.find(n=>n.props.testID==='lyric-translation-0').props.children[0],'Hello\nnei hou');assert.equal(f.find(n=>n.props.testID==='lyric-translation-1').props.children[0],'Hello');
+});
+
+test('translation and romanization switches hide only their own lead and backing annotations',()=>{
+ const document=lyricModel.parseLyrics({text:'<tt><body><p begin="1s" end="6s">風が吹く<span role="x-translation">The wind blows</span><span role="x-roman">kaze ga fuku</span><span role="x-bg" begin="1s" end="4s">夢<span role="x-translation">Dream</span><span role="x-roman">yume</span></span></p></body></tt>'});
+ for(const showTranslation of [false,true])for(const showRomanization of [false,true]){
+  const f=fixture({document,positionMs:3500,showTranslation,showRomanization});
+  assert.equal(f.find(n=>n.props.testID==='lyric-text-0').props.children[0],'風が吹く');
+  assert.equal(f.find(n=>n.props.testID==='lyric-backing-text-0-0').props.children[0],'夢');
+  for(const [prefix,translation,romanization] of [['lyric','The wind blows','kaze ga fuku'],['lyric-backing','Dream','yume']]){
+   const suffix=prefix==='lyric'?'0':'0-0';
+   const visible=f.find(n=>n.props.testID===`${prefix}-${showTranslation?'translation':'romanization'}-${suffix}`);
+   const expected=[showTranslation?translation:'',showRomanization?romanization:''].filter(Boolean).join('\n');
+   assert.equal(visible?.props.children[0]??'',expected);
+  }
+  assert.deepEqual(f.calls,[],'display switches must not seek or change playback');
+  assert.equal(document.lines[0].translation,'The wind blows');assert.equal(document.lines[0].romanization,'kaze ga fuku');
+ }
 });
