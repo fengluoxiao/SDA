@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.Icon
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.Chat
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,6 +60,7 @@ class SdaAndroidSymbolView(context: Context, appContext: AppContext) : ExpoView(
                     "speaker.fill" -> Icons.Default.VolumeDown
                     "speaker.wave.2.fill" -> Icons.Default.VolumeUp
                     "person.crop.circle", "person.crop.circle.fill" -> Icons.Default.AccountCircle
+                    "text.bubble" -> Icons.Outlined.Chat
                     "textformat.abc" -> Icons.Default.Abc
                     "translate" -> Icons.Default.Translate
                     "gearshape" -> Icons.Default.Settings

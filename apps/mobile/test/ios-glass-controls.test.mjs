@@ -52,3 +52,25 @@ test('Android fullscreen uses the same SdaAndroidChrome LiquidButton lane as set
  const kotlin=readFileSync('apps/mobile/modules/sda-core/android/src/main/java/app/sda/mobile/sda/SdaAndroidChromeModule.kt','utf8');assert.match(kotlin,/Prop\("fullscreenButton"\)/);assert.match(kotlin,/Icons.Default.FullscreenExit/);assert.match(kotlin,/LiquidButton\(onClick/);
  }finally{globalThis.expo=previous;}
 });
+
+test('lyric glyphs shrink inside the unchanged native settings glass button',()=>render('IOSNativeSettings','26.2.1',api=>{
+ const host=api.IOSGlassIconButton({symbol:'text.bubble',label:'罗马音',value:'关闭',selected:false,iconSize:16,onPress(){}});
+ assert.equal(host.props.style.width,44);assert.equal(host.props.style.height,44);
+ const button=host.props.children[0],image=button.props.children[0];
+ assert.equal(modifier(button,'buttonStyle'),'glass');assert.equal(modifier(button,'buttonBorderShape'),'circle');
+ assert.equal(image.props.systemName,'text.bubble');assert.equal(image.props.size,16);
+ assert.deepEqual(modifier(image,'frame'),{width:22,height:22});assert.equal(modifier(button,'accessibilityValue'),'关闭');
+ let presses=0;const disabled=api.IOSGlassIconButton({symbol:'translate',label:'翻译',iconSize:16,disabled:true,onPress:()=>presses++});
+ disabled.props.children[0].props.onPress();assert.equal(presses,0);
+}));
+
+test('Android lyric actions forward text-bubble glyphs and toggle state through the existing glass view',()=>{
+ const previous=globalThis.expo;globalThis.expo={modules:{SdaAndroidChrome:{}}};
+ try{const module={exports:{}},React={createElement:(type,props,...children)=>({type,props:{...props,children}})};
+ new Function('require','module','exports',androidGlassBundle)(name=>name==='react'?React:name==='react-native'?{Platform:{OS:'android'},useColorScheme:()=> 'dark'}:name==='expo'?{requireNativeView:()=> 'SdaAndroidChrome'}:{spatialHeadIndicator:()=>({active:false,tracking:false,poseDegrees:0})},module,module.exports);
+ let called=0;const button=module.exports.AndroidGlassSettingsButton({symbol:'text.bubble',iconSize:16,selected:false,accessibilityLabel:'罗马音，关闭',onPress:()=>called++});
+ assert.equal(button.type,'SdaAndroidChrome');assert.equal(button.props.settingsButton,true);assert.equal(button.props.actionSymbol,'text.bubble');assert.equal(button.props.actionIconSize,16);assert.equal(button.props.actionSelected,false);assert.equal(button.props.actionLabel,'罗马音，关闭');assert.equal(button.props.style.width,44);assert.equal(button.props.style.height,44);button.props.onExpand();assert.equal(called,1);
+ const kotlin=readFileSync('apps/mobile/modules/sda-core/android/src/main/java/app/sda/mobile/sda/SdaAndroidChromeModule.kt','utf8');
+ assert.match(kotlin,/"text.bubble" -> Icons.Outlined.Chat/);assert.match(kotlin,/actionIconSize.dp/);assert.match(kotlin,/actionSelected/);
+ }finally{globalThis.expo=previous;}
+});

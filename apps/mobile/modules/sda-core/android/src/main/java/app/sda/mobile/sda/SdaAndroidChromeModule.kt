@@ -126,6 +126,10 @@ class SdaAndroidChromeModule : Module() {
             Prop("fullscreenButton") { view: SdaAndroidChromeView, value: Boolean -> view.fullscreenButton = value }
             Prop("fullscreenActive") { view: SdaAndroidChromeView, value: Boolean -> view.fullscreenActive = value }
             Prop("settingsButton") { view: SdaAndroidChromeView, value: Boolean -> view.settingsButton = value }
+            Prop("actionSymbol") { view: SdaAndroidChromeView, value: String -> view.actionSymbol = value }
+            Prop("actionIconSize") { view: SdaAndroidChromeView, value: Float -> view.actionIconSize = if (value.isFinite()) value.coerceIn(12f, 28f) else 22f }
+            Prop("actionSelected") { view: SdaAndroidChromeView, value: Boolean -> view.actionSelected = value }
+            Prop("actionLabel") { view: SdaAndroidChromeView, value: String? -> view.actionLabel = value ?: "" }
             Prop("backButton") { view: SdaAndroidChromeView, value: Boolean -> view.backButton = value }
             Prop("backgroundColorValue") { view: SdaAndroidChromeView, value: String -> view.surfaceColor = runCatching { Color(android.graphics.Color.parseColor(value)) }.getOrDefault(Color(0xFFF2F2F7)) }
         }
@@ -166,6 +170,10 @@ class SdaAndroidChromeView(context: Context, appContext: AppContext) : ExpoView(
     var fullscreenButton by mutableStateOf(false)
     var fullscreenActive by mutableStateOf(false)
     var settingsButton by mutableStateOf(false)
+    var actionSymbol by mutableStateOf("")
+    var actionIconSize by mutableFloatStateOf(22f)
+    var actionSelected by mutableStateOf(true)
+    var actionLabel by mutableStateOf("")
     var spatialButton by mutableStateOf(false)
     var spatialEnabled by mutableStateOf(false)
     var spatialTracking by mutableStateOf(false)
@@ -465,7 +473,7 @@ class SdaAndroidChromeView(context: Context, appContext: AppContext) : ExpoView(
             // Keep a 48dp handset hit lane while reducing only the glass
             // circle. Compose expands this clickable into the available lane.
             val actionSize = if (compactButton) 36.dp else 44.dp
-            val actionIconSize = if (compactButton) 20.dp else 22.dp
+            val glyphSize = if (actionSymbol.isNotEmpty()) actionIconSize.dp else if (compactButton) 20.dp else 22.dp
             val actionInsetPx = with(androidx.compose.ui.platform.LocalDensity.current) { (((if (compactButton) 48.dp else 44.dp) - actionSize) / 2).toPx() }
             val backdrop = backgroundAt(actionInsetPx, actionInsetPx)
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -476,9 +484,15 @@ class SdaAndroidChromeView(context: Context, appContext: AppContext) : ExpoView(
                     } else onExpand(emptyMap<String, Any>())
                 }, backdrop = backdrop,
                     surfaceColor = navigationSurface, blurRadius = LiquidGlassBlurRadius,
-                    enabled = !busy, label = if (fullscreenButton) { if (fullscreenActive) "退出空间全屏" else "空间全屏" } else if (backButton) "返回" else if (spatialButton) "空间音频" else "更多设置", height = actionSize, contentPadding = 0.dp,
+                    enabled = !busy, label = if (actionLabel.isNotEmpty()) actionLabel else if (fullscreenButton) { if (fullscreenActive) "退出空间全屏" else "空间全屏" } else if (backButton) "返回" else if (spatialButton) "空间音频" else "更多设置", height = actionSize, contentPadding = 0.dp,
                     modifier = Modifier.width(actionSize).graphicsLayer { alpha = if (spatialMenuOpen && spatialButton) 0f else 1f }.drawWithContent { backgroundRevision; drawContent() }) {
-                    Icon(if (fullscreenButton) { if (fullscreenActive) Icons.Default.FullscreenExit else Icons.Default.Fullscreen } else if (backButton) Icons.AutoMirrored.Filled.ArrowBack else if (spatialButton) Icons.Default.AccountCircle else Icons.Default.Settings, null, Modifier.size(actionIconSize).graphicsLayer { rotationY = headAngle }, tint = if (spatialButton && spatialEnabled) accent else ink)
+                    val icon = when (actionSymbol) {
+                        "text.bubble" -> Icons.Outlined.Chat
+                        "translate" -> Icons.Default.Translate
+                        else -> if (fullscreenButton) { if (fullscreenActive) Icons.Default.FullscreenExit else Icons.Default.Fullscreen } else if (backButton) Icons.AutoMirrored.Filled.ArrowBack else if (spatialButton) Icons.Default.AccountCircle else Icons.Default.Settings
+                    }
+                    val tint = if (actionSymbol.isNotEmpty()) Color.White.copy(alpha = if (actionSelected) 1f else .5f) else if (spatialButton && spatialEnabled) accent else ink
+                    Icon(icon, null, Modifier.size(glyphSize).graphicsLayer { rotationY = headAngle }, tint = tint)
                 }
                 if (spatialMenuOpen && spatialButton && !busy) {
                     var menuOffset by remember { mutableStateOf(IntOffset.Zero) }
