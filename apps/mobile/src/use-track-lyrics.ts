@@ -2,22 +2,25 @@ import * as DocumentPicker from "expo-document-picker";
 import React from "react";
 import { readExternalLyric, releaseLyricPickerCopy, readFileLyrics } from "./lyric-files";
 import { lyricSources, parseLyrics, type LyricDocument, type LyricSource } from "./mobile-lyrics";
+import { fetchOnlineWordLyrics, type LyricTrack } from "./online-lyrics";
 
-export function useTrackLyrics({ uri, metadataLyrics, active, attach }: {
-  uri: string; metadataLyrics: unknown; active: boolean; attach?(uri: string, source: LyricSource): void;
+export function useTrackLyrics({ uri, metadataLyrics, active, attach, onlineEnabled = false, track }: {
+  uri: string; metadataLyrics: unknown; active: boolean; attach?(uri: string, source: LyricSource): void; onlineEnabled?: boolean; track?: LyricTrack;
 }) {
   const [document, setDocument] = React.useState<LyricDocument | null>(null);
   const [loading, setLoading] = React.useState(false);
   const [importing, setImporting] = React.useState(false);
   const [error, setError] = React.useState("");
-  const generation = React.useRef(0), currentUri = React.useRef(uri), loadedKey = React.useRef<{ uri: string; lyrics: unknown; completed: boolean } | undefined>(undefined); currentUri.current = uri;
+  const lookupKey = JSON.stringify([onlineEnabled, track?.title, track?.artist, track?.album, track?.durationMs]);
+  const generation = React.useRef(0), currentUri = React.useRef(uri), loadedKey = React.useRef<{ uri: string; lyrics: unknown; lookupKey: string; completed: boolean } | undefined>(undefined); currentUri.current = uri;
   React.useEffect(() => {
     const token = ++generation.current;
-    if (loadedKey.current?.uri !== uri || loadedKey.current?.lyrics !== metadataLyrics) { setDocument(null); setError(""); loadedKey.current = { uri, lyrics: metadataLyrics, completed: false }; }
+    if (loadedKey.current?.uri !== uri || loadedKey.current?.lyrics !== metadataLyrics || loadedKey.current?.lookupKey !== lookupKey) { setDocument(null); setError(""); loadedKey.current = { uri, lyrics: metadataLyrics, lookupKey, completed: false }; }
     setLoading(false);
     if (!active || !uri || loadedKey.current?.completed) return;
     let cancelled = false;
-    const publish = (doc: LyricDocument | null) => { if (!cancelled && token === generation.current) { if (loadedKey.current) loadedKey.current.completed = true; setDocument(doc); } };
+    const controller = new AbortController();
+    const publish = (doc: LyricDocument | null, completed = true) => { if (!cancelled && token === generation.current) { if (loadedKey.current) loadedKey.current.completed = completed; setDocument(doc); } };
     const quality = (doc: LyricDocument) => !doc.timed ? 1 : doc.lines.some(line => [line, ...(line.background ?? [])].some(row => row.words.some(word => Number.isFinite(word.startMs) && Number.isFinite(word.endMs) && word.endMs > word.startMs))) ? 3 : 2;
     const choose = (sources: LyricSource[]) => {
       let best: LyricDocument | null = null;
@@ -34,13 +37,22 @@ export function useTrackLyrics({ uri, metadataLyrics, active, attach }: {
     setLoading(true);
     void (async () => {
       const supplied = choose(lyricSources(metadataLyrics));
-      if (supplied?.source.source === "external" || supplied && quality(supplied) === 3 || !uri.startsWith("file:")) { publish(supplied); return; }
-      const sources = await readFileLyrics(uri, () => cancelled || token !== generation.current);
-      const embedded = choose(sources);
-      publish(embedded && (!supplied || quality(embedded) > quality(supplied)) ? embedded : supplied);
+      if (supplied?.source.source === "external" || supplied && quality(supplied) === 3) { publish(supplied); return; }
+      let embedded: LyricDocument | null = null;
+      if (uri.startsWith("file:")) {
+        try { embedded = choose(await readFileLyrics(uri, () => cancelled || token !== generation.current)); } catch { /* Keep supplied tags and allow optional word lookup. */ }
+      }
+      const local = embedded && (!supplied || quality(embedded) > quality(supplied)) ? embedded : supplied;
+      const lookup = onlineEnabled && !!track?.title && !!track?.artist && Number.isFinite(track.durationMs) && track.durationMs > 0 && (!local || quality(local) < 3);
+      publish(local, !lookup);
+      if (!cancelled && token === generation.current) setLoading(false);
+      if (lookup && track && !cancelled) {
+        const online = await fetchOnlineWordLyrics(track, { signal: controller.signal }).catch(() => null);
+        publish(online && quality(online) === 3 ? online : local);
+      }
     })().catch(() => { publish(choose(lyricSources(metadataLyrics))); }).finally(() => { if (!cancelled && token === generation.current) setLoading(false); });
-    return () => { cancelled = true; };
-  }, [uri, metadataLyrics, active]);
+    return () => { cancelled = true; controller.abort(); };
+  }, [uri, metadataLyrics, active, lookupKey]);
   const importLyrics = React.useCallback(async () => {
     if (!uri || importing) return;
     const sourceUri = uri; setImporting(true); setError("");

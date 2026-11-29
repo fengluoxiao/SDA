@@ -84,6 +84,12 @@ def syncLyricsLicense = tasks.register('syncLyricsLicense', Sync) {
 }
 android.sourceSets.main.assets.srcDir("$buildDir/generated/lyricsLicenses")
 tasks.named('preBuild').configure { dependsOn(syncLyricsLicense) }
+def syncOnlineLyricsLicense = tasks.register('syncOnlineLyricsLicense', Sync) {
+  from(file('../../../src/vendor/music-lib')) { include 'LICENSE.txt', 'NOTICE.md', 'FFLATE-LICENSE.txt' }
+  into("$buildDir/generated/onlineLyricsLicenses/licenses/music-lib")
+}
+android.sourceSets.main.assets.srcDir("$buildDir/generated/onlineLyricsLicenses")
+tasks.named('preBuild').configure { dependsOn(syncOnlineLyricsLicense) }
 
 // The framework PopupMenu keeps the platform layout but shares surface and control colors
 // with the JS Material palette. Generate overlays instead of duplicating colors.

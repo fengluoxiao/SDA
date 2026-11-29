@@ -1,6 +1,6 @@
 import { parseAccompanistSource } from "./accompanist-lyrics";
 export type LyricFormat = "lrc" | "ttml" | "text" | "yrc" | "krc" | "lys";
-export interface LyricSource { text: string; format?: LyricFormat; name?: string; source?: "embedded" | "external" | "preview"; }
+export interface LyricSource { text: string; format?: LyricFormat; name?: string; source?: "embedded" | "external" | "preview" | "online"; provider?: "qq" | "netease"; }
 export interface LyricAgent { id: string; type: "person" | "group" | "other"; name?: string; }
 export type LyricVocal = "lead" | "background" | "chorus";
 export interface LyricWord { text: string; startMs: number; endMs: number; agentIds?: string[]; }

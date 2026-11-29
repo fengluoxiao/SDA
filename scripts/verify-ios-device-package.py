@@ -23,6 +23,9 @@ assert build["packagingMode"] == "device-package-only"
 assert build["testsExecuted"] is False
 assert build["playerSliderInteractionPolicy"] == "relative-drag-only-v1"
 assert build["lyricParserPolicy"] == "accompanist-core-0.5.1-and-sda-ttml-v1"
+assert build["lyricOnlineLookupPolicy"] == "metadata-match-word-source-v1"
+assert build["onlineLyricsDefaultEnabled"] is True
+assert build["onlineLyricsPersistentCache"] is False
 assert build["motionArtworkBackdropColorPolicy"] == "source-color-blur-v1"
 assert build["motionArtworkPlaybackPolicy"] == "native-forward-loop-v1"
 assert build["motionArtworkFeatherPolicy"] == "owned-render-layer-v1"
@@ -59,6 +62,7 @@ for name in ("IOSPlayer.tsx", "IOSNativeSettings.tsx", "AndroidSettings.tsx", "n
     assert build["sources"][relative] == hashlib.sha256((root / relative).read_bytes()).hexdigest(), relative
 
 for name in ("accompanist-lyrics.ts", "mobile-lyrics.ts", "lyric-files.ts", "use-track-lyrics.ts",
+             "online-lyrics.ts", "qrc-lyrics.ts", "vendor/music-lib/qrc-des.js", "vendor/music-lib/LICENSE.txt", "vendor/music-lib/NOTICE.md", "vendor/music-lib/FFLATE-LICENSE.txt",
              "vendor/accompanist-lyrics-core/index.js", "vendor/accompanist-lyrics-core/provenance.json",
              "vendor/accompanist-lyrics-core/LICENSE.txt", "vendor/accompanist-lyrics-core/NOTICE.md"):
     relative = "apps/mobile/src/" + name
@@ -79,10 +83,14 @@ with zipfile.ZipFile(ipa) as archive:
     assert b"sda.player-volume.drag-only" in runtime, "Drag-only system volume control is missing"
     assert archive.getinfo(prefix + "main.jsbundle").file_size > 0
     assert b"parseAccompanistLyrics" in archive.read(prefix + "main.jsbundle"), "Compiled upstream lyric parser is missing"
+    assert b"music.musichallSong.PlayLyricInfo" in archive.read(prefix + "main.jsbundle"), "Online word-lyric lookup is missing"
     for name in ("LICENSE.txt", "NOTICE.md", "provenance.json"):
         matches = [path for path in archive.namelist() if path.endswith("/accompanist-lyrics-core/" + name)]
         assert matches, "Missing installed lyric parser notice: " + name
         assert any(archive.read(path) == (root / "apps/mobile/src/vendor/accompanist-lyrics-core" / name).read_bytes() for path in matches), name
+    for name in ("LICENSE.txt", "NOTICE.md", "FFLATE-LICENSE.txt"):
+        matches = [path for path in archive.namelist() if path.endswith("/music-lib/" + name)]
+        assert matches and any(archive.read(path) == (root / "apps/mobile/src/vendor/music-lib" / name).read_bytes() for path in matches), name
 
 report = {
     "ipa": ipa.name,

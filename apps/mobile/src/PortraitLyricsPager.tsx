@@ -60,8 +60,9 @@ export function LyricsBackdrop({ visible, artworkUri, backgroundColor }: { visib
 }
 
 export function LyricsPanel({ player: p, active, compact = false }: { player: PlayerProps; active: boolean; compact?: boolean }) {
-  const { lyricsShowTranslation, lyricsShowRomanization } = useNavigationPreferences();
-  const lyrics = useTrackLyrics({ uri: p.selectedUri, metadataLyrics: p.metadata.lyrics, active, attach: p.attachLyrics });
+  const { lyricsShowTranslation, lyricsShowRomanization, onlineLyricsEnabled, onlineLyricsReady } = useNavigationPreferences();
+  const lyrics = useTrackLyrics({ uri: p.selectedUri, metadataLyrics: p.metadata.lyrics, active, attach: p.attachLyrics, onlineEnabled: onlineLyricsReady && onlineLyricsEnabled && p.previewMode !== true,
+    track: { title: p.metadata.title || "", artist: p.metadata.artist || p.metadata.albumArtist || "", album: p.metadata.album, durationMs: p.metadata.durationMs || p.durationMs } });
   const document = React.useMemo(() => lyrics.document ? lyricPresentationDocument(lyrics.document) : null, [lyrics.document]);
   const speakerAlignments = React.useMemo(() => document ? lyricSpeakerAlignments(document) : new Map(), [document]);
   const follow = useLyricsFollow({ active, document, positionMs: p.positionMs });

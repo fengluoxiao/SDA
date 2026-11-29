@@ -41,3 +41,5 @@ for (const name of ['NOTICE.md','manifest.json']) cpSync(join(root,'apps/native-
 
 const lyricNotices=join(out,'../Licenses/accompanist-lyrics-core');mkdirSync(lyricNotices,{recursive:true});
 for (const name of ['LICENSE.txt','NOTICE.md','provenance.json']) cpSync(join(root,'apps/mobile/src/vendor/accompanist-lyrics-core',name),join(lyricNotices,name));
+const onlineLyricNotices=join(out,'../Licenses/music-lib');mkdirSync(onlineLyricNotices,{recursive:true});
+for (const name of ['LICENSE.txt','NOTICE.md','FFLATE-LICENSE.txt']) cpSync(join(root,'apps/mobile/src/vendor/music-lib',name),join(onlineLyricNotices,name));

@@ -193,6 +193,9 @@ function NativeSettingsForm({ player: p, onClose }: { player: PlayerProps; onClo
         <Button label="停止播放" systemImage="stop.fill" role="destructive" onPress={() => { onClose(); p.stop(); }} modifiers={[buttonStyle("borderless"), frame({ maxWidth: width, minHeight: 44 }), disabled(p.busy || !p.playing)]} />
       </HStack>
     </Section>
+    <Section title="歌词" footer={<Text>缺少逐词时间时，按歌名、歌手和时长联网匹配真实逐词歌词；不上传音频，不写入歌曲或磁盘缓存。断网或没有匹配时继续显示本地歌词。</Text>}>
+      <Toggle label="在线补全逐词歌词" isOn={navigationPreferences.onlineLyricsEnabled} onIsOnChange={navigationPreferences.setOnlineLyricsEnabled} />
+    </Section>
     <Section title="封面" footer={<Text>{supportsEmbeddedMotionArtwork ? "默认使用静态封面。开启后，播放页静音循环播放文件内嵌的竖版动态封面；列表仍显示静态封面。仅竖屏隐藏顶部栏，人头按钮移到歌曲信息右侧，仍可从资料库打开设置。" : "此预览仅显示静态封面，动态封面需要原生版本。"}</Text>}>
       <Toggle label="动态封面" isOn={supportsEmbeddedMotionArtwork && navigationPreferences.motionArtwork} onIsOnChange={navigationPreferences.setMotionArtwork} modifiers={[disabled(!supportsEmbeddedMotionArtwork)]} />
       {navigationPreferences.motionArtwork && <Toggle label="隐藏竖屏播放页顶部栏" isOn={navigationPreferences.hideMotionArtworkHeader} onIsOnChange={navigationPreferences.setHideMotionArtworkHeader} modifiers={[disabled(!supportsEmbeddedMotionArtwork)]} />}
