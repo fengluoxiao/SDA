@@ -7,11 +7,13 @@ import { fetchOnlineWordLyrics, type LyricTrack } from "./online-lyrics";
 export function useTrackLyrics({ uri, metadataLyrics, active, attach, onlineEnabled = false, track }: {
   uri: string; metadataLyrics: unknown; active: boolean; attach?(uri: string, source: LyricSource): void; onlineEnabled?: boolean; track?: LyricTrack;
 }) {
-  const [document, setDocument] = React.useState<LyricDocument | null>(null);
+  const [resolved, setResolved] = React.useState<{ uri: string; lyrics: unknown; lookupKey: string; document: LyricDocument } | null>(null);
   const [loading, setLoading] = React.useState(false);
   const [importing, setImporting] = React.useState(false);
   const [error, setError] = React.useState("");
   const lookupKey = JSON.stringify([onlineEnabled, track?.title, track?.artist, track?.album, track?.durationMs]);
+  const setDocument = (document: LyricDocument | null) => setResolved(document ? { uri, lyrics: metadataLyrics, lookupKey, document } : null);
+  const document = resolved?.uri === uri && resolved.lyrics === metadataLyrics && resolved.lookupKey === lookupKey ? resolved.document : null;
   const generation = React.useRef(0), currentUri = React.useRef(uri), loadedKey = React.useRef<{ uri: string; lyrics: unknown; lookupKey: string; completed: boolean } | undefined>(undefined); currentUri.current = uri;
   React.useEffect(() => {
     const token = ++generation.current;
@@ -47,8 +49,10 @@ export function useTrackLyrics({ uri, metadataLyrics, active, attach, onlineEnab
       publish(local, !lookup);
       if (!cancelled && token === generation.current) setLoading(false);
       if (lookup && track && !cancelled) {
-        const online = await fetchOnlineWordLyrics(track, { signal: controller.signal }).catch(() => null);
-        publish(online && quality(online) === 3 ? online : local);
+        let wordsReady: LyricDocument | null = null;
+        const online = await fetchOnlineWordLyrics(track, { signal: controller.signal, onWordsReady: doc => { wordsReady = doc; publish(doc, false); } }).catch(() => null);
+        const result = online ?? wordsReady;
+        publish(result && quality(result) === 3 ? result : local);
       }
     })().catch(() => { publish(choose(lyricSources(metadataLyrics))); }).finally(() => { if (!cancelled && token === generation.current) setLoading(false); });
     return () => { cancelled = true; controller.abort(); };
@@ -66,6 +70,7 @@ export function useTrackLyrics({ uri, metadataLyrics, active, attach, onlineEnab
       attach?.(sourceUri, source); setDocument(parseLyrics(source));
     } catch (e) { if (currentUri.current === sourceUri) setError(e instanceof Error ? e.message : String(e)); }
     finally { if (pickerUri) await releaseLyricPickerCopy(pickerUri); setImporting(false); }
-  }, [uri, importing, attach]);
-  return { document, loading, importing, error, importLyrics };
+  }, [uri, metadataLyrics, lookupKey, importing, attach]);
+  const changed = loadedKey.current?.uri !== uri || loadedKey.current?.lyrics !== metadataLyrics || loadedKey.current?.lookupKey !== lookupKey;
+  return { document, loading: loading || (active && !!uri && changed), importing, error, importLyrics };
 }

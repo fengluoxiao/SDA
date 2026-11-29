@@ -33,6 +33,13 @@ test('QQ word data reaches the existing karaoke ranges and keeps separate annota
  const body=JSON.parse(f.calls[1].init.body);assert.equal(body.request.param.songID,123);assert.equal(body.request.param.qrc,1);
  assert(!JSON.stringify(f.calls).includes('file:///'),'audio/file paths are never sent');
 });
+
+test('word timing is published before optional annotations, and that published snapshot is immutable',async()=>{
+ const f=fixture();let snapshot;
+ const doc=await fetchOnlineWordLyrics(track,{fetcher:f.fetcher,onWordsReady:ready=>{snapshot=ready;assert.equal(ready.lines[0].translation,undefined);assert.equal(ready.lines[0].words.length,2);}});
+ assert(snapshot);assert.notEqual(snapshot,doc);assert.notEqual(snapshot.lines[0],doc.lines[0]);
+ assert.equal(snapshot.lines[0].translation,undefined);assert.equal(doc.lines[0].translation,'Translation');
+});
 test('NetEase YRC is used if QQ has no matching word-timed source',async()=>{
  const f=fixture({mismatch:true,yrc:'[1000,1000](1000,500,0)甲(1500,500,0)乙'});
  const doc=await fetchOnlineWordLyrics(track,{fetcher:f.fetcher});assert.equal(doc.source.provider,'netease');assert.equal(doc.lines[0].words.length,2);

@@ -7,6 +7,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import type { PlayerProps } from "./RemotePlayer";
 import { lyricPresentationDocument, lyricSpeakerAlignments, type LyricLine } from "./mobile-lyrics";
 import { useTrackLyrics } from "./use-track-lyrics";
+import { useCurrentTrackLyrics } from "./current-track-lyrics";
 import { useLyricsSwipe } from "./use-lyrics-swipe";
 import { useLyricsFollow } from "./use-lyrics-follow";
 
@@ -61,8 +62,10 @@ export function LyricsBackdrop({ visible, artworkUri, backgroundColor }: { visib
 
 export function LyricsPanel({ player: p, active, compact = false }: { player: PlayerProps; active: boolean; compact?: boolean }) {
   const { lyricsShowTranslation, lyricsShowRomanization, onlineLyricsEnabled, onlineLyricsReady } = useNavigationPreferences();
-  const lyrics = useTrackLyrics({ uri: p.selectedUri, metadataLyrics: p.metadata.lyrics, active, attach: p.attachLyrics, onlineEnabled: onlineLyricsReady && onlineLyricsEnabled && p.previewMode !== true,
+  const shared = useCurrentTrackLyrics(p.selectedUri);
+  const standalone = useTrackLyrics({ uri: p.selectedUri, metadataLyrics: p.metadata.lyrics, active: !shared && active, attach: p.attachLyrics, onlineEnabled: onlineLyricsReady && onlineLyricsEnabled && p.previewMode !== true,
     track: { title: p.metadata.title || "", artist: p.metadata.artist || p.metadata.albumArtist || "", album: p.metadata.album, durationMs: p.metadata.durationMs || p.durationMs } });
+  const lyrics = shared ?? standalone;
   const document = React.useMemo(() => lyrics.document ? lyricPresentationDocument(lyrics.document) : null, [lyrics.document]);
   const speakerAlignments = React.useMemo(() => document ? lyricSpeakerAlignments(document) : new Map(), [document]);
   const follow = useLyricsFollow({ active, document, positionMs: p.positionMs });

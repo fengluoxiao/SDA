@@ -77,3 +77,9 @@ test('leaving an unfinished word lookup permits a fresh lookup when returning',a
  f.render({onlineEnabled:true,track:onlineTrack});await tick();f.render({active:false});pending[0](onlineDoc);await tick();
  f.render({active:true});await tick();assert.equal(f.requests.length,2);pending[1](onlineDoc);await tick();assert.equal(f.render().document,onlineDoc);
 });
+
+test('usable words show immediately and survive a later annotation failure',async()=>{
+ let fail;const f=fixture(async()=>[{text:'[0:1]本地逐行',source:'embedded'}],(_track,options)=>{options.onWordsReady(onlineDoc);return new Promise((_resolve,reject)=>{fail=reject;});});
+ f.render({onlineEnabled:true,track:onlineTrack});await tick();assert.equal(f.render().document,onlineDoc);
+ fail(Error('optional annotation timeout'));await tick();assert.equal(f.render().document,onlineDoc);
+});

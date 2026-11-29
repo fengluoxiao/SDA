@@ -6,6 +6,7 @@ import { supportsIOSGlass } from "./ios-platform-version";
 import { TabletLandscapePlayer } from "./TabletLandscapePlayer";
 import { PortraitLyricsPager, LandscapeLyricsPager, LyricsGestureBoundary, LyricsBackdrop } from "./PortraitLyricsPager";
 import { useProgressScrubber } from "./use-progress-scrubber";
+import { CurrentTrackLyricsProvider } from "./current-track-lyrics";
 import { PLAYER_PROGRESS_PAINT, PLAYER_PROGRESS_TRACK } from "./player-progress-paint";
 import type { ArtworkFrame } from "./ArtworkEdgeBlend";
 import { spatialHeadIndicator } from "./spatial-head-indicator";
@@ -71,7 +72,7 @@ const time = formatPlaybackTime;
 
 // The approved remote-inspired presentation. All audio actions remain owned by
 // App/SdaPlayer; navigating between pages never stops or restarts a track.
-export function IOSPlayer(p: PlayerProps) { return <AppThemeProvider><NavigationPreferencesProvider><ThemedPlayer {...p} /></NavigationPreferencesProvider></AppThemeProvider>; }
+export function IOSPlayer(p: PlayerProps) { return <AppThemeProvider><NavigationPreferencesProvider><CurrentTrackLyricsProvider player={p}><ThemedPlayer {...p} /></CurrentTrackLyricsProvider></NavigationPreferencesProvider></AppThemeProvider>; }
 function ThemedPlayer(p: PlayerProps) {
   const appTheme = useAppTheme();
   const navigationPreferences = useNavigationPreferences();

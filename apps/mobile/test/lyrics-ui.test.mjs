@@ -6,15 +6,15 @@ const source=readFileSync('apps/mobile/src/PortraitLyricsPager.tsx','utf8');
 const compiled=await build({stdin:{contents:source,loader:'tsx',resolveDir:process.cwd()},bundle:true,platform:'node',format:'cjs',external:['*'],write:false});
 const modelBundle=await build({entryPoints:['apps/mobile/src/mobile-lyrics.ts'],bundle:true,platform:'node',format:'cjs',write:false});
 const modelModule={exports:{}};new Function('module','exports',modelBundle.outputFiles[0].text)(modelModule,modelModule.exports);const lyricModel=modelModule.exports;
-function fixture({timed=true,paused=false,busy=false,document:provided,positionMs=2000,showTranslation=true,showRomanization=true}={}){
- const calls=[],line={id:'one',text:'歌词',startMs:12345,endMs:20000,words:[]},doc=provided??{timed,lines:[line]};
+function fixture({timed=true,paused=false,busy=false,document:provided,positionMs=2000,showTranslation=true,showRomanization=true,shared=false}={}){
+ const calls=[],loads=[],line={id:'one',text:'歌词',startMs:12345,endMs:20000,words:[]},doc=provided??{timed,lines:[line]};
  const React={createElement:(type,props,...children)=>({type,props:{...props,children}}),useRef:current=>({current}),useState:initial=>[initial,()=>{}],useCallback:fn=>fn,useMemo:fn=>fn(),useEffect(){},useLayoutEffect(){},createContext:()=>({Provider:"LyricsSwipeLockProvider"}),useContext:()=>value=>calls.push(["lock",value])};
  const native={View:'View',Text:'Text',Pressable:'Pressable',ScrollView:'ScrollView',Image:'Image',Animated:{View:'AnimatedView',Value:class{constructor(value){this.value=value;}}},ActivityIndicator:'ActivityIndicator',StyleSheet:{create:x=>x,flatten:value=>Array.isArray(value)?Object.assign({},...value):value},useWindowDimensions:()=>({width:390,height:844})};
- const module={exports:{}};new Function('require','module','exports',compiled.outputFiles[0].text)(name=>name==='react'?React:name==='react-native'?native:name==='react-native-safe-area-context'?{SafeAreaView:'SafeAreaView'}:name.endsWith('navigation-preferences')?{useNavigationPreferences:()=>({lyricsShowTranslation:showTranslation,lyricsShowRomanization:showRomanization})}:name.endsWith('LyricsDisplayControls')?{LyricsDisplayControls:'LyricsDisplayControls'}:name.endsWith('KaraokeText')?{KaraokeText:'KaraokeText'}:name.endsWith('use-lyrics-follow')?{useLyricsFollow:()=>({scrollRef:{current:null},viewportHeight:400,index:0,resetManual(){},onViewportLayout(){},onLineLayout(){},onContentSizeChange(){},scrollHandlers:{onScrollBeginDrag(){},onScrollEndDrag(){},onMomentumScrollBegin(){},onMomentumScrollEnd(){}}})}:name.endsWith('use-lyrics-swipe')?{useLyricsSwipe:()=>({panHandlers:{},translation:0,page:0,setBlocked(){}})}:name.endsWith('use-track-lyrics')?{useTrackLyrics:()=>({document:doc,loading:false,importing:false,error:'',importLyrics(){}})}:lyricModel,module,module.exports);
+ const module={exports:{}};new Function('require','module','exports',compiled.outputFiles[0].text)(name=>name==='react'?React:name==='react-native'?native:name==='react-native-safe-area-context'?{SafeAreaView:'SafeAreaView'}:name.endsWith('navigation-preferences')?{useNavigationPreferences:()=>({lyricsShowTranslation:showTranslation,lyricsShowRomanization:showRomanization})}:name.endsWith('LyricsDisplayControls')?{LyricsDisplayControls:'LyricsDisplayControls'}:name.endsWith('KaraokeText')?{KaraokeText:'KaraokeText'}:name.endsWith('use-lyrics-follow')?{useLyricsFollow:()=>({scrollRef:{current:null},viewportHeight:400,index:0,resetManual(){},onViewportLayout(){},onLineLayout(){},onContentSizeChange(){},scrollHandlers:{onScrollBeginDrag(){},onScrollEndDrag(){},onMomentumScrollBegin(){},onMomentumScrollEnd(){}}})}:name.endsWith('use-lyrics-swipe')?{useLyricsSwipe:()=>({panHandlers:{},translation:0,page:0,setBlocked(){}})}:name.endsWith('current-track-lyrics')?{useCurrentTrackLyrics:()=>shared?{document:doc,loading:false,importing:false,error:"",importLyrics(){}}:null}:name.endsWith('use-track-lyrics')?{useTrackLyrics:options=>{loads.push(options);return {document:shared?null:doc,loading:false,importing:false,error:'',importLyrics(){}};}}:lyricModel,module,module.exports);
  const player={selectedUri:'file:///song',metadata:{},positionMs,durationMs:30000,playing:true,paused,busy,seekTo:ms=>calls.push(['seek',ms]),togglePause:()=>calls.push(['pause']),play:()=>calls.push(['play'])};
  const tree=module.exports.LyricsPanel({player,active:true,onBack(){}});
  const find=(node,predicate)=>{if(!node||typeof node!=='object')return null;if(predicate(node))return node;for(const child of node.props?.children?.flat(Infinity)??[]){const result=find(child,predicate);if(result)return result;}return null;};
- return {calls,player,find:predicate=>find(tree,predicate),api:module.exports};
+ return {calls,loads,player,find:predicate=>find(tree,predicate),api:module.exports};
 }
 for(const paused of [false,true])test('lyric tap seeks through the existing transport and preserves '+(paused?'paused':'playing')+' intent',()=>{
  const f=fixture({paused});const row=f.find(node=>node.props.testID==='lyric-line-0');assert.equal(row.props.disabled,false);row.props.onPress();assert.deepEqual(f.calls,[['seek',12345]]);assert.equal(f.player.paused,paused);
@@ -252,4 +252,11 @@ test('translation and romanization switches hide only their own lead and backing
   assert.deepEqual(f.calls,[],'display switches must not seek or change playback');
   assert.equal(document.lines[0].translation,'The wind blows');assert.equal(document.lines[0].romanization,'kaze ga fuku');
  }
+});
+
+
+test('a shared current-song document renders karaoke while the panel fallback stays inactive',()=>{
+ const doc={timed:true,lines:[{id:'shared',text:'shared word',startMs:1000,endMs:3000,words:[{text:'shared ',startMs:1000,endMs:2000},{text:'word',startMs:2000,endMs:3000}]}]};
+ const f=fixture({shared:true,document:doc});assert.equal(f.loads.length,1);assert.equal(f.loads[0].active,false);
+ const text=f.find(node=>node.props.testID==='lyric-text-0');assert.equal(text.type,'KaraokeText');assert.equal(text.props.line,doc.lines[0]);
 });

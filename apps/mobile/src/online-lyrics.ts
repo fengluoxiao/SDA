@@ -3,7 +3,7 @@ import { qrcContent, qrcRows, qrcToLys, unpackQrc, type QrcRow } from "./qrc-lyr
 
 export type LyricTrack = { title: string; artist: string; album?: string; durationMs: number };
 type Candidate = { id: string; mid?: string; title: string; artists: string[]; album: string; durationMs: number };
-type Options = { signal?: AbortSignal; fetcher?: typeof fetch; timeoutMs?: number };
+type Options = { signal?: AbortSignal; fetcher?: typeof fetch; timeoutMs?: number; onWordsReady?(document: LyricDocument): void };
 const normalize = (value: string) => (typeof value.normalize === "function" ? value.normalize("NFKC") : value).toLowerCase().replace(/[\p{P}\p{Z}\s]/gu, "");
 
 /** Exact title/artist and close duration are required; never substitute a live,
@@ -68,6 +68,9 @@ export async function fetchOnlineWordLyrics(track: LyricTrack, options: Options 
           if (text && !controller.signal.aborted) {
             const doc = parseLyrics({ text, format: "lys", source: "online", provider: "qq", name: track.title + ".lys" });
             if (wordTimed(doc, track.durationMs)) {
+              // Show usable word timing before optional annotation decoding. The
+              // snapshot must not be mutated while React is displaying it.
+              options.onWordsReady?.({ ...doc, lines: doc.lines.map(line => ({ ...line })) });
               for (const [key, kind] of [["trans", "translation"], ["roma", "romanization"]] as const) {
                 if (typeof data[key] === "string" && data[key]) {
                   try {
@@ -93,6 +96,7 @@ export async function fetchOnlineWordLyrics(track: LyricTrack, options: Options 
         if (data?.code === 200 && typeof data?.yrc?.lyric === "string" && data.yrc.lyric) {
           const doc = parseLyrics({ text: data.yrc.lyric, format: "yrc", source: "online", provider: "netease", name: track.title + ".yrc" });
           if (wordTimed(doc, track.durationMs)) {
+            options.onWordsReady?.({ ...doc, lines: doc.lines.map(line => ({ ...line })) });
             for (const [key, kind] of [["tlyric", "translation"], ["romalrc", "romanization"]] as const) {
               if (typeof data[key]?.lyric === "string") {
                 try { annotate(doc, parseLyrics({ text: data[key].lyric }).lines.map(line => ({ ...line, syllables: "" })), kind); } catch { /* Keep original. */ }
