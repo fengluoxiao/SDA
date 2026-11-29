@@ -4,13 +4,14 @@ import { decodeLyricBytes, readEmbeddedLyrics } from "./embedded-lyrics";
 import { parseLyrics, type LyricSource } from "./mobile-lyrics";
 
 export async function readExternalLyric(uri: string, name: string, size?: number): Promise<LyricSource> {
-  if (!/\.(lrc|ttml|xml|txt)$/i.test(name)) throw Error("请选择 LRC 或 TTML 歌词文件");
+  if (!/\.(lrc|elrc|ttml|xml|txt|yrc|lys|krc)$/i.test(name)) throw Error("请选择 LRC、TTML、YRC、LYS 或文本 KRC 歌词文件");
   const info = await FileSystem.getInfoAsync(uri);
   if (!info.exists || info.isDirectory) throw Error("无法读取歌词文件");
   const length = size ?? info.size;
   if (!Number.isFinite(length) || length > 2 * 1024 * 1024) throw Error("歌词文件不能超过 2 MiB");
   const bytes = toByteArray(await FileSystem.readAsStringAsync(uri, { encoding: FileSystem.EncodingType.Base64 }));
   if (bytes.length > 2 * 1024 * 1024) throw Error("歌词文件不能超过 2 MiB");
+  if (bytes[0] === 107 && bytes[1] === 114 && bytes[2] === 99 && bytes[3] === 49) throw Error("请先将压缩 KRC 导出为文本 KRC、LRC 或 TTML 后导入");
   const source: LyricSource = { text: decodeLyricBytes(bytes), name, source: "external", ...(/\.ttml$/i.test(name) ? { format: "ttml" } : {}) };
   const doc = parseLyrics(source); if (!doc.lines.some(l => l.text.trim())) throw Error("歌词文件中没有可显示的文本");
   return source;

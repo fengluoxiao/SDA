@@ -22,6 +22,7 @@ assert build["sourceCommit"] == build["sourceCheckoutCommit"] == source
 assert build["packagingMode"] == "device-package-only"
 assert build["testsExecuted"] is False
 assert build["playerSliderInteractionPolicy"] == "relative-drag-only-v1"
+assert build["lyricParserPolicy"] == "accompanist-core-0.5.1-and-sda-ttml-v1"
 assert build["motionArtworkBackdropColorPolicy"] == "source-color-blur-v1"
 assert build["motionArtworkPlaybackPolicy"] == "native-forward-loop-v1"
 assert build["motionArtworkFeatherPolicy"] == "owned-render-layer-v1"
@@ -57,6 +58,12 @@ for name in ("IOSPlayer.tsx", "IOSNativeSettings.tsx", "AndroidSettings.tsx", "n
     relative = "apps/mobile/src/" + name
     assert build["sources"][relative] == hashlib.sha256((root / relative).read_bytes()).hexdigest(), relative
 
+for name in ("accompanist-lyrics.ts", "mobile-lyrics.ts", "lyric-files.ts", "use-track-lyrics.ts",
+             "vendor/accompanist-lyrics-core/index.js", "vendor/accompanist-lyrics-core/provenance.json",
+             "vendor/accompanist-lyrics-core/LICENSE.txt", "vendor/accompanist-lyrics-core/NOTICE.md"):
+    relative = "apps/mobile/src/" + name
+    assert build["sources"][relative] == hashlib.sha256((root / relative).read_bytes()).hexdigest(), relative
+
 with zipfile.ZipFile(ipa) as archive:
     prefix = "Payload/SDA.app/"
     info = plistlib.loads(archive.read(prefix + "Info.plist"))
@@ -71,6 +78,11 @@ with zipfile.ZipFile(ipa) as archive:
     assert b"sda.motion-artwork.content" in runtime, "Owned video rendering layer is missing"
     assert b"sda.player-volume.drag-only" in runtime, "Drag-only system volume control is missing"
     assert archive.getinfo(prefix + "main.jsbundle").file_size > 0
+    assert b"parseAccompanistLyrics" in archive.read(prefix + "main.jsbundle"), "Compiled upstream lyric parser is missing"
+    for name in ("LICENSE.txt", "NOTICE.md", "provenance.json"):
+        matches = [path for path in archive.namelist() if path.endswith("/accompanist-lyrics-core/" + name)]
+        assert matches, "Missing installed lyric parser notice: " + name
+        assert any(archive.read(path) == (root / "apps/mobile/src/vendor/accompanist-lyrics-core" / name).read_bytes() for path in matches), name
 
 report = {
     "ipa": ipa.name,

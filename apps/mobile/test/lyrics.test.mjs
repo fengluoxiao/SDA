@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {readFileSync} from 'node:fs';
-import {transformSync} from 'esbuild';
-const load=async name=>import('data:text/javascript;base64,'+Buffer.from(transformSync(readFileSync(new URL('../src/'+name,import.meta.url),'utf8'),{loader:'ts',format:'esm',target:'es2022'}).code).toString('base64'));
+import {buildSync} from 'esbuild';
+import {fileURLToPath} from 'node:url';
+const load=async name=>import('data:text/javascript;base64,'+Buffer.from(buildSync({entryPoints:[fileURLToPath(new URL('../src/'+name,import.meta.url))],bundle:true,platform:'node',format:'esm',target:'es2022',write:false}).outputFiles[0].text).toString('base64'));
 const {parseLyrics,lyricTime,activeLyricIndex,activeLyricIndices,lyricSpeakerLabel,lyricFollowIndex,lyricPresentationDocument,lyricSpeakerAlignments}=await load('mobile-lyrics.ts');
 const {decodeLyricBytes,readEmbeddedLyrics}=await load('embedded-lyrics.ts');
 const parse=text=>parseLyrics({text});

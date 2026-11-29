@@ -3,9 +3,10 @@ export interface KaraokeRange { from: number; to: number; startMs: number; endMs
 export interface KaraokeNativeLine { text: string; x: number; y: number; width: number; height: number; }
 export interface KaraokeHold { inputRange: number[]; outputRange: number[]; }
 export interface KaraokePiece { hold?: KaraokeHold; id: string; x: number; y: number; width: number; height: number; startMs: number; endMs: number; }
-function normalized(text: string, ignoreWhitespace = false) {
+function normalized(text: string, ignoreWhitespace = false, ignorePunctuation = false) {
   const chars: string[] = [], indices: number[] = [];
   for (let i = 0; i < text.length; i++) {
+    if (ignorePunctuation && /\p{P}/u.test(text[i]!)) continue;
     if (/\s/.test(text[i]!)) { if (!ignoreWhitespace && chars.length && chars.at(-1) !== " ") { chars.push(" "); indices.push(i); } }
     else { chars.push(text[i]!); indices.push(i); }
   }
@@ -21,6 +22,11 @@ export function karaokeWordRanges(line: LyricLine): KaraokeRange[] {
     // TTML often puts spaces between timed spans rather than inside them.
     // Match sung characters, while retaining offsets into the unchanged text.
     source = normalized(authored, true); display = normalized(line.text, true);
+  }
+  if (source.text !== display.text) {
+    // Commas, quotes and brackets are also commonly outside timed TTML spans.
+    // Match only existing sung text; punctuation gets no invented timestamps.
+    source = normalized(authored, true, true); display = normalized(line.text, true, true);
   }
   if (source.text !== display.text) return [];
   let offset = 0, cursor = 0;

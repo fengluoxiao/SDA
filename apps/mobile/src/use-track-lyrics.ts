@@ -18,19 +18,26 @@ export function useTrackLyrics({ uri, metadataLyrics, active, attach }: {
     if (!active || !uri || loadedKey.current?.completed) return;
     let cancelled = false;
     const publish = (doc: LyricDocument | null) => { if (!cancelled && token === generation.current) { if (loadedKey.current) loadedKey.current.completed = true; setDocument(doc); } };
+    const quality = (doc: LyricDocument) => !doc.timed ? 1 : doc.lines.some(line => [line, ...(line.background ?? [])].some(row => row.words.some(word => Number.isFinite(word.startMs) && Number.isFinite(word.endMs) && word.endMs > word.startMs))) ? 3 : 2;
     const choose = (sources: LyricSource[]) => {
-      let fallback: LyricDocument | null = null;
+      let best: LyricDocument | null = null;
       for (const source of sources) {
-        try { const doc = parseLyrics(source); if (doc.lines.length) { if (doc.timed) return doc; fallback ??= doc; } } catch { /* Optional embedded tags must not interrupt audio. */ }
+        try {
+          const doc = parseLyrics(source);
+          if (!doc.lines.length) continue;
+          if (source.source === "external") return doc;
+          if (!best || quality(doc) > quality(best)) best = doc;
+        } catch { /* Optional embedded tags must not interrupt audio. */ }
       }
-      return fallback;
+      return best;
     };
     setLoading(true);
     void (async () => {
       const supplied = choose(lyricSources(metadataLyrics));
-      if (supplied?.source.source === "external" || supplied?.timed || !uri.startsWith("file:")) { publish(supplied); return; }
+      if (supplied?.source.source === "external" || supplied && quality(supplied) === 3 || !uri.startsWith("file:")) { publish(supplied); return; }
       const sources = await readFileLyrics(uri, () => cancelled || token !== generation.current);
-      publish(choose(sources) ?? supplied);
+      const embedded = choose(sources);
+      publish(embedded && (!supplied || quality(embedded) > quality(supplied)) ? embedded : supplied);
     })().catch(() => { publish(choose(lyricSources(metadataLyrics))); }).finally(() => { if (!cancelled && token === generation.current) setLoading(false); });
     return () => { cancelled = true; };
   }, [uri, metadataLyrics, active]);

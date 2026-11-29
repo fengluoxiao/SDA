@@ -1,9 +1,11 @@
-export interface LyricSource { text: string; format?: "lrc" | "ttml" | "text"; name?: string; source?: "embedded" | "external" | "preview"; }
+import { parseAccompanistSource } from "./accompanist-lyrics";
+export type LyricFormat = "lrc" | "ttml" | "text" | "yrc" | "krc" | "lys";
+export interface LyricSource { text: string; format?: LyricFormat; name?: string; source?: "embedded" | "external" | "preview"; }
 export interface LyricAgent { id: string; type: "person" | "group" | "other"; name?: string; }
 export type LyricVocal = "lead" | "background" | "chorus";
 export interface LyricWord { text: string; startMs: number; endMs: number; agentIds?: string[]; }
-export interface LyricLine { id: string; text: string; startMs: number; endMs: number; words: LyricWord[]; translation?: string; romanization?: string; agentIds?: string[]; vocal?: LyricVocal; background?: LyricLine[]; }
-export interface LyricDocument { format: "lrc" | "ttml" | "text"; lines: LyricLine[]; timed: boolean; source: LyricSource; agents?: LyricAgent[]; }
+export interface LyricLine { id: string; text: string; startMs: number; endMs: number; words: LyricWord[]; translation?: string; romanization?: string; agentIds?: string[]; vocal?: LyricVocal; background?: LyricLine[]; alignment?: "left" | "right"; }
+export interface LyricDocument { format: LyricFormat; lines: LyricLine[]; timed: boolean; source: LyricSource; agents?: LyricAgent[]; }
 const MAX_TEXT = 2 * 1024 * 1024;
 const entity = (s: string) => s.replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (all, key: string) => {
   const named: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
@@ -38,7 +40,9 @@ function finish(lines: LyricLine[], source: LyricSource, format: LyricDocument["
     const previous = merged.at(-1);
     // Bilingual LRC uses repeated timestamps: first text is the original,
     // later distinct text is its translation, sharing the same seek target.
-    if (previous && format === "lrc" && timed && previous.startMs === line.startMs) {
+    if (previous && format === "lrc" && timed && previous.startMs === line.startMs
+      && !(previous.alignment && line.alignment && previous.alignment !== line.alignment)
+      && previous.vocal !== "background" && line.vocal !== "background") {
       if (!line.text || previous.text === line.text) continue;
       if (previous.text) {
         previous.translation = [...new Set([...(previous.translation?.split("\n") ?? []), line.text])].join("\n");
@@ -58,7 +62,7 @@ function finish(lines: LyricLine[], source: LyricSource, format: LyricDocument["
     line.endMs = Math.max(line.startMs, line.endMs);
     if (line.background) line.background.forEach((backing, n) => {
       backing.id = `${line.id}-background-${n}`;
-      backing.endMs = Math.max(backing.startMs, backing.endMs);
+      backing.endMs = Math.max(backing.startMs, Number.isFinite(backing.endMs) ? backing.endMs : line.endMs);
       backing.words = backing.words.map((word, i, words) => ({ ...word, endMs: Math.max(word.startMs, Math.min(word.endMs, words[i + 1]?.startMs ?? backing.endMs, backing.endMs)) }));
     });
     line.words = line.words.map((word, n, words) => ({ ...word, endMs: Math.max(word.startMs, Math.min(word.endMs, words[n + 1]?.startMs ?? line.endMs, line.endMs)) }));
@@ -271,6 +275,8 @@ export function parseLyrics(source: LyricSource): LyricDocument {
   const text = source.text.replace(/^\ufeff/, "").replace(/\u0000/g, "");
   const clean = { ...source, text };
   if (source.format === "ttml" || /<(?:[\w-]+:)?tt(?:\s|>)/i.test(text)) return ttml(clean);
+  const enhanced = parseAccompanistSource(clean, lyricTime, entity);
+  if (enhanced) return finish(enhanced.lines, clean, enhanced.format, true);
   const parsed = lrc(clean);
   if (parsed.timed) return parsed;
   return finish(text.split(/\r?\n/).filter(text => !/^\s*\[(?:ar|ti|al|by|re|ve|length|offset)\s*:/i.test(text)).map(text => ({ id: "", text: text.trim(), startMs: 0, endMs: Infinity, words: [] })).filter(l => l.text), clean, "text", false);

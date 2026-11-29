@@ -26,3 +26,29 @@ test('an unfinished lyric read cannot publish after leaving its page; returning 
  f.render({active:false});pending[0]([{text:'[0:0]obsolete',source:'embedded'}]);await tick();assert.equal(f.render().document,null);
  f.render({active:true});assert.equal(pending.length,2);pending[1]([{text:'[0:0]current',source:'embedded'}]);await tick();const api=f.render();assert.equal(api.document.lines[0].text,'current');assert.equal(api.loading,false);
 });
+
+test('word-timed supplied lyrics outrank an earlier line-only tag without reading audio',async()=>{
+ const f=fixture(async()=>{throw Error('no file read needed');});
+ f.render({metadataLyrics:[{text:'[0:1]逐行\n[0:4]下一句',source:'embedded'},{text:'[0:1]<0:1>逐<0:2>词<0:4>',source:'embedded'}]});
+ await tick();const doc=f.render().document;
+ assert.equal(doc.lines[0].text,'逐词');assert.equal(doc.lines[0].words.length,2);assert.equal(f.reads,0);
+});
+
+test('a line-only metadata tag cannot prevent discovery of embedded word timings',async()=>{
+ const f=fixture(async()=>[{text:'[0:1]只有逐行\n[0:4]下一句',source:'embedded'},{text:'[1000,3000](1000,1000,0)逐(2000,2000,0)词',source:'embedded'}]);
+ f.render({metadataLyrics:'[0:1]只有逐行\n[0:4]下一句'});await tick();const doc=f.render().document;
+ assert.equal(doc.format,'yrc');assert.equal(doc.lines[0].text,'逐词');assert.equal(doc.lines[0].words.length,2);
+ assert.equal(f.reads,1);
+ f.render({active:false});f.render({active:true});await tick();assert.equal(f.reads,1);
+});
+
+test('an explicitly imported external lyric remains the user-selected source',async()=>{
+ const f=fixture(async()=>{throw Error('external selection needs no file read');});
+ f.render({metadataLyrics:[{text:'[0:1]<0:1>内<0:2>嵌<0:4>',source:'embedded'},{text:'[0:1]用户导入',source:'external'}]});
+ await tick();assert.equal(f.render().document.lines[0].text,'用户导入');assert.equal(f.reads,0);
+});
+
+test('a lower-quality embedded fallback cannot replace supplied timed lyrics',async()=>{
+ const f=fixture(async()=>[{text:'untimed fallback',source:'embedded'}]);
+ f.render({metadataLyrics:'[0:1]原有逐行\n[0:4]下一句'});await tick();assert.equal(f.render().document.lines[0].text,'原有逐行');
+});

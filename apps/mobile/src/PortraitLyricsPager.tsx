@@ -82,7 +82,7 @@ export function LyricsPanel({ player: p, active, compact = false }: { player: Pl
       {document.lines.map((line, i) => {
         const sounding = document.timed && p.positionMs >= line.startMs && p.positionMs < line.endMs;
         const tappable = document.timed && !!p.seekTo && !disabled && p.durationMs > 0;
-        const alignment = { textAlign: line.agentIds?.length === 1 ? speakerAlignments.get(line.agentIds[0]!) ?? "left" : "left" };
+        const alignment = { textAlign: line.alignment ?? (line.agentIds?.length === 1 ? speakerAlignments.get(line.agentIds[0]!) ?? "left" : "left") };
         const secondary = [lyricsShowTranslation ? line.translation : undefined, lyricsShowRomanization ? line.romanization : undefined].filter(Boolean).join("\n");
         const supporting = line.vocal === "background" || line.vocal === "chorus";
         return <Pressable key={line.id} testID={`lyric-line-${i}`} accessibilityRole={tappable ? "button" : "text"} accessibilityLabel={line.text ? `${line.text}${tappable ? `，跳转到 ${clock(line.startMs)}` : ""}` : "间奏"} accessibilityState={{ disabled: !tappable, selected: sounding }} disabled={!tappable} onPress={() => seek(line)} onLayout={e => follow.onLineLayout(i, e.nativeEvent.layout.y)} style={({ pressed }) => [styles.line, compact && styles.compactLine, compact && i === 0 && { paddingTop: 0 }, { opacity: pressed ? .55 : 1 }]}>

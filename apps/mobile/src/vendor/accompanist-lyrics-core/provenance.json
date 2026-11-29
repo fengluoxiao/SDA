@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "library": "com.mocharealm.accompanist:lyrics-core",
+  "version": "0.5.1",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/6xingyv/accompanist-lyrics-core",
+  "kotlinVersion": "2.3.0",
+  "serializationVersion": "1.10.0",
+  "upstreamKlibSha256": "7d4d171ced2b59c8bd97d68328e860a6ac21555e0f6adb2be452c76596866ed7",
+  "upstreamSourcesSha256": "c7edc3dbe53aa993b1c17607c1851f40e52ab3b9720a896dd14b3f96ed3b7a74",
+  "generatedSha256": "0dc47e6bbe329d271496c8cb7b1cd448846db5989eb0bacfb13104b194d047c3",
+  "bytes": 298727,
+  "inputs": {
+    "scripts/accompanist-lyrics-core/build.gradle.kts": "49fb9c01ea5c3387678063580e2b7d28f14c271e3bd41496d302adcb97b1ecc6",
+    "scripts/accompanist-lyrics-core/settings.gradle.kts": "3a599c10c5511749fb3fed63d4ab4d132ee081a0afe4cc22d405d13df694bd63",
+    "scripts/accompanist-lyrics-core/src/jsMain/kotlin/SdaLyricsBridge.kt": "8735cb7f710ea10469c6eaaa133be96370aff001942549f7d64689aee1f419f9"
+  },
+  "rebuildCommand": "gradle -p scripts/accompanist-lyrics-core jsProductionExecutableCompileSync && node scripts/build-accompanist-lyrics.mjs"
+}
