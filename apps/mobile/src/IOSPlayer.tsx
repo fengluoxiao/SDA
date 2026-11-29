@@ -20,7 +20,7 @@ import { hasUIKitIOSTabs } from "./IOSUIKitTabs";
 import { useIOSCutoutSide } from "./use-ios-cutout-side";
 import { SideNavigationDock, sideNavigationDockMetrics } from "./SideNavigationDock";
 import { SystemClock, SYSTEM_CLOCK_LINE_HEIGHT } from "./SystemClock";
-import { hasSystemVolumeSlider, SystemVolumeSlider } from "./SystemVolumeSlider";
+import { PlayerVolumeSlider } from "./PlayerVolumeSlider";
 import { CircularMiniPlayer, CIRCULAR_MINI_PLAYER_LAYOUT } from "./CircularMiniPlayer";
 import { SharedMiniPlayerArtwork, SharedMiniPlayerTransition } from "./SharedMiniPlayerTransition";
 import { EmbeddedMotionArtwork, supportsEmbeddedMotionArtwork } from "./EmbeddedMotionArtwork";
@@ -34,7 +34,7 @@ import { SideNavigationRail, SIDE_NAVIGATION_WIDTH } from "./SideNavigationRail"
 import { androidMaterialTheme } from "./android-material-theme";
 import { AppThemeProvider, CHARACTER_THEMES, useAppTheme } from "./app-theme";
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, Animated, BackHandler, Image, Platform, PlatformColor, PanResponder, Pressable, ScrollView, StatusBar, StyleSheet, Switch, Text, View, useColorScheme } from "react-native";
+import { Alert, Animated, BackHandler, Image, Platform, PlatformColor, Pressable, ScrollView, StatusBar, StyleSheet, Switch, Text, View, useColorScheme } from "react-native";
 import { SafeAreaProvider, SafeAreaView, SafeAreaInsetsContext, initialWindowMetrics } from "react-native-safe-area-context";
 import { followingPlaybackMode, PLAYBACK_MODE_LABELS } from "../../web/src/playbackOrder";
 import renderingPresets from "../rendering-presets.json";
@@ -153,8 +153,6 @@ function ThemedPlayer(p: PlayerProps) {
   const [visibleObjectCount, setVisibleObjectCount] = useState(0);
   const settingsScroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const progressGesture = useProgressScrubber({ sourceKey: p.selectedUri, durationMs: p.durationMs, positionMs: p.positionMs, disabled: p.busy || p.preparingAudio === true, seekTo: p.seekTo });
-  const volumeWidth = useRef(1);
-  const volumeOrigin = useRef(0);
   const isLight = systemTheme !== "dark";
   const md3 = androidMaterialTheme(appTheme.id, !isLight);
   const c = Platform.OS === "android" ? { ...palettes[isLight ? "light" : "dark"], bg: md3.bg, panel: md3.panel, ink: md3.ink, muted: md3.muted, line: md3.line, field: md3.panel, accent: md3.primary } : { ...palettes[isLight ? "light" : "dark"], accent: appTheme.accent };
@@ -294,16 +292,6 @@ function ThemedPlayer(p: PlayerProps) {
     { text: "SDA 设置", onPress: () => setSettings(true) }, { text: "取消", style: "cancel" },
   ]);
 
-  const volumeGesture = React.useMemo(() => PanResponder.create({
-    onStartShouldSetPanResponder: () => true,
-    onStartShouldSetPanResponderCapture: () => true,
-    onPanResponderTerminationRequest: () => false,
-    onPanResponderGrant: event => {
-      volumeOrigin.current = event.nativeEvent.pageX - event.nativeEvent.locationX;
-      p.setVolume(Math.max(0, Math.min(1, event.nativeEvent.locationX / volumeWidth.current)));
-    },
-    onPanResponderMove: (_, gesture) => p.setVolume(Math.max(0, Math.min(1, (gesture.moveX - volumeOrigin.current) / volumeWidth.current))),
-  }), [p.setVolume]);
   const label = (value: string, muted = false, style: object = {}) => <Text style={[{ color: immersiveHome && !settings ? (muted ? pc.muted : pc.ink) : (muted ? c.muted : c.ink) }, style]}>{value}</Text>;
   // The approved Expo Go transport controls are shared with the release app.
   // The presence of SdaEngine/SdaGlass must never select a different design.
@@ -394,8 +382,17 @@ function ThemedPlayer(p: PlayerProps) {
           </View>
           <View style={[s.playerBlock, np.controlsDown, landscapePlayer && np.landscapeBlock, iosLandscape && np.iosLandscapeControlsDown, landscapeSpacing && { marginTop: landscapeSpacing.metadataGap }, tabletLayout && { marginTop: tabletLayout.metadataGap, transform: [{ translateY: 0 }] }]} onLayout={event => measurePlayerBlock("controls", Math.max(0, event.nativeEvent.layout.height - transportMargin))}>
           <LyricsGestureBoundary style={[np.infoProgressOffset, iosLandscape && np.landscapeBlock, tabletPlayer && np.landscapeBlock]}>
-            <Animated.View ref={sharedMini.progressRef} collapsable={false} onLayout={event => { progressGesture.onLayout(event);sharedMini.capture(); }} {...progressGesture.panHandlers} hitSlop={{top:14,bottom:14,left:0,right:0}} accessibilityRole="adjustable" accessibilityLabel="播放进度，点击或拖动定位" accessibilityHint="按住并拖动预览时间，松手跳转" accessibilityActions={[{name:"increment"},{name:"decrement"}]} onAccessibilityAction={event => p.seekTo?.(Math.max(0, Math.min(p.durationMs-1, p.positionMs+(event.nativeEvent.actionName === "increment" ? 5000 : -5000))))} accessibilityValue={{ text: `${time(progressGesture.positionMs)} / ${p.durationMs > 0 ? time(p.durationMs) : "未知时长"}` }} style={[np.track, { backgroundColor: pc.line, opacity: sharedMini.mainOpacity, transform:[{scaleY:progressGesture.scale}] }]}><View pointerEvents="none" style={[np.fill, { backgroundColor: pc.muted, width: `${progress * 100}%` }]} /></Animated.View>
-            <View style={np.times}><Animated.Text ref={sharedMini.timeRef} onLayout={sharedMini.capture} style={[np.time, { color: pc.muted, opacity: sharedMini.mainOpacity }]}>{time(progressGesture.positionMs)}</Animated.Text><Pressable accessibilityRole="button" accessibilityLabel={format + "，查看歌曲元数据"} onPress={() => setMetadataOpen(true)} hitSlop={10} style={{ minHeight: 32, justifyContent: "center", paddingHorizontal: 8 }}><Text style={[np.format, { color: pc.muted }]}>{format}</Text></Pressable><Text style={[np.time, { color: pc.muted }]}>{p.durationMs > 0 ? `−${time(Math.max(0, p.durationMs - progressGesture.positionMs))}` : "−–:––"}</Text></View>
+            <View testID="player-progress-touch" onLayout={progressGesture.onLayout} {...progressGesture.panHandlers}
+              accessible accessibilityRole="adjustable" accessibilityLabel="播放进度，左右滑动定位" accessibilityHint="点击只放大进度条，拖动预览时间，松手跳转"
+              accessibilityState={{ disabled: p.busy || p.preparingAudio === true || !p.seekTo || p.durationMs <= 0 }}
+              accessibilityActions={[{name:"increment"},{name:"decrement"}]} onAccessibilityAction={event => { if (!p.busy && !p.preparingAudio && p.durationMs > 0) p.seekTo?.(Math.max(0, Math.min(p.durationMs-1, p.positionMs+(event.nativeEvent.actionName === "increment" ? 5000 : -5000)))); }}
+              accessibilityValue={{ text: `${time(progressGesture.positionMs)} / ${p.durationMs > 0 ? time(p.durationMs) : "未知时长"}` }} style={np.progressTouch}>
+              <Animated.View pointerEvents="none" ref={sharedMini.progressRef} collapsable={false} onLayout={sharedMini.capture}
+                style={[np.track, { backgroundColor: pc.line, opacity: sharedMini.mainOpacity, transform:[{scaleY:progressGesture.scale}] }]}>
+                <View pointerEvents="none" style={[np.fill, { backgroundColor: pc.muted, width: `${progress * 100}%` }]} />
+              </Animated.View>
+            </View>
+            <View style={np.times}><Animated.Text ref={sharedMini.timeRef} onLayout={sharedMini.capture} style={[np.time, { color: pc.muted, opacity: sharedMini.mainOpacity }]}>{time(progressGesture.positionMs)}</Animated.Text><Pressable accessibilityRole="button" accessibilityLabel={format + "，查看歌曲元数据"} onPress={() => setMetadataOpen(true)} hitSlop={{ top: 0, bottom: 10, left: 10, right: 10 }} style={{ minHeight: 32, justifyContent: "center", paddingHorizontal: 8 }}><Text style={[np.format, { color: pc.muted }]}>{format}</Text></Pressable><Text style={[np.time, { color: pc.muted }]}>{p.durationMs > 0 ? `−${time(Math.max(0, p.durationMs - progressGesture.positionMs))}` : "−–:––"}</Text></View>
           </LyricsGestureBoundary>
           <View style={[np.transport, { marginTop: transportMargin }]}>
             <Pressable accessibilityRole="button" accessibilityLabel="上一曲" accessibilityState={{ disabled: p.busy || !p.queue.length }} disabled={p.busy || !p.queue.length} onPress={p.previous} style={({ pressed }) => [np.transportTouch, landscapePlayer && np.landscapeTransportTouch, compactLandscape && np.compactTransportTouch, { opacity: p.busy || !p.queue.length ? .3 : pressed ? .55 : 1 }]}><IOSSkipSymbol direction="previous" color={pc.ink} size={30} /></Pressable>
@@ -405,7 +402,7 @@ function ThemedPlayer(p: PlayerProps) {
           </View>
           <LyricsGestureBoundary style={[np.volume, np.controlsDown, landscapePlayer && np.landscapeBlock, iosLandscape && np.iosLandscapeControlsDown, landscapeSpacing && { marginTop: landscapeSpacing.volumeGap }, tabletLayout && { marginTop: tabletLayout.volumeGap, transform: [{ translateY: 0 }] }]} onLayout={event => measurePlayerBlock("volume", event.nativeEvent.layout.height)}>
             <Symbol name="speaker.fill" fallback="◂" size={13} color={pc.muted} />
-            {hasSystemVolumeSlider ? <SystemVolumeSlider activeColor={pc.muted} inactiveColor={pc.line} onChange={p.setVolume} /> : <View accessible accessibilityRole="adjustable" accessibilityLabel="音量滑块" accessibilityValue={{ min: 0, max: 100, now: Math.round(p.volume * 100) }} accessibilityActions={[{ name: "increment" }, { name: "decrement" }]} onAccessibilityAction={e => p.setVolume(Math.max(0, Math.min(1, p.volume + (e.nativeEvent.actionName === "increment" ? .05 : -.05))))} {...volumeGesture.panHandlers} onLayout={e => { volumeWidth.current = Math.max(1, e.nativeEvent.layout.width); }} style={np.volumeTouch}><View style={[np.track, { backgroundColor: pc.line }]}><View style={[np.fill, { backgroundColor: pc.muted, width: `${Math.max(0, Math.min(1, p.volume)) * 100}%` }]} /></View></View>}
+            <PlayerVolumeSlider value={p.volume} activeColor={pc.muted} inactiveColor={pc.line} onChange={p.setVolume} />
             <Symbol name="speaker.wave.2.fill" fallback="▸" size={18} color={pc.muted} />
           </LyricsGestureBoundary>
           <View style={s.playerBlock} onLayout={event => measurePlayerBlock("status", event.nativeEvent.layout.height)}>
@@ -679,7 +676,8 @@ const np = StyleSheet.create({
   metadata: { flexShrink: 0, flexDirection: "row", alignItems: "center", gap: 8 }, title: { color: "#fff", fontSize: 20, fontWeight: "600", lineHeight: 26 }, artist: { color: "rgba(255,255,255,.58)", fontSize: 19, marginTop: 2 },
   action: { width: 48, height: 44, alignItems: "center", justifyContent: "center" }, smallAction: { width: 32, height: 32, borderRadius: 16, backgroundColor: "transparent", alignItems: "center", justifyContent: "center" },
   track: { height: 5, backgroundColor: "rgba(255,255,255,.22)", borderRadius: 4, overflow: "hidden" }, fill: { height: 5, backgroundColor: "rgba(255,255,255,.68)", borderRadius: 4 },
-  times: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginTop: 7 }, time: { fontSize: 11, color: "rgba(255,255,255,.58)", fontVariant: ["tabular-nums"] }, format: { color: "rgba(255,255,255,.58)", fontSize: 11 },
+  progressTouch: { height: 44, justifyContent: "center", flexShrink: 0 },
+  times: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginTop: 0 }, time: { fontSize: 11, color: "rgba(255,255,255,.58)", fontVariant: ["tabular-nums"] }, format: { color: "rgba(255,255,255,.58)", fontSize: 11 },
   transport: { flexDirection: "row", alignItems: "center", justifyContent: "space-evenly" }, transportTouch: { width: 76, height: 68, alignItems: "center", justifyContent: "center" },
   volume: { flexShrink: 0, flexDirection: "row", alignItems: "center", gap: 9 }, volumeTouch: { flex: 1, height: 44, justifyContent: "center" },
   footer: { flexDirection: "row", alignItems: "center", justifyContent: "space-around", marginTop: 8 }, notice: { color: "rgba(255,255,255,.58)", fontSize: 11, textAlign: "center", marginTop: 6 },

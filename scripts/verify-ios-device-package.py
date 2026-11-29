@@ -21,6 +21,7 @@ assert re.fullmatch(r"[a-f0-9]{40}", source)
 assert build["sourceCommit"] == build["sourceCheckoutCommit"] == source
 assert build["packagingMode"] == "device-package-only"
 assert build["testsExecuted"] is False
+assert build["playerSliderInteractionPolicy"] == "relative-drag-only-v1"
 assert build["motionArtworkBackdropColorPolicy"] == "source-color-blur-v1"
 assert build["motionArtworkPlaybackPolicy"] == "native-forward-loop-v1"
 assert build["motionArtworkFeatherPolicy"] == "owned-render-layer-v1"
@@ -48,11 +49,11 @@ for name in ("lib.rs", "near_field.rs", "authored.rs", "protocol.rs", "object_mi
     relative = "apps/native-renderer/src/" + name
     assert build["sources"][relative] == hashlib.sha256((root / relative).read_bytes()).hexdigest(), relative
 
-for name in ("MotionArtworkBackdrop.swift", "MotionArtworkMask.swift", "SdaMotionArtworkModule.swift"):
+for name in ("MotionArtworkBackdrop.swift", "MotionArtworkMask.swift", "SdaMotionArtworkModule.swift", "SdaSystemVolumeModule.swift"):
     relative = "apps/mobile/modules/sda-core/ios/" + name
     assert build["sources"][relative] == hashlib.sha256((root / relative).read_bytes()).hexdigest(), relative
 
-for name in ("IOSPlayer.tsx", "IOSNativeSettings.tsx", "AndroidSettings.tsx", "navigation-preferences.tsx", "SideNavigationDock.tsx", "motion-artwork-header.ts", "PortraitLyricsPager.tsx", "LyricsDisplayControls.tsx", "lyric-karaoke.ts", "AndroidSymbol.tsx", "AndroidGlassSettingsButton.tsx"):
+for name in ("IOSPlayer.tsx", "IOSNativeSettings.tsx", "AndroidSettings.tsx", "navigation-preferences.tsx", "SideNavigationDock.tsx", "motion-artwork-header.ts", "PortraitLyricsPager.tsx", "LyricsDisplayControls.tsx", "lyric-karaoke.ts", "AndroidSymbol.tsx", "AndroidGlassSettingsButton.tsx", "use-drag-slider.ts", "use-progress-scrubber.ts", "PlayerVolumeSlider.tsx"):
     relative = "apps/mobile/src/" + name
     assert build["sources"][relative] == hashlib.sha256((root / relative).read_bytes()).hexdigest(), relative
 
@@ -68,6 +69,7 @@ with zipfile.ZipFile(ipa) as archive:
     assert struct.unpack("<II", runtime[:8]) == (0xFEEDFACF, 0x0100000C), "Expected arm64 Mach-O"
     assert source.encode("ascii") in runtime, "Native executable does not embed the selected source commit"
     assert b"sda.motion-artwork.content" in runtime, "Owned video rendering layer is missing"
+    assert b"sda.player-volume.drag-only" in runtime, "Drag-only system volume control is missing"
     assert archive.getinfo(prefix + "main.jsbundle").file_size > 0
 
 report = {

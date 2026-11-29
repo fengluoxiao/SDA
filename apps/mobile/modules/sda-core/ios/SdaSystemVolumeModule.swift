@@ -12,10 +12,44 @@ private final class CenteredSystemVolumeView: MPVolumeView {
  }
 }
 
+// The full 44pt surface stays fixed while only the system track grows. A tap
+// never reaches MPVolumeView's slider, so it cannot change hardware volume.
+private final class DragOnlyVolumeTouchSurface: UIControl {
+ var began: (() -> Bool)?
+ var moved: ((CGFloat) -> Void)?
+ var finished: (() -> Void)?
+ var adjusted: ((Float) -> Void)?
+ private var origin: CGPoint?
+ private var dragging = false
+ override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+  guard (event?.allTouches?.count ?? 1) == 1, began?() == true else { return false }
+  origin=touch.location(in:self);dragging=false;return true
+ }
+ override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+  guard (event?.allTouches?.count ?? 1) == 1 else { reset();return false }
+  update(touch);return true
+ }
+ private func update(_ touch: UITouch) {
+  guard let origin else { return }
+  let point=touch.location(in:self),dx=point.x-origin.x,dy=point.y-origin.y
+  if !dragging { guard abs(dx)>=6,abs(dx)>abs(dy) else { return };dragging=true }
+  moved?(dx)
+ }
+ override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+  if let touch,(event?.allTouches?.count ?? 1)<=1 { update(touch) };reset()
+ }
+ override func cancelTracking(with event: UIEvent?) { reset() }
+ func reset() { guard origin != nil else { return };origin=nil;dragging=false;finished?() }
+ override func accessibilityIncrement() { adjusted?(0.05) }
+ override func accessibilityDecrement() { adjusted?(-0.05) }
+}
+
 // MPVolumeView owns system-volume writes and route-specific behavior. The app
-// observes changes only; mounting/reloading this view never sets device volume.
-final class SdaSystemVolumeView: ExpoView, UIGestureRecognizerDelegate {
+// writes only after a user drag/accessibility adjustment. Mounting never writes.
+final class SdaSystemVolumeView: ExpoView {
  private let volumeView = CenteredSystemVolumeView(frame: .zero)
+ private let touchSurface = DragOnlyVolumeTouchSurface(frame: .zero)
+ private var startVolume: Float = 0
  private let session = AVAudioSession.sharedInstance()
  private var observation: NSKeyValueObservation?
  private var observers: [NSObjectProtocol] = []
@@ -31,33 +65,54 @@ final class SdaSystemVolumeView: ExpoView, UIGestureRecognizerDelegate {
   volumeView.backgroundColor = .clear
   volumeView.showsRouteButton = false
   volumeView.showsVolumeSlider = true
+  volumeView.isUserInteractionEnabled = false
+  volumeView.accessibilityElementsHidden = true
   addSubview(volumeView)
-  let tracking = UIPanGestureRecognizer(target:self, action:#selector(trackGesture(_:)))
-  tracking.cancelsTouchesInView = false
-  tracking.delaysTouchesBegan = false
-  tracking.delegate = self
-  volumeView.addGestureRecognizer(tracking)
+  addSubview(touchSurface)
+  touchSurface.isMultipleTouchEnabled = true
+  touchSurface.isExclusiveTouch = true
+  touchSurface.isAccessibilityElement = true
+  touchSurface.accessibilityLabel = "媒体音量，左右滑动调整"
+  touchSurface.accessibilityHint = "点击只放大音量条，不改变音量"
+  touchSurface.accessibilityTraits = .adjustable
+  touchSurface.accessibilityIdentifier = "sda.player-volume.drag-only"
+  touchSurface.began = { [weak self] in
+   guard let self, let slider=self.systemSlider,slider.isEnabled else { return false }
+   self.startVolume=self.session.outputVolume;self.setTracking(true);return true
+  }
+  touchSurface.moved = { [weak self] dx in
+   guard let self,self.bounds.width>0 else { return }
+   self.writeUserVolume(self.startVolume+Float(dx/self.bounds.width))
+  }
+  touchSurface.finished = { [weak self] in self?.setTracking(false) }
+  touchSurface.adjusted = { [weak self] delta in guard let self else { return };self.writeUserVolume(self.session.outputVolume+delta) }
   updateAppearance()
  }
  override func layoutSubviews() {
   super.layoutSubviews()
-  volumeView.frame = bounds
+  if touchSurface.bounds.size != bounds.size { touchSurface.reset() }
+  // Setting frame on a transformed view distorts the next layout/rotation.
+  volumeView.bounds=CGRect(origin:.zero,size:bounds.size)
+  volumeView.center=CGPoint(x:bounds.midX,y:bounds.midY)
+  touchSurface.frame=bounds
  }
  override func didMoveToWindow() {
   super.didMoveToWindow()
   stopObserving()
-  guard window != nil else { return }
+  guard window != nil else { touchSurface.reset();return }
   observation = session.observe(\.outputVolume, options:[.new]) { [weak self] _, _ in
    DispatchQueue.main.async { self?.reportVolume() }
   }
   for name in [AVAudioSession.routeChangeNotification, UIApplication.didBecomeActiveNotification] {
-   observers.append(NotificationCenter.default.addObserver(forName:name,object:nil,queue:.main) { [weak self] _ in self?.reportVolume() })
+   observers.append(NotificationCenter.default.addObserver(forName:name,object:nil,queue:.main) { [weak self] _ in self?.touchSurface.reset();self?.reportVolume() })
   }
+  observers.append(NotificationCenter.default.addObserver(forName:UIApplication.willResignActiveNotification,object:nil,queue:.main) { [weak self] _ in self?.touchSurface.reset() })
   DispatchQueue.main.async { [weak self] in self?.reportVolume() }
  }
  private func reportVolume() {
   guard window != nil else { return }
   let value = min(1, max(0, session.outputVolume))
+  touchSurface.accessibilityValue="\(Int((value*100).rounded()))%"
   guard lastValue != value else { return }
   lastValue = value
   onChange(["value":Double(value)])
@@ -68,14 +123,23 @@ final class SdaSystemVolumeView: ExpoView, UIGestureRecognizerDelegate {
   observers.removeAll(); lastValue = nil
  }
  deinit { stopObserving() }
- @objc private func trackGesture(_ gesture: UIPanGestureRecognizer) {
-  switch gesture.state {
-  case .began: onTracking(["active":true])
-  case .ended, .cancelled, .failed: onTracking(["active":false])
-  default: break
+ private var systemSlider: UISlider? {
+  // Public UISlider APIs only; MPVolumeView continues to own routing and writes.
+  func find(_ view: UIView) -> UISlider? { if let slider=view as? UISlider { return slider };return view.subviews.lazy.compactMap { find($0) }.first }
+  return find(volumeView)
+ }
+ private func writeUserVolume(_ value: Float) {
+  guard value.isFinite,let slider=systemSlider,slider.isEnabled else { return }
+  let next=min(slider.maximumValue,max(slider.minimumValue,value))
+  guard abs(slider.value-next)>0.0001 else { return }
+  slider.setValue(next,animated:false);slider.sendActions(for:.valueChanged)
+ }
+ private func setTracking(_ active: Bool) {
+  onTracking(["active":active])
+  UIView.animate(withDuration:active ? 0.16:0.22,delay:0,options:[.beginFromCurrentState,.allowUserInteraction,.curveEaseOut]) {
+   self.volumeView.transform=CGAffineTransform(scaleX:1,y:active ? 1.8:1)
   }
  }
- func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
  private func trackImage(_ color: UIColor) -> UIImage {
   let image = UIGraphicsImageRenderer(size:CGSize(width:8,height:5)).image { _ in
    color.setFill(); UIBezierPath(roundedRect:CGRect(x:0,y:0,width:8,height:5),cornerRadius:2.5).fill()
