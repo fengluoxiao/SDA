@@ -90,7 +90,7 @@ export function AndroidSettings({ player: p, dark, onClose, phoneLayoutOptions =
         {action("重新播放", "arrow.counterclockwise", p.play, p.busy || !p.selectedUri)}
         {action("停止播放", "stop.fill", p.stop, p.busy || !p.playing, true)}
       </View>)}
-      {section("歌词", toggle("在线补全逐词歌词", navigation.onlineLyricsEnabled, navigation.setOnlineLyricsEnabled, false), "选歌后提前按歌名、歌手和时长补全缺少的逐词时间；不上传音频，不写入歌曲或磁盘缓存。断网或没有匹配时继续显示本地歌词。")}
+      {section("歌词", toggle("在线补全逐词歌词", navigation.onlineLyricsEnabled, navigation.setOnlineLyricsEnabled, false), "选歌后提前按歌名、歌手和时长匹配并补全逐词歌词；不上传音频，不写入歌曲或磁盘缓存。断网或没有匹配时继续显示本地歌词。")}
       {section("封面", <>{toggle("动态封面", supportsEmbeddedMotionArtwork && navigation.motionArtwork, navigation.setMotionArtwork, !supportsEmbeddedMotionArtwork)}{navigation.motionArtwork && <>{separator()}{toggle("隐藏竖屏播放页顶部栏", navigation.hideMotionArtworkHeader, navigation.setHideMotionArtworkHeader, !supportsEmbeddedMotionArtwork)}</>}</>, supportsEmbeddedMotionArtwork ? "默认使用静态封面；开启后仅播放页静音循环播放内嵌竖版视频，列表仍显示静态封面。仅竖屏隐藏顶部栏，人头按钮移到歌曲信息右侧，仍可从资料库打开设置。" : "此预览仅显示静态封面，动态封面需要原生版本。")}
       {section("播放", <>
         {toggle("音量平衡", p.authoredPlayback?false:p.volumeBalanceEnabled, p.setVolumeBalance, p.busy||p.authoredPlayback===true)}{separator()}
