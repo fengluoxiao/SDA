@@ -28,6 +28,13 @@ func testMotionArtworkMask(_ png:URL)throws {
    try require(values==values.sorted() && values.allSatisfy{$0>=0 && $0<=1},"Rotation generated an invalid native mask")
   }
  }
+ // A transient missing height prop must still feather the visible surface.
+ for height in [0.0,-1.0,Double.nan,Double.infinity] {
+  mask.update(size:CGSize(width:430,height:573),mode:"portrait",height:height)
+  let alphas=(vertical.colors as! [CGColor]).map(\.alpha)
+  try require(alphas.first==1 && alphas.last==0,"Missing geometry exposed a hard video edge")
+  try require(alphas.contains{ $0>0 && $0<1 },"Transient geometry disabled the transition")
+ }
  print("{\"nativeFeatherMatchesApprovedPNG\":true,\"nativeMaskModes\":4}")
 }
 private extension Int {func clamped(to range:ClosedRange<Int>)->Int{Swift.min(range.upperBound,Swift.max(range.lowerBound,self))}}

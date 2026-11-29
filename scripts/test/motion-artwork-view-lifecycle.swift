@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import QuartzCore
 
 @MainActor func testMotionArtworkViewLifecycle(_ url:URL)async throws {
  func require(_ value:Bool,_ reason:String)throws{if !value{throw NSError(domain:reason,code:1)}}
@@ -21,6 +22,22 @@ import AVFoundation
  try await waitFor("Reattachment could not prepare the motion player"){view.testPlayer?.currentItem?.status == .readyToPlay}
  guard let original=view.testPlayer else{throw NSError(domain:"Motion player missing",code:1)}
  try await waitFor("Reattached motion player did not resume"){original.rate>0}
+ // Fabric can clear or replace the host view's clipping mask after foreground
+ // restoration. It must neither remove nor own the video's alpha ramp.
+ view.featherMode="portrait";view.featherHeight=559;view.layoutSubviews()
+ let owned=view.testRenderingLayer
+ try require(view.testArtworkFeatherAttached,"Video feather was not installed")
+ for _ in 0..<3 {
+  let hostClip=CALayer();hostClip.frame=view.bounds;hostClip.backgroundColor=CGColor(gray:1,alpha:1)
+  view.layer.mask=hostClip;view.layoutSubviews()
+  try require(view.layer.mask === hostClip,"Artwork overwrote Fabric's clipping mask")
+  try require(view.testArtworkFeatherAttached,"Fabric clipping replaced the video feather")
+  view.layer.mask=nil
+  try require(view.testArtworkFeatherAttached,"Clearing the host mask removed the video transition")
+  view.active=false;view.testDropArtworkFeather();view.active=true
+  try require(view.testArtworkFeatherAttached,"Resuming without layout did not restore the feather")
+  try require(view.testRenderingLayer === owned && view.testPlayer === original,"Mask recovery recreated the video")
+ }
  for _ in 0..<3 {
   // Settings pauses both surfaces; disabling tablet style removes only the
   // blurred surface. Keep the sharp player's identity through later rotations.

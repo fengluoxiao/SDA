@@ -2,7 +2,7 @@ import Foundation
 import QuartzCore
 import CoreGraphics
 
-// Keep live video and reverse images in one UIKit/Core Animation layer tree.
+// Keep video feathering on the privately owned Core Animation render layer.
 // The alpha curve is the smoothstep ramp used by artwork-color-fade.png.
 final class MotionArtworkMask {
  let layer=CALayer()
@@ -15,7 +15,7 @@ final class MotionArtworkMask {
  func update(size:CGSize,mode:String,height:Double){
   CATransaction.begin();CATransaction.setDisableActions(true);defer{CATransaction.commit()}
   layer.frame=CGRect(origin:.zero,size:size);vertical.frame=layer.bounds;horizontal.frame=layer.bounds
-  let safeHeight=height.isFinite ? max(0,CGFloat(height)):size.height
+  let safeHeight=height.isFinite && height>0 ? CGFloat(height):size.height
   let boundary=mode=="portrait" ? min(size.height,safeHeight):size.height
   let bottomSpan=mode=="portrait" ? boundary*0.30:mode=="tablet-landscape" ? size.height*0.35:0
   let rightSpan=mode=="phone-landscape" ? size.width*0.30:mode=="tablet-landscape" ? min(48,size.width*0.10):0

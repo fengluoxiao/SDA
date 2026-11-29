@@ -2,7 +2,7 @@ import Foundation
 import QuartzCore
 
 // Only the Expo/UIKit host is replaced. The generated view under test is the
-// production class, using real AVPlayer, layers, source reads and reverse frames.
+// production class, using real AVPlayer, owned layers and bounded source reads.
 final class AppContext {}
 class ExpoView:NSObject {
  var layer=CALayer(),bounds=CGRect.zero

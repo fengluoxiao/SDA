@@ -65,6 +65,8 @@ final class SdaMotionArtworkView: ExpoView {
  var featherMode="none" {didSet{updateFeather()}}
  var featherHeight=0.0 {didSet{updateFeather()}}
  private let feather=MotionArtworkMask()
+ // Fabric owns the view layer mask; keep artwork alpha on a private child.
+ private let renderingLayer=CALayer()
  private let videoLayer=AVPlayerLayer()
  private var source:MotionArtworkSource?, player:AVQueuePlayer?,looper:AVPlayerLooper?
  private var ready:NSKeyValueObservation?, failure:NSKeyValueObservation?, loopFailure:NSKeyValueObservation?, observers=[NSObjectProtocol]()
@@ -74,21 +76,22 @@ final class SdaMotionArtworkView: ExpoView {
  required init(appContext:AppContext? = nil) {
   super.init(appContext:appContext);clipsToBounds=true;isUserInteractionEnabled=false;layer.masksToBounds=true
   Self.views.removeAll{$0.value==nil};Self.views.append(MotionArtworkWeakView(self))
-  videoLayer.videoGravity = .resizeAspectFill;layer.addSublayer(videoLayer)
+  renderingLayer.name="sda.motion-artwork.content";renderingLayer.masksToBounds=true;layer.addSublayer(renderingLayer)
+  videoLayer.videoGravity = .resizeAspectFill;renderingLayer.addSublayer(videoLayer)
   let center=NotificationCenter.default
   observers.append(center.addObserver(forName:UIApplication.willResignActiveNotification,object:nil,queue:.main){[weak self]_ in self?.pause()})
   observers.append(center.addObserver(forName:UIApplication.didBecomeActiveNotification,object:nil,queue:.main){[weak self]_ in self?.startIfNeeded()})
  }
  override func layoutSubviews(){
-  super.layoutSubviews();CATransaction.begin();CATransaction.setDisableActions(true);videoLayer.frame=bounds;CATransaction.commit()
-  updateFeather()
+  super.layoutSubviews();updateFeather()
   if canAnimate,bounds.width>0,bounds.height>0{startIfNeeded()}
  }
  private func updateFeather(){
-  feather.update(size:bounds.size,mode:featherMode,height:featherHeight)
   CATransaction.begin();CATransaction.setDisableActions(true)
+  renderingLayer.frame=bounds;videoLayer.frame=renderingLayer.bounds
+  feather.update(size:renderingLayer.bounds.size,mode:featherMode,height:featherHeight)
   let target=blurred || featherMode=="none" ? nil:feather.layer
-  if layer.mask !== target{layer.mask=target}
+  if renderingLayer.mask !== target{renderingLayer.mask=target}
   CATransaction.commit()
  }
  private func updateGravity(){
@@ -104,6 +107,7 @@ final class SdaMotionArtworkView: ExpoView {
  }
  override func didMoveToWindow(){super.didMoveToWindow();if window==nil{pause()}else{startIfNeeded()}}
  private func startIfNeeded() {
+  updateFeather()
   guard window != nil,UIApplication.shared.applicationState == .active,let url=URL(string:sourceUri),url.isFileURL else{return}
   if player != nil {resume();return}
   guard !starting else{return}
@@ -156,6 +160,7 @@ final class SdaMotionArtworkView: ExpoView {
  }
  private var canAnimate:Bool{active && presented && window != nil && UIApplication.shared.applicationState == .active}
  private func resume(){
+  updateFeather()
   guard canAnimate,let player else{return}
   if blurred{
    if followerTimer==nil{

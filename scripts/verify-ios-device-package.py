@@ -23,6 +23,7 @@ assert build["packagingMode"] == "device-package-only"
 assert build["testsExecuted"] is False
 assert build["motionArtworkBackdropColorPolicy"] == "source-color-blur-v1"
 assert build["motionArtworkPlaybackPolicy"] == "native-forward-loop-v1"
+assert build["motionArtworkFeatherPolicy"] == "owned-render-layer-v1"
 assert build["motionArtworkHeaderPolicy"] == "portrait-track-head-v2"
 assert build["motionArtworkHideHeaderDefault"] is False
 assert build["lyricWhitespacePolicy"] == "untimed-span-spaces-v1"
@@ -47,7 +48,7 @@ for name in ("lib.rs", "near_field.rs", "authored.rs", "protocol.rs", "object_mi
     relative = "apps/native-renderer/src/" + name
     assert build["sources"][relative] == hashlib.sha256((root / relative).read_bytes()).hexdigest(), relative
 
-for name in ("MotionArtworkBackdrop.swift", "SdaMotionArtworkModule.swift"):
+for name in ("MotionArtworkBackdrop.swift", "MotionArtworkMask.swift", "SdaMotionArtworkModule.swift"):
     relative = "apps/mobile/modules/sda-core/ios/" + name
     assert build["sources"][relative] == hashlib.sha256((root / relative).read_bytes()).hexdigest(), relative
 
@@ -66,6 +67,7 @@ with zipfile.ZipFile(ipa) as archive:
     runtime = archive.read(prefix + info["CFBundleExecutable"])
     assert struct.unpack("<II", runtime[:8]) == (0xFEEDFACF, 0x0100000C), "Expected arm64 Mach-O"
     assert source.encode("ascii") in runtime, "Native executable does not embed the selected source commit"
+    assert b"sda.motion-artwork.content" in runtime, "Owned video rendering layer is missing"
     assert archive.getinfo(prefix + "main.jsbundle").file_size > 0
 
 report = {

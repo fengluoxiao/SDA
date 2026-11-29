@@ -16,6 +16,9 @@ extension SdaMotionArtworkView {
  var testPlaybackPosition:Double{if blurred,let leader{return leader.testPlaybackPosition};return player?.currentTime().seconds ?? 0}
  var testLocalPosition:Double{player?.currentTime().seconds ?? 0}
  var testReportedReady:Bool{reportedReady}
+ var testRenderingLayer:CALayer{renderingLayer}
+ var testArtworkFeatherAttached:Bool{renderingLayer.mask === feather.layer}
+ func testDropArtworkFeather(){renderingLayer.mask=nil}
  var testState:[String:Any]{
   let time=testPlaybackPosition,duration=player?.currentItem?.duration.seconds ?? 0
   return ["active":active,"presented":presented,"attached":window != nil,"canAnimate":canAnimate,"loopCount":testLoopCount,"position":time.isFinite ? time:-1,"duration":duration.isFinite ? duration:-1,"rate":player?.rate ?? 0,"followerTimer":followerTimer != nil,"featherMode":featherMode]
