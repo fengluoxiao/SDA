@@ -46,9 +46,38 @@ function annotate(doc: LyricDocument, rows: QrcRow[], kind: "translation" | "rom
   }
 }
 
-/** Search metadata only. Candidate retries remain bounded to the same exact
- * title/artist and close duration; an unavailable release is not the song. */
+/** Race verified words, never empty/unmatched responses. Each lane owns its
+ * requests, and the first verified word document cancels the other lane. */
 export async function fetchOnlineWordLyrics(track: LyricTrack, options: Options = {}): Promise<LyricDocument | null> {
+  if (options.signal?.aborted) return null;
+  const lanes = [new AbortController(), new AbortController()];
+  let winner: number | undefined;
+  const abort = () => { for (const lane of lanes) lane.abort(); };
+  options.signal?.addEventListener("abort", abort);
+  try {
+    return await new Promise<LyricDocument | null>(resolve => {
+      let remaining = 2;
+      for (const [index, provider] of (["qq", "netease"] as const).entries()) {
+        const lane = lanes[index]!;
+        const accept = (doc: LyricDocument) => {
+          if (lane.signal.aborted || options.signal?.aborted || winner !== undefined && winner !== index) return false;
+          winner = index;
+          lanes[1 - index]!.abort();
+          return true;
+        };
+        void fetchOnlineWordLyricsLane(track, { ...options, signal: lane.signal, onWordsReady: doc => {
+          if (accept(doc)) options.onWordsReady?.(doc);
+        } }, provider).catch(() => null).then(doc => {
+          if (doc && accept(doc)) resolve(doc);
+          if (--remaining === 0) resolve(null);
+        });
+      }
+    });
+  } finally { abort(); options.signal?.removeEventListener("abort", abort); }
+}
+
+/** Search metadata only. An unavailable release is not the song. */
+async function fetchOnlineWordLyricsLane(track: LyricTrack, options: Options, provider: "qq" | "netease"): Promise<LyricDocument | null> {
   if (!track.title?.trim() || !track.artist?.trim() || !Number.isFinite(track.durationMs) || track.durationMs <= 0 || options.signal?.aborted) return null;
   const fetcher = options.fetcher ?? globalThis.fetch;
   if (!fetcher) return null;
@@ -56,19 +85,23 @@ export async function fetchOnlineWordLyrics(track: LyricTrack, options: Options 
   const abort = () => controller.abort(); options.signal?.addEventListener("abort", abort);
   const timer = setTimeout(abort, options.timeoutMs ?? 10000);
   const query = encodeURIComponent(track.artist + " " + track.title);
-  const request = async (url: string, provider: "qq" | "netease", body?: unknown) => {
-    if (controller.signal.aborted) throw Error("Lyric request cancelled");
+  const request = async (url: string, provider: "qq" | "netease", body?: unknown, signal?: AbortSignal) => {
+    if (controller.signal.aborted || signal?.aborted) throw Error("Lyric request cancelled");
     const attempt = new AbortController(), cancel = () => attempt.abort();
     controller.signal.addEventListener("abort", cancel);
+    signal?.addEventListener("abort", cancel);
     const deadline = setTimeout(cancel, 2200);
     try {
       const response = await fetcher(url, { method: body ? "POST" : "GET", signal: attempt.signal,
         headers: { Referer: provider === "qq" ? "https://y.qq.com/" : "https://music.163.com/", ...(body ? { "Content-Type": "application/json" } : {}) },
         ...(body ? { body: JSON.stringify(body) } : {}) });
+      if (controller.signal.aborted || attempt.signal.aborted) throw Error("Lyric request cancelled");
       if (!response.ok || Number(response.headers?.get("content-length")) > 1024 * 1024) throw Error("Lyric request failed");
-      const text = await response.text(); if (text.length > 1024 * 1024) throw Error("Lyric response too large");
+      const text = await response.text();
+      if (controller.signal.aborted || attempt.signal.aborted) throw Error("Lyric request cancelled");
+      if (text.length > 1024 * 1024) throw Error("Lyric response too large");
       return JSON.parse(text);
-    } finally { clearTimeout(deadline); controller.signal.removeEventListener("abort", cancel); }
+    } finally { clearTimeout(deadline); controller.signal.removeEventListener("abort", cancel); signal?.removeEventListener("abort", cancel); }
   };
   const qqDocument = async (candidate: Candidate, proof = false, publish = true): Promise<LyricDocument | null> => {
     const response = await request("https://u.y.qq.com/cgi-bin/musicu.fcg", "qq", {
@@ -102,6 +135,7 @@ export async function fetchOnlineWordLyrics(track: LyricTrack, options: Options 
         .sort((a,b)=>Math.abs(a.durationMs-track.durationMs)-Math.abs(b.durationMs-track.durationMs)).slice(0,2))
         if(!hints.some(h=>h.provider===provider&&h.candidate.id===candidate.id))hints.push({provider,candidate});
     };
+    if (provider === "qq") {
     let qqCandidates: Candidate[] = [];
     for (const endpoint of ["search_for_qq_cp", "client_search_cp"]) {
       if (controller.signal.aborted) return null;
@@ -115,8 +149,9 @@ export async function fetchOnlineWordLyrics(track: LyricTrack, options: Options 
       if (controller.signal.aborted) return null;
       try { const proof=![...candidate.artists,...candidate.artistAliases??[]].some(name=>lyricNamesEquivalent(track.artist,name));const doc = await qqDocument(candidate,proof); if (doc) return doc; } catch { /* Try another verified release. */ }
     }
+    }
     if (controller.signal.aborted) return null;
-    try {
+    if (provider === "netease") try {
       const search = await request(`https://music.163.com/api/search/get?s=${query}&type=1&limit=10&offset=0`, "netease");
       const rows=netRows(search);collect('netease',rows);const candidates=matchingLyricTracks(track,rows,options.reference);
       for (const candidate of candidates) {
@@ -141,10 +176,21 @@ export async function fetchOnlineWordLyrics(track: LyricTrack, options: Options 
     } catch { /* Offline/unmatched songs keep their local lyrics. */ }
     // Names differing by translation need actual lyric evidence, never a loose
     // title match. A wider duration is discovery-only; adoption stays at 1.5s.
+    // Two bounded discoveries per provider; cancellation stops the losing lane.
     for(const hint of hints.slice(0,2)) {
       if(controller.signal.aborted)return null;
+      const speculation = new AbortController();
       try {
         const candidate=hint.candidate;let evidence:LyricDocument|null=null;
+        const artist=candidate.artists.find(name=>lyricArtistEquivalent(track.artist,name,options.reference))??candidate.artists[0];
+        if(!artist)continue;
+        const canonical={...track,title:candidate.title,artist};
+        const searchCanonical = () => request(`https://c.y.qq.com/soso/fcgi-bin/search_for_qq_cp?format=json&w=${encodeURIComponent(artist+' '+candidate.title)}&p=1&n=10`,'qq',undefined,speculation.signal)
+          .then(qqRows).catch(()=>[] as Candidate[]);
+        // Metadata-only speculation overlaps proof retrieval. Wider-duration
+        // hints cannot be adopted; their canonical catalog search can start now.
+        // No resolved lyric is fetched/published until local evidence passes.
+        const prefetched = Math.abs(candidate.durationMs-track.durationMs)>1500 ? searchCanonical() : undefined;
         if(hint.provider==='qq') evidence=await qqDocument(candidate,true,false);
         else {
           const data=await request(`https://music.163.com/api/song/lyric/v1?id=${candidate.id}&lv=-1&tv=-1&rv=-1&yv=-1`,'netease');
@@ -157,16 +203,13 @@ export async function fetchOnlineWordLyrics(track: LyricTrack, options: Options 
         if(Math.abs(candidate.durationMs-track.durationMs)<=1500&&wordTimed(evidence,track.durationMs)) {
           options.onWordsReady?.({...evidence,lines:evidence.lines.map(line=>({...line}))});return evidence;
         }
-        const artist=candidate.artists.find(name=>lyricArtistEquivalent(track.artist,name,options.reference))??candidate.artists[0];
-        if(!artist)continue;
-        const canonical={...track,title:candidate.title,artist};
-        const search=await request(`https://c.y.qq.com/soso/fcgi-bin/search_for_qq_cp?format=json&w=${encodeURIComponent(artist+' '+candidate.title)}&p=1&n=10`,'qq');
-        for(const resolved of matchingLyricTracks(canonical,qqRows(search),options.reference)) {
+        for(const resolved of matchingLyricTracks(canonical,await(prefetched??searchCanonical()),options.reference)) {
           if(controller.signal.aborted)return null;
           try{const doc=await qqDocument(resolved,true);if(doc)return doc;}catch{/*Try a verified studio release.*/}
         }
       } catch { /* Unverified aliases never replace the local document. */ }
+      finally { speculation.abort(); }
     }
     return null;
-  } finally { clearTimeout(timer); options.signal?.removeEventListener("abort", abort); }
+  } finally { clearTimeout(timer); controller.abort(); options.signal?.removeEventListener("abort", abort); }
 }

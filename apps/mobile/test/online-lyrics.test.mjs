@@ -29,8 +29,9 @@ test('QQ word data reaches the existing karaoke ranges and keeps separate annota
  assert.equal(doc.source.source,'online');assert.equal(doc.source.provider,'qq');assert.equal(doc.lines[0].text,'甲乙');
  assert.deepEqual(karaokeWordRanges(doc.lines[0]).map(word=>[word.startMs,word.endMs]),[[1000,1500],[1500,2000]]);
  assert.equal(doc.lines[0].translation,'Translation');assert.equal(doc.lines[0].romanization,'ka na');
- assert.equal(f.calls.length,2);
- const body=JSON.parse(f.calls[1].init.body);assert.equal(body.request.param.songID,123);assert.equal(body.request.param.qrc,1);
+ assert.equal(f.calls.filter(call=>call.url.includes('musicu.fcg')).length,1);
+ assert.equal(f.calls.filter(call=>call.url.includes('/api/search/')).length,1);
+ const body=JSON.parse(f.calls.find(call=>call.url.includes('musicu.fcg')).init.body);assert.equal(body.request.param.songID,123);assert.equal(body.request.param.qrc,1);
  assert(!JSON.stringify(f.calls).includes('file:///'),'audio/file paths are never sent');
 });
 
@@ -80,6 +81,68 @@ test('cancellation and the total deadline stop pending requests',async()=>{
  assert.equal(await fetchOnlineWordLyrics(track,{signal:controller.signal,fetcher:async()=>{calls++;throw Error('unexpected');}}),null);assert.equal(calls,0);
  const fetcher=async(_url,init)=>new Promise((_resolve,reject)=>init.signal.addEventListener('abort',()=>reject(Error('cancelled'))));
  assert.equal(await fetchOnlineWordLyrics(track,{fetcher,timeoutMs:5}),null);
+});
+
+const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return{promise,resolve};};
+const turn=()=>new Promise(resolve=>setImmediate(resolve));
+const netWords={code:200,yrc:{lyric:'[1000,1000](1000,500,0)甲(1500,500,0)乙'},romalrc:{lyric:'[00:01]ka na'}};
+
+test('both catalog searches start immediately and a slow QQ search cannot delay verified NetEase words',async()=>{
+ const slow=deferred(),f=fixture(),calls=[],published=[];
+ const pending=fetchOnlineWordLyrics(track,{onWordsReady:d=>published.push(d),fetcher:async(url,init)=>{
+  calls.push({url,signal:init.signal});
+  if(url.includes('search_for_qq_cp'))return slow.promise;
+  if(url.includes('/lyric/'))return response(netWords);
+  return f.fetcher(url,init);
+ }});
+ assert(calls.some(c=>c.url.includes('search_for_qq_cp')));assert(calls.some(c=>c.url.includes('/api/search/')));
+ const result=await pending;assert.equal(result.source.provider,'netease');assert.equal(result.lines[0].romanization,'ka na');
+ assert(calls.find(c=>c.url.includes('search_for_qq_cp')).signal.aborted);
+ slow.resolve(response({data:{song:{list:[{songid:123,songmid:'abc123',songname:track.title,singer:[{name:track.artist}],interval:10}]}}}));
+ await turn();assert.equal(published.length,1);assert(!calls.some(c=>c.url.includes('musicu.fcg')));
+});
+
+test('a slow QQ lyric request is cancelled when verified NetEase words arrive',async()=>{
+ const slow=deferred(),start=deferred(),f=fixture(),published=[];let slowSignal;
+ const pending=fetchOnlineWordLyrics(track,{onWordsReady:d=>published.push(d),fetcher:async(url,init)=>{
+  if(url.includes('musicu.fcg')){slowSignal=init.signal;start.resolve();return slow.promise;}
+  if(url.includes('/lyric/')){await start.promise;return response(netWords);}
+  return f.fetcher(url,init);
+ }});
+ const result=await pending;assert.equal(result.source.provider,'netease');assert(slowSignal.aborted);
+ slow.resolve(response({code:0,request:{code:0,data:{lyric:xml}}}));await turn();assert.equal(published.length,1);
+});
+
+test('QQ winner preserves annotations and a late NetEase response cannot replace it',async()=>{
+ const slow=deferred(),start=deferred(),f=fixture(),published=[];let slowSignal;
+ const result=await fetchOnlineWordLyrics(track,{onWordsReady:d=>published.push(d),fetcher:async(url,init)=>{
+  if(url.includes('/lyric/')){slowSignal=init.signal;start.resolve();return slow.promise;}
+  if(url.includes('musicu.fcg'))await start.promise;
+  return f.fetcher(url,init);
+ }});
+ assert.equal(result.source.provider,'qq');assert.equal(result.lines[0].translation,'Translation');assert.equal(result.lines[0].romanization,'ka na');assert(slowSignal.aborted);
+ slow.resolve(response(netWords));await turn();assert.equal(published.length,1);assert.equal(published[0].source.provider,'qq');
+});
+
+test('an empty fast provider cannot win or cancel the other provider',async()=>{
+ const slow=deferred(),f=fixture();let signal;
+ const pending=fetchOnlineWordLyrics(track,{fetcher:async(url,init)=>{
+  if(url.includes('search_for_qq_cp'))return response({data:{song:{list:[]}}});
+  if(url.includes('/api/search/')){signal=init.signal;return slow.promise;}
+  if(url.includes('/lyric/'))return response(netWords);
+  return f.fetcher(url,init);
+ }});
+ await turn();assert(!signal.aborted);
+ slow.resolve(response({result:{songs:[{id:456,name:track.title,artists:[{name:track.artist}],duration:10000}]}}));
+ assert.equal((await pending).source.provider,'netease');
+});
+
+test('leaving a song aborts both pending searches without publishing',async()=>{
+ const controller=new AbortController(),signals=[],published=[];
+ const pending=fetchOnlineWordLyrics(track,{signal:controller.signal,onWordsReady:d=>published.push(d),fetcher:async(_url,init)=>{
+  signals.push(init.signal);return new Promise((_resolve,reject)=>init.signal.addEventListener('abort',()=>reject(Error('cancelled'))));
+ }});
+ assert.equal(signals.length,2);controller.abort();assert.equal(await pending,null);assert(signals.every(s=>s.aborted));assert.deepEqual(published,[]);
 });
 test('QRC headers and kana annotation timing are not treated as sung lyric rows',()=>{
  const rows=qrcRows('<Lyric_1 LyricContent="[kana:注音(1000,200)]\n[1000,1000]甲(1000,500)乙(1500,500)"/>');

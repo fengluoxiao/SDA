@@ -88,3 +88,32 @@ test('translated annotation text cannot prove a Japanese original identity',()=>
  candidate.lines.forEach((line,i)=>line.translation=chinese[i]);
  assert(!sameLyricContent(translated,candidate));
 });
+
+test('canonical catalog discovery overlaps local proof but resolved lyrics wait for verification',async()=>{
+ let releaseProof;const proof=new Promise(resolve=>releaseProof=resolve),calls=[],published=[];
+ const pending=fetchOnlineWordLyrics({title:'Translated Title',artist:'Sun Yan-Zi',durationMs:10000},{reference:doc(chinese),onWordsReady:d=>published.push(d),fetcher:async(url,init)=>{
+  calls.push(url);
+  if(url.includes('search_for_qq_cp'))return response({data:{song:{list:decodeURIComponent(url).includes('中文歌名')?[{songid:12,songmid:'mid12',songname:'中文歌名',singer:[{name:'孙燕姿'}],interval:10}]:[]}}});
+  if(url.includes('/api/search/'))return response({result:{songs:[{id:7,name:'中文歌名',artists:[{name:'孙燕姿'}],duration:12400}]}});
+  if(url.includes('/lyric/'))return proof;
+  throw Error('No resolved lyric may be requested before proof');
+ }});
+ await new Promise(resolve=>setImmediate(resolve));
+ assert(calls.some(url=>decodeURIComponent(url).includes('中文歌名')),'canonical metadata request starts before proof finishes');
+ assert(!calls.some(url=>url.includes('musicu.fcg')));assert.deepEqual(published,[]);
+ releaseProof(response({code:200,lrc:{lyric:Array(6).fill('完全不同的另一首歌曲').join('\n')}}));
+ assert.equal(await pending,null);assert(!calls.some(url=>url.includes('musicu.fcg')));assert.deepEqual(published,[]);
+});
+
+test('a failed local proof cancels its still-pending speculative catalog request',async()=>{
+ let speculativeSignal;
+ const result=await fetchOnlineWordLyrics({title:'Translated Title',artist:'Sun Yan-Zi',durationMs:10000},{reference:doc(chinese),fetcher:async(url,init)=>{
+  if(url.includes('search_for_qq_cp')){
+   if(!decodeURIComponent(url).includes('中文歌名'))return response({data:{song:{list:[]}}});
+   speculativeSignal=init.signal;return new Promise((_resolve,reject)=>init.signal.addEventListener('abort',()=>reject(Error('cancelled'))));
+  }
+  if(url.includes('/api/search/'))return response({result:{songs:[{id:7,name:'中文歌名',artists:[{name:'孙燕姿'}],duration:12400}]}});
+  return response({code:200,lrc:{lyric:Array(6).fill('完全不同的另一首歌曲').join('\n')}});
+ }});
+ assert.equal(result,null);assert(speculativeSignal.aborted);
+});
