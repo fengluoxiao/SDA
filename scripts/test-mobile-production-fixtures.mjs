@@ -6,7 +6,7 @@ assert(!result.outputFiles[0].text.includes('mock://'),'mock media entered the p
 console.log('Production JavaScript bundle excludes development preview fixtures and mock media.');
 
 const productionInputs = new Set(Object.keys(result.metafile.inputs));
-for (const source of ['apps/mobile/src/TabletLandscapePlayer.tsx', 'apps/mobile/src/KaraokeText.tsx', 'apps/mobile/src/lyric-karaoke.ts', 'apps/mobile/src/current-track-lyrics.tsx']) {
+for (const source of ['apps/mobile/src/TabletLandscapePlayer.tsx', 'apps/mobile/src/KaraokeText.tsx', 'apps/mobile/src/lyric-karaoke.ts', 'apps/mobile/src/current-track-lyrics.tsx', 'apps/mobile/src/file-open-lyrics.ts']) {
   assert(productionInputs.has(source), `shared phone/tablet renderer excluded from production: ${source}`);
 }
 for (const marker of ['tablet-landscape-lyrics', 'lyric-word-fill', 'lyric-held-note-glow']) {

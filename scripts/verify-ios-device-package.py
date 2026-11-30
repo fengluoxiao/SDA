@@ -24,7 +24,7 @@ assert build["testsExecuted"] is False
 assert build["playerSliderInteractionPolicy"] == "relative-drag-only-v1"
 assert build["lyricParserPolicy"] == "accompanist-core-0.5.1-and-sda-ttml-v1"
 assert build["lyricOnlineLookupPolicy"] == "metadata-match-word-source-v1"
-assert build["lyricOnlineStartupPolicy"] == "selected-track-single-session-v1"
+assert build["lyricOnlineStartupPolicy"] == "file-open-parallel-content-hash-v1"
 assert build["onlineLyricsDefaultEnabled"] is True
 assert build["onlineLyricsPersistentCache"] is False
 assert build["motionArtworkBackdropColorPolicy"] == "source-color-blur-v1"
@@ -63,7 +63,7 @@ for name in ("IOSPlayer.tsx", "IOSNativeSettings.tsx", "AndroidSettings.tsx", "n
     assert build["sources"][relative] == hashlib.sha256((root / relative).read_bytes()).hexdigest(), relative
 
 for name in ("accompanist-lyrics.ts", "mobile-lyrics.ts", "lyric-files.ts", "use-track-lyrics.ts",
-             "online-lyrics.ts", "qrc-lyrics.ts", "current-track-lyrics.tsx", "vendor/music-lib/qrc-des.js", "vendor/music-lib/LICENSE.txt", "vendor/music-lib/NOTICE.md", "vendor/music-lib/FFLATE-LICENSE.txt",
+             "online-lyrics.ts", "qrc-lyrics.ts", "current-track-lyrics.tsx", "file-open-lyrics.ts", "lyric-document-selection.ts", "vendor/music-lib/qrc-des.js", "vendor/music-lib/LICENSE.txt", "vendor/music-lib/NOTICE.md", "vendor/music-lib/FFLATE-LICENSE.txt",
              "vendor/accompanist-lyrics-core/index.js", "vendor/accompanist-lyrics-core/provenance.json",
              "vendor/accompanist-lyrics-core/LICENSE.txt", "vendor/accompanist-lyrics-core/NOTICE.md"):
     relative = "apps/mobile/src/" + name
@@ -86,6 +86,7 @@ with zipfile.ZipFile(ipa) as archive:
     assert b"parseAccompanistLyrics" in archive.read(prefix + "main.jsbundle"), "Compiled upstream lyric parser is missing"
     assert b"music.musichallSong.PlayLyricInfo" in archive.read(prefix + "main.jsbundle"), "Online word-lyric lookup is missing"
     assert b"onWordsReady" in archive.read(prefix + "main.jsbundle"), "Progressive word-lyric delivery is missing"
+    assert b"fileOpenLyrics" in archive.read(prefix + "main.jsbundle"), "File-open lyric preparation is missing"
     for name in ("LICENSE.txt", "NOTICE.md", "provenance.json"):
         matches = [path for path in archive.namelist() if path.endswith("/accompanist-lyrics-core/" + name)]
         assert matches, "Missing installed lyric parser notice: " + name

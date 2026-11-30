@@ -6,14 +6,27 @@ import { useTrackLyrics } from "./use-track-lyrics";
 type CurrentLyrics = { uri: string; state: ReturnType<typeof useTrackLyrics> };
 const Context = React.createContext<CurrentLyrics | null>(null);
 
-/** One current-song session survives page switches and rotation. It starts at
- * selection, not when a lyric panel appears; changing songs releases it. */
+/** Adopt file-open preparation by content hash before falling back to selection
+ * preparation. Pages and rotation share the same current-song session. */
 export function CurrentTrackLyricsProvider({ player: p, children }: { player: PlayerProps; children: React.ReactNode }) {
   const preferences = useNavigationPreferences();
-  const state = useTrackLyrics({ uri: p.selectedUri, metadataLyrics: p.metadata.lyrics, active: !!p.selectedUri && preferences.onlineLyricsReady, attach: p.attachLyrics,
-    onlineEnabled: preferences.onlineLyricsReady && preferences.onlineLyricsEnabled && p.previewMode !== true,
+  const [, refresh] = React.useState(0);
+  const selected = p.queue?.[p.queueIndex];
+  const hash = selected?.contentHash || p.selectedUri;
+  React.useEffect(() => p.fileOpenLyrics?.subscribe(() => refresh(value => value + 1)), [p.fileOpenLyrics]);
+  React.useEffect(() => {
+    const options = { ready: preferences.onlineLyricsReady, onlineEnabled: preferences.onlineLyricsEnabled && p.previewMode !== true };
+    p.onLyricPreparationPreferences?.(options); p.fileOpenLyrics?.configure(options);
+  }, [p.fileOpenLyrics, p.onLyricPreparationPreferences, preferences.onlineLyricsReady, preferences.onlineLyricsEnabled, p.previewMode]);
+  React.useEffect(() => { p.fileOpenLyrics?.select(hash); }, [p.fileOpenLyrics, hash]);
+  const preparation = p.fileOpenLyrics?.peek(hash);
+  const onlineEnabled = preferences.onlineLyricsReady && preferences.onlineLyricsEnabled && p.previewMode !== true;
+  const awaitingPreparation = !!p.fileOpenLyrics?.has(hash) && (!preparation || preparation.cancelled || preparation.onlineEnabled !== onlineEnabled);
+  const state = useTrackLyrics({ uri: p.selectedUri, metadataLyrics: p.metadata.lyrics, active: !!p.selectedUri && !selected?.preparation && preferences.onlineLyricsReady && !awaitingPreparation, attach: p.attachLyrics,
+    preparation,
+    onlineEnabled,
     track: { title: p.metadata.title || "", artist: p.metadata.artist || p.metadata.albumArtist || "", album: p.metadata.album, durationMs: p.metadata.durationMs || p.durationMs } });
-  const current = preferences.onlineLyricsReady || !p.selectedUri ? state : { ...state, loading: true };
+  const current = (preferences.onlineLyricsReady && !awaitingPreparation) || !p.selectedUri ? state : { ...state, loading: true };
   return <Context.Provider value={{ uri: p.selectedUri, state: current }}>{children}</Context.Provider>;
 }
 

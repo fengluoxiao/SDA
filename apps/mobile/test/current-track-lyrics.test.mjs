@@ -49,3 +49,22 @@ test('preferences hydrate before prewarming, and preview data never triggers net
  const preview=fixture();preview.render({previewMode:true,metadata:{title:'Preview',artist:'Artist',durationMs:10000,lyrics:'[0:1]预览歌词'}});await tick();
  assert.equal(preview.requests.length,0);assert.equal(preview.render().document.lines[0].text,'预览歌词');
 });
+
+
+const importModelBundle=await build({entryPoints:['apps/mobile/src/file-open-lyrics.ts'],bundle:true,platform:'node',format:'cjs',external:['./online-lyrics'],write:false});
+const importModel={exports:{}};new Function('require','module','exports',importModelBundle.outputFiles[0].text)(()=>({}),importModel,importModel.exports);
+test('file-open work is adopted across retained URI changes without another read or request',async()=>{
+ let resolve;const started=[];const store=new importModel.exports.FileOpenLyrics((track,options)=>{started.push({track,options});return new Promise(r=>{resolve=r;});});
+ store.configure({ready:true,onlineEnabled:true});store.open('open',{title:'A',artist:'Artist',durationMs:10000},Promise.resolve([{text:'[0:1]local',source:'embedded'}]));store.bind('open','hash-a');await tick();
+ const f=fixture();f.render({fileOpenLyrics:store,selectedUri:'file:///retained.mhas',queue:[{contentHash:'hash-a'}],queueIndex:0});await tick();f.render();
+ assert.equal(f.requests.length,0);assert.equal(f.reads,0);assert.equal(started.length,1);
+ f.render({selectedUri:'file:///relocated.mhas'});await tick();assert.equal(started[0].options.signal.aborted,false);assert.equal(f.requests.length,0);assert.equal(f.reads,0);
+ resolve(wordDoc('import ready'));await tick();assert.equal(f.render().document.lines[0].text,'import ready');store.dispose();
+});
+test('late preference hydration cannot race a second fallback lookup against the import job',async()=>{
+ const started=[];const store=new importModel.exports.FileOpenLyrics(async(track,options)=>{started.push({track,options});return wordDoc('early');});
+ store.open('open',{title:'A',artist:'Artist',durationMs:10000},Promise.resolve([{text:'[0:1]local',source:'embedded'}]));store.bind('open','hash-a');
+ const f=fixture();f.preferences({onlineLyricsReady:false});f.render({fileOpenLyrics:store,queue:[{contentHash:'hash-a'}],queueIndex:0});await tick();
+ f.preferences({onlineLyricsReady:true});await tick();f.render();await tick();assert.equal(f.render().document.lines[0].text,'early');
+ assert.equal(started.length,1);assert.equal(f.requests.length,0);assert.equal(f.reads,0);store.dispose();
+});

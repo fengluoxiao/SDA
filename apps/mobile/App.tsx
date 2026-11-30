@@ -2,6 +2,7 @@ import { listeningProfile, DEFAULT_LISTENING_PROFILE, type ListeningProfile } fr
 import { cleanupRetiredAiSettings } from "./src/retired-ai-cleanup";
 import { readExternalLyric, releaseLyricPickerCopy, readFileLyrics } from "./src/lyric-files";
 import { lyricSources, type LyricSource } from "./src/mobile-lyrics";
+import { FileOpenLyrics, lyricTrackMetadata, type LyricPreparationOptions } from "./src/file-open-lyrics";
 import { primeArtworkColor } from "./src/artwork-color";
 import { hasSystemVolumeSlider } from "./src/SystemVolumeSlider";
 import React from "react";
@@ -384,6 +385,7 @@ export default class App extends React.Component<Record<string, never>, State> {
   };
 
   componentWillUnmount() {
+    this.fileOpenLyrics?.dispose(); this.fileOpenLyrics = undefined;
     if (this.previewTicker) clearInterval(this.previewTicker);
     for (const subscription of this.lifecycleSubscriptions) subscription.remove();
     this.lifecycleSubscriptions = [];
@@ -405,8 +407,20 @@ export default class App extends React.Component<Record<string, never>, State> {
     return this.engine;
   }
 
+  private fileOpenLyrics?: FileOpenLyrics;
+  private lyricPreparationOptions: LyricPreparationOptions = { ready: false, onlineEnabled: false };
+  private onLyricPreparationPreferences = (options: LyricPreparationOptions) => { this.lyricPreparationOptions = options; };
+  private getFileOpenLyrics() {
+    if (!this.fileOpenLyrics) {
+      this.fileOpenLyrics = new FileOpenLyrics(); this.fileOpenLyrics.configure(this.lyricPreparationOptions);
+      this.fileOpenLyrics.select(this.state.queue[this.state.queueIndex]?.contentHash || this.state.selectedUri);
+    }
+    return this.fileOpenLyrics;
+  }
+
   private chooseFile = async () => {
     if (this.changingTrack || this.state.busy) return;
+    const lyricPreparation = this.getFileOpenLyrics();
     this.changingTrack = true;
     this.setState({ busy: true, error: null });
     try {
@@ -432,6 +446,7 @@ export default class App extends React.Component<Record<string, never>, State> {
       }
       if (!audioAssets.length) return;
       const knownHashes = new Set(this.state.queue.filter(track => !track.preparation).map(track => track.contentHash));
+      let lyricsTargetChosen = false;
       const batch = Date.now();
       const pending: QueueTrack[] = audioAssets.map((asset, i) => ({
         contentHash: `pending:${batch}:${i}`, uri: asset.uri, name: asset.name, metadata: {},
@@ -441,8 +456,10 @@ export default class App extends React.Component<Record<string, never>, State> {
       let importError: string | null = null;
       for (const [assetIndex, asset] of audioAssets.entries()) {
         const pendingId = pending[assetIndex]!.contentHash;
+        const lyricsToken = Symbol(pendingId);
         let importHash = "";
         let retainedUri: string | undefined;
+        let importCancelled = false, lyricsTarget = false;
         const patch = (update: Partial<QueueTrack>) => this.setState(state => ({
           queue: state.queue.map(track => (track.contentHash === pendingId || (importHash && track.contentHash === importHash && !track.preparation)) ? { ...track, ...update } : track),
         }));
@@ -453,9 +470,29 @@ export default class App extends React.Component<Record<string, never>, State> {
           throw new Error("请选择 SDA WAV 母版、.sdar、SDA M4A、.eac3/.ec3、.ac4、.av3a、.mp3、.mhas，或包含立体声 ALAC、Atmos/360RA/Audio Vivid 音轨的 .m4a/.mp4 文件");
         }
         progress(.02, "校验文件");
-        const contentHash = await this.getEngine().contentHash(asset.uri);
+        // Header/tag reads run before and alongside the long hash/audio work.
+        // Settle both jobs explicitly so an early metadata failure cannot leave
+        // an unhandled hash rejection (or vice versa).
+        const metadataTask = Promise.resolve().then(() => this.getEngine().metadata(asset.uri))
+          .then(value => JSON.parse(value) as TrackMetadata)
+          .then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error }));
+        const hashTask = Promise.resolve().then(() => this.getEngine().contentHash(asset.uri))
+          .then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error }));
+        const embeddedTask = readFileLyrics(asset.uri, () => importCancelled).catch(() => []);
+        const header = await metadataTask; if (!header.ok) throw header.error;
+        const metadata = header.value;
+        const attached = lyricAttachments.get(asset.uri);
+        const sourcesTask = embeddedTask.then(embedded => [...(attached ? [attached] : []), ...lyricSources(metadata.lyrics), ...embedded]);
+        if (!lyricsTargetChosen) {
+          lyricsTarget = lyricsTargetChosen = true;
+          lyricPreparation.open(lyricsToken, lyricTrackMetadata(metadata), sourcesTask);
+        }
+        const hashed = await hashTask; if (!hashed.ok) throw hashed.error;
+        const contentHash = hashed.value;
         importHash = contentHash;
         if (knownHashes.has(contentHash)) {
+          importCancelled = true;
+          if (lyricsTarget) { lyricPreparation.discard(lyricsToken); lyricsTargetChosen = false; }
           this.setState(state => {
             const selected = state.queue[state.queueIndex]?.contentHash;
             const queue = state.queue.filter(track => track.contentHash !== pendingId);
@@ -464,13 +501,11 @@ export default class App extends React.Component<Record<string, never>, State> {
           await this.getEngine().discardPickerCopy?.(asset.uri).catch(() => {});
           continue;
         }
+        if (lyricsTarget) lyricPreparation.bind(lyricsToken, contentHash);
         progress(.08, "读取歌曲信息");
-        const metadata = JSON.parse(await this.getEngine().metadata(asset.uri)) as TrackMetadata;
-        const attached = lyricAttachments.get(asset.uri);
         // Read only metadata ranges while the original container is still available.
         // Demuxing 360RA can later replace this URI with its raw compressed track.
-        const embedded = await readFileLyrics(asset.uri).catch(() => []);
-        const sources = [...(attached ? [attached] : []), ...lyricSources(metadata.lyrics), ...embedded];
+        const sources = await sourcesTask;
         if (sources.length) metadata.lyrics = sources;
         if (metadata.coverUri) void primeArtworkColor(metadata.coverUri, metadata.artworkColor).catch(() => {});
         patch({ metadata });
@@ -485,6 +520,7 @@ export default class App extends React.Component<Record<string, never>, State> {
           track.uri = prepared.uri;
           track.metadata = { ...track.metadata, durationMs: prepared.durationMs || track.metadata.durationMs };
         }
+        if (lyricsTarget) lyricPreparation.bind(lyricsToken, contentHash, lyricTrackMetadata(track.metadata));
         if (this.getEngine().retainQueueTrack) {
           const playbackName = prepared?.name ?? track.name;
           const retained = await this.getEngine().retainQueueTrack?.(track.uri, playbackName, contentHash);
@@ -513,6 +549,8 @@ export default class App extends React.Component<Record<string, never>, State> {
           this.preparedTracks.delete(contentHash);
         }
         } catch (error) {
+          importCancelled = true;
+          if (lyricsTarget) { lyricPreparation.discard(lyricsToken); lyricsTargetChosen = false; }
           importError = error instanceof Error ? error.message : String(error);
           patch({ contentHash: importHash || pendingId, preparation: { state: "failed", progress: 0, stage: "准备失败", error: importError } });
           const failedHash = importHash;
@@ -851,7 +889,7 @@ export default class App extends React.Component<Record<string, never>, State> {
       setHeadTracking: (headTrackingEnabled: boolean) => this.setState({ headTrackingEnabled }),
       setRendering: (directObjects: boolean, directionalObjects: boolean) => this.setState({ directObjects, directionalObjects }),
     } : {};
-    return <RemotePlayer {...this.state} attachLyrics={this.attachLyrics} setHeadTracking={this.setHeadTracking} setBinauralEnabled={this.setBinauralEnabled} setSystemSpatial360RA={this.setSystemSpatial360RA} setAlacStereoUpmix={this.setAlacStereoUpmix} setSystemSpatialStereo={this.setSystemSpatialStereo} chooseFile={this.chooseFile} play={this.playSelected}
+    return <RemotePlayer {...this.state} fileOpenLyrics={this.fileOpenLyrics} onLyricPreparationPreferences={this.onLyricPreparationPreferences} attachLyrics={this.attachLyrics} setHeadTracking={this.setHeadTracking} setBinauralEnabled={this.setBinauralEnabled} setSystemSpatial360RA={this.setSystemSpatial360RA} setAlacStereoUpmix={this.setAlacStereoUpmix} setSystemSpatialStereo={this.setSystemSpatialStereo} chooseFile={this.chooseFile} play={this.playSelected}
       selectTrack={this.selectTrack} previous={() => this.skipTrack(-1)} next={() => this.skipTrack(1)} setPlaybackMode={this.setPlaybackMode}
       seekTo={this.seekTo} togglePause={this.togglePause} stop={this.stop} adjustYaw={this.adjustYaw}
       resetYaw={this.resetYaw} setVolume={this.setVolume} setVolumeBalance={this.setVolumeBalance} setAppleLoudness={this.setAppleLoudness} listeningProfile={this.state.listeningProfile} setListeningProfile={this.setListeningProfile} setSpatialEnhancement={this.setSpatialEnhancement} setSpatialCueDb={this.setSpatialCueDb} setRenderingPreset={this.setRenderingPreset} setRendering={this.setObjectRendering} setRoom={this.setRoom} setNearField={this.setNearField} {...previewProps} />;

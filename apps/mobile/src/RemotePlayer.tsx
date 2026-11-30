@@ -25,6 +25,8 @@ export interface QueueTrack {
   preparation?: { state: "loading" | "failed"; progress: number; stage: string; error?: string };
 }
 export interface PlayerProps {
+  fileOpenLyrics?: import("./file-open-lyrics").FileOpenLyrics;
+  onLyricPreparationPreferences?(options: import("./file-open-lyrics").LyricPreparationOptions): void;
   listeningProfile?: import("./listening-profile").ListeningProfile;
   setListeningProfile?(profile: import("./listening-profile").ListeningProfile): Promise<void>;
   previewMode?: boolean;
