@@ -66,6 +66,14 @@ test('MP4 reads lyric tags after a large mdat without reading audio data',async(
  const sources=await readEmbeddedLyrics({size,read:async(p,n)=>{bytes+=n;if(p<ftyp.length)return ftyp.subarray(p,p+n);if(p===mdatAt&&n===8)return Buffer.concat([u32(gap),utf8('mdat')]);assert(p>=moovAt,'reader must skip all audio bytes');return moov.subarray(p-moovAt,p-moovAt+n);}});
  assert.equal(sources[0].text,'[0:01]中文');assert(bytes<1024);
 });
+test('MP4 and ID3 LYRICIST credits are not misclassified as lyrics',async()=>{
+ const freeform=(name,text)=>atom('----',atom('name',Buffer.alloc(4),utf8(name)),atom('data',u32(1),u32(0),utf8(text)));
+ const mp4=atom('ftyp',utf8('M4A '),Buffer.alloc(4));
+ const tags=atom('moov',atom('udta',atom('meta',Buffer.alloc(4),atom('ilst',freeform('LYRICIST','Author One'),freeform('LYRICIST','Author Two'),atom('©lyr',atom('data',u32(1),u32(0),utf8('First lyric\nSecond lyric')))))));
+ const sources=await read(Buffer.concat([mp4,tags]));assert.equal(sources.length,1);assert.equal(sources[0].name,'©lyr');assert.equal(parse(sources[0].text).lines.length,2);
+ const id3Sources=await read(id3(Buffer.concat([frame('TXXX',Buffer.concat([Buffer.from([3]),utf8('LYRICIST\0Writer')])),frame('TXXX',Buffer.concat([Buffer.from([3]),utf8('LYRICS\0[0:1]Actual lyric')]))])));
+ assert.equal(id3Sources.length,1);assert.equal(parse(id3Sources[0].text).lines[0].text,'Actual lyric');
+});
 test('ID3 skips unrelated large artwork instead of reading whole tags',async()=>{
  const big=10*1024*1024,lyric=frame('USLT',Buffer.concat([Buffer.from([3]),utf8('eng\0[0:1]OK')]));
  const head=Buffer.concat([utf8('ID3'),Buffer.from([3,0,0]),ss(10+big+lyric.length),utf8('APIC'),u32(big),Buffer.alloc(2)]);let bytes=0;

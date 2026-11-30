@@ -23,7 +23,8 @@ assert build["packagingMode"] == "device-package-only"
 assert build["testsExecuted"] is False
 assert build["playerSliderInteractionPolicy"] == "relative-drag-only-v1"
 assert build["lyricParserPolicy"] == "accompanist-core-0.5.1-and-sda-ttml-v1"
-assert build["lyricOnlineLookupPolicy"] == "metadata-match-word-source-v1"
+assert build["lyricOnlineLookupPolicy"] == "bounded-multi-candidate-word-source-v2"
+assert build["lyricMetadataTagsPolicy"] == "explicit-lyrics-tags-v1"
 assert build["lyricOnlineStartupPolicy"] == "file-open-parallel-content-hash-v1"
 assert build["onlineLyricsDefaultEnabled"] is True
 assert build["onlineLyricsPersistentCache"] is False

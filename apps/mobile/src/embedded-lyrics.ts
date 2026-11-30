@@ -5,6 +5,7 @@ const be32 = (b: Uint8Array, i = 0) => (b[i]! * 0x1000000 + (b[i + 1]! << 16) + 
 const le32 = (b: Uint8Array, i = 0) => (b[i]! + (b[i + 1]! << 8) + (b[i + 2]! << 16) + b[i + 3]! * 0x1000000) >>> 0;
 const ascii = (b: Uint8Array) => String.fromCharCode(...b);
 const syncsafe = (b: Uint8Array, i: number) => ((b[i]! & 127) << 21) | ((b[i + 1]! & 127) << 14) | ((b[i + 2]! & 127) << 7) | (b[i + 3]! & 127);
+const isLyricTag = (name: string) => /^(?:lyric|lyrics|unsyncedlyrics|syncedlyrics|ttml|lrc|yrc|qrc|krc|lys)$/i.test(name.trim().replace(/[\s_-]/g, ""));
 export function decodeLyricBytes(bytes: Uint8Array, encoding: "utf8" | "utf16le" | "utf16be" | "latin1" = "utf8"): string {
   if (bytes[0] === 0xff && bytes[1] === 0xfe) { encoding = "utf16le"; bytes = bytes.subarray(2); }
   else if (bytes[0] === 0xfe && bytes[1] === 0xff) { encoding = "utf16be"; bytes = bytes.subarray(2); }
@@ -42,7 +43,7 @@ function textFrame(bytes: Uint8Array, kind: string): string | null {
   const descriptorEnd = terminated(bytes, start, wide), textStart = Math.min(bytes.length, descriptorEnd + (wide ? 2 : 1));
   if (kind === "TXXX" || kind === "TXX") {
     const key = decodeLyricBytes(bytes.subarray(start, descriptorEnd), encoding);
-    if (!/lyric|ttml|^lrc$/i.test(key)) return null;
+    if (!isLyricTag(key)) return null;
   }
   if (kind === "SYLT") {
     if (bytes[4] !== 2) return null; // Timestamp format 2 is milliseconds, 1 is MPEG frames.
@@ -108,11 +109,11 @@ export async function readEmbeddedLyrics(input: LyricByteReader): Promise<LyricS
     }
     return result;
   }
-  async function dataText(box: Box) {
+  async function dataText(box: Box, name = box.type) {
     const children = await boxes(box.data, box.end);
     for (const c of children) if (c.type === "data" && c.end - c.data >= 8 && c.end - c.data <= LIMIT) {
       const b = await read(c.data, c.end - c.data), type = be32(b) & 0xffffff;
-      add(decodeLyricBytes(b.subarray(8), type === 2 ? "utf16be" : "utf8"), box.type);
+      add(decodeLyricBytes(b.subarray(8), type === 2 ? "utf16be" : "utf8"), name);
     }
   }
   async function mp4(start: number, end: number, depth = 0) {
@@ -125,7 +126,7 @@ export async function readEmbeddedLyrics(input: LyricByteReader): Promise<LyricS
       else if (box.type === "----") {
         const children = await boxes(box.data, box.end); let key = "";
         for (const c of children) if (c.type === "name" && c.end - c.data > 4 && c.end - c.data < 1024) key = decodeLyricBytes((await read(c.data, c.end - c.data)).subarray(4));
-        if (/lyric|ttml|^lrc$/i.test(key)) await dataText(box);
+        if (isLyricTag(key)) await dataText(box, key);
       } else if (box.type === "ID32" && box.end - box.data > 10) {
         const h = await read(box.data, Math.min(16, box.end - box.data));
         for (let n = 0; n + 3 <= h.length; n++) if (ascii(h.subarray(n, n + 3)) === "ID3") { await id3(box.data + n, box.end); break; }
