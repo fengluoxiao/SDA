@@ -254,6 +254,7 @@ function ThemedPlayer(p: PlayerProps) {
   const playing = p.playing && !p.paused;
   const motionSurfaceVisible = immersiveHome && playerNavigationVisible && !p.ended && !p.busy && !p.preparingAudio && !settings && !sharedMini.active && (!lyricsPageSelected || landscapePlayer);
   const tabletPortrait = tabletPlayer && !landscapePlayer;
+  const metadataOffset = landscapePlayer ? 0 : tabletPortrait ? Math.min(12, Math.max(0, (tabletLayout?.metadataGap ?? 0) - 8)) : 36;
   const motionEnabled = supportsEmbeddedMotionArtwork && navigationPreferences.motionArtwork;
   const tabletMotionEnabled = tabletPortrait && motionEnabled;
   const nextArtworkTrack = React.useMemo(() => {
@@ -377,7 +378,7 @@ function ThemedPlayer(p: PlayerProps) {
   }}>{label(name, true, s.groupTitle)}</View>;
 
   const playbackControls = <>
-          <View style={[np.metadata, { transform: [{ translateY: tabletPlayer || landscapePlayer ? 0 : 36 }] }]} onLayout={event => measurePlayerBlock("info", event.nativeEvent.layout.height)}>
+          <View style={[np.metadata, { transform: [{ translateY: metadataOffset }] }]} onLayout={event => measurePlayerBlock("info", event.nativeEvent.layout.height)}>
             <View style={{ flex: 1, minWidth: 0, paddingRight: 10 }}><Text numberOfLines={2} style={[np.title, compactLandscape && np.compactTitle, androidPhone && ap.title, { color: pc.ink }]}>{title}</Text><Text numberOfLines={1} style={[np.artist, tabletPlayer && { marginTop: 7 }, compactLandscape && np.compactArtist, androidPhone && ap.artist, { color: pc.muted }]}>{artist}</Text></View>
             {hideMotionHeader && <View testID="motion-artwork-track-head" style={{ flexShrink: 0, alignItems: "center", justifyContent: "center" }}>{headButton(true)}</View>}
           </View>
@@ -672,7 +673,7 @@ const np = StyleSheet.create({
   root: { flex: 1, backgroundColor: "transparent", marginHorizontal: -18, overflow: "hidden" },
   artwork: { position: "absolute", top: 0, left: 0, width: "100%" },
   defaultArtwork: { position: "absolute", top: 0, left: 0, width: "100%", backgroundColor: "#303034", alignItems: "center", justifyContent: "center" },
-  cover: { flexShrink: 0, alignSelf: "center", shadowColor: "#000", shadowOffset: { width: 0, height: 14 }, shadowOpacity: .26, shadowRadius: 22 },
+  cover: { flexShrink: 0, alignSelf: "center", shadowOpacity: 0, shadowRadius: 0, elevation: 0 },
   coverImage: { width: "100%", height: "100%", borderRadius: 9 }, emptyCover: { backgroundColor: "transparent", alignItems: "center", justifyContent: "center" },
   metadata: { flexShrink: 0, flexDirection: "row", alignItems: "center", gap: 8 }, title: { color: "#fff", fontSize: 20, fontWeight: "600", lineHeight: 26 }, artist: { color: "rgba(255,255,255,.58)", fontSize: 19, marginTop: 2 },
   action: { width: 48, height: 44, alignItems: "center", justifyContent: "center" }, smallAction: { width: 32, height: 32, borderRadius: 16, backgroundColor: "transparent", alignItems: "center", justifyContent: "center" },
