@@ -40,7 +40,7 @@ export class PreparedFileLyrics {
         && local?.source.source !== "external" && (!local || lyricQuality(local) < 3);
       this.publish(local, !remote);
       if (!remote) return;
-      const result = await lookup(this.track, { signal: this.controller.signal, onWordsReady: doc => { words = doc; this.publish(doc, false); } });
+      const result = await lookup(this.track, { signal: this.controller.signal, reference: local ?? undefined, onWordsReady: doc => { words = doc; this.publish(doc, false); } });
       this.publish(result ?? words ?? local, true);
     } catch { this.publish(words ?? local, true); }
   }

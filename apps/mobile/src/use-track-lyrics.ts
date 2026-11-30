@@ -49,7 +49,7 @@ export function useTrackLyrics({ uri, metadataLyrics, active, attach, onlineEnab
       if (!cancelled && token === generation.current) setLoading(false);
       if (lookup && track && !cancelled) {
         let wordsReady: LyricDocument | null = null;
-        const online = await fetchOnlineWordLyrics(track, { signal: controller.signal, onWordsReady: doc => { wordsReady = doc; publish(doc, false); } }).catch(() => null);
+        const online = await fetchOnlineWordLyrics(track, { signal: controller.signal, reference: local ?? undefined, onWordsReady: doc => { wordsReady = doc; publish(doc, false); } }).catch(() => null);
         const result = online ?? wordsReady;
         publish(result && quality(result) === 3 ? result : local);
       }

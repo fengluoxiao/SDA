@@ -23,7 +23,8 @@ assert build["packagingMode"] == "device-package-only"
 assert build["testsExecuted"] is False
 assert build["playerSliderInteractionPolicy"] == "relative-drag-only-v1"
 assert build["lyricParserPolicy"] == "accompanist-core-0.5.1-and-sda-ttml-v1"
-assert build["lyricOnlineLookupPolicy"] == "bounded-multi-candidate-word-source-v2"
+assert build["lyricOnlineLookupPolicy"] == "bounded-content-verified-cross-language-v3"
+assert build["lyricIdentityPolicy"] == "original-and-authored-romaji-local-proof-v1"
 assert build["lyricMetadataTagsPolicy"] == "explicit-lyrics-tags-v1"
 assert build["lyricOnlineStartupPolicy"] == "file-open-parallel-content-hash-v1"
 assert build["onlineLyricsDefaultEnabled"] is True
@@ -64,11 +65,18 @@ for name in ("IOSPlayer.tsx", "IOSNativeSettings.tsx", "AndroidSettings.tsx", "n
     assert build["sources"][relative] == hashlib.sha256((root / relative).read_bytes()).hexdigest(), relative
 
 for name in ("accompanist-lyrics.ts", "mobile-lyrics.ts", "lyric-files.ts", "use-track-lyrics.ts",
-             "online-lyrics.ts", "qrc-lyrics.ts", "current-track-lyrics.tsx", "file-open-lyrics.ts", "lyric-document-selection.ts", "vendor/music-lib/qrc-des.js", "vendor/music-lib/LICENSE.txt", "vendor/music-lib/NOTICE.md", "vendor/music-lib/FFLATE-LICENSE.txt",
+             "online-lyrics.ts", "lyric-identity.ts", "qrc-lyrics.ts", "current-track-lyrics.tsx", "file-open-lyrics.ts", "lyric-document-selection.ts", "vendor/music-lib/qrc-des.js", "vendor/music-lib/LICENSE.txt", "vendor/music-lib/NOTICE.md", "vendor/music-lib/FFLATE-LICENSE.txt",
              "vendor/accompanist-lyrics-core/index.js", "vendor/accompanist-lyrics-core/provenance.json",
              "vendor/accompanist-lyrics-core/LICENSE.txt", "vendor/accompanist-lyrics-core/NOTICE.md"):
     relative = "apps/mobile/src/" + name
     assert build["sources"][relative] == hashlib.sha256((root / relative).read_bytes()).hexdigest(), relative
+
+identity_root = root / "apps/mobile/src/vendor/lyric-identity"
+identity_provenance = json.loads((identity_root / "provenance.json").read_text(encoding="utf-8"))
+for name, digest in identity_provenance["generated"].items():
+    assert hashlib.sha256((identity_root / name).read_bytes()).hexdigest() == digest, name
+    assert build["sources"]["apps/mobile/src/vendor/lyric-identity/" + name] == digest, name
+assert identity_provenance["inputSha256"] == hashlib.sha256((root / "scripts/lyric-identity-entry.mjs").read_bytes()).hexdigest()
 
 with zipfile.ZipFile(ipa) as archive:
     prefix = "Payload/SDA.app/"
@@ -95,6 +103,9 @@ with zipfile.ZipFile(ipa) as archive:
     for name in ("LICENSE.txt", "NOTICE.md", "FFLATE-LICENSE.txt"):
         matches = [path for path in archive.namelist() if path.endswith("/music-lib/" + name)]
         assert matches and any(archive.read(path) == (root / "apps/mobile/src/vendor/music-lib" / name).read_bytes() for path in matches), name
+    for name in ("NOTICE.md", "provenance.json", "WANAKANA-LICENSE.txt", "OPENCC-LICENSE.txt", "OPENCC-DATA-LICENSE.txt", "PINYIN-LICENSE.txt", "THIRD_PARTY_LICENSES.md"):
+        matches = [path for path in archive.namelist() if path.endswith("/lyric-identity/" + name)]
+        assert matches and any(archive.read(path) == (identity_root / name).read_bytes() for path in matches), name
 
 report = {
     "ipa": ipa.name,

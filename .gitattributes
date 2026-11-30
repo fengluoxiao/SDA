@@ -1,6 +1,9 @@
 # Keep shared audio metadata identical in Windows, Android and Apple packages.
 apps/mobile/src/vendor/accompanist-lyrics-core/** text eol=lf
 apps/mobile/src/vendor/music-lib/** text eol=lf
+apps/mobile/src/vendor/lyric-identity/** text eol=lf
+scripts/lyric-identity-entry.mjs text eol=lf
+scripts/build-lyric-identity.mjs text eol=lf
 scripts/accompanist-lyrics-core/** text eol=lf
 apps/mobile/ios-experiments/**/*.json text eol=lf
 apps/mobile/assets/hrtf-restored/**/*.json text eol=lf

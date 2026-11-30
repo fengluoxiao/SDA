@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "esbuildVersion": "0.25.12",
+  "packages": [
+    {
+      "name": "wanakana",
+      "version": "5.3.1",
+      "license": "MIT",
+      "integrity": "sha512-OSDqupzTlzl2LGyqTdhcXcl6ezMiFhcUwLBP8YKaBIbMYW1wAwDvupw2T9G9oVaKT9RmaSpyTXjxddFPUcFFIw==",
+      "tarball": "https://registry.npmjs.org/wanakana/-/wanakana-5.3.1.tgz"
+    },
+    {
+      "name": "opencc-js",
+      "version": "1.4.2",
+      "license": "MIT AND Apache-2.0",
+      "integrity": "sha512-EdcspgdROiCCZDM+jZR6Pa670xW+EW2QhctPBQ8gRjg6lrx4IHEl+2s+kt5izk/TkxVRgdWuFgaGkaEdIUfdaw==",
+      "tarball": "https://registry.npmjs.org/opencc-js/-/opencc-js-1.4.2.tgz"
+    },
+    {
+      "name": "pinyin-pro",
+      "version": "3.29.5",
+      "license": "MIT",
+      "integrity": "sha512-Fk5YoRmtdHqJWqAuzYVG/NzvzeCbaG+ZEwbY6Nbps3QAIrvQQEtcm49frcyCM8i2b5najnzPDtYqrHRYTTiuwQ==",
+      "tarball": "https://registry.npmjs.org/pinyin-pro/-/pinyin-pro-3.29.5.tgz"
+    }
+  ],
+  "generated": {
+    "wanakana.js": "58040fb42204ee4117d47f9610ee8febb2d6c52eb3c83ca26af375114ab6c27a",
+    "opencc.js": "e4dba66922f277ae40626bc1752bb60e715ee2c9979141daf50d4ed6f4bf054b",
+    "pinyin.js": "28c72bab2f697631cfb398ec33b0fdb45089e66aa3634884601d7e309ecc570e",
+    "index.js": "13a7e6b9846e2a54b26cceda1342510b0b99bf774e823f0e5e868a950790f6d1"
+  },
+  "bytes": 666954,
+  "inputSha256": "0edd08b776e10184fccc4f274ba52be1e1586cdec3a414ac47d38f01fb24cbff"
+}
