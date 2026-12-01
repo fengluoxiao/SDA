@@ -2395,7 +2395,7 @@ export function App() {
                   onChange={(event) => changeVolumeBalance(event.target.checked)}
                 />
               </label>
-              <label className="settings-switch" style={{opacity:!volumeBalanceEnabled||track?.codec==="sdar"?0.45:1}} title="音量平衡开启时额外增加 0.7 dB，空间节目输出补偿由 +1.8 dB 调整为 +2.5 dB">
+              <label className="settings-switch" style={{opacity:!volumeBalanceEnabled||track?.codec==="sdar"?0.45:1}} title="音量平衡开启时额外增加 1.5 dB，空间节目输出补偿由 +1.8 dB 调整为 +3.3 dB">
                 <span>对齐 Apple 响度</span><input type="checkbox" role="switch" checked={volumeBalanceEnabled&&track?.codec!=="sdar"&&appleLoudnessEnabled} disabled={!volumeBalanceEnabled||track?.codec==="sdar"} onChange={event=>changeAppleLoudness(event.target.checked)}/>
               </label>
             </fieldset>

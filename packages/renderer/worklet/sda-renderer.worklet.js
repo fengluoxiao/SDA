@@ -673,7 +673,7 @@ class SdaFinalPeakGuardProcessor extends AudioWorkletProcessor {
   }
 
   setProgramTarget(target, ramp) {
-    this.programTargetGain = this.programEnabled ? target * (this.appleLoudness ? Math.pow(10,0.7/20) : 1) : 1;
+    this.programTargetGain = this.programEnabled ? target * (this.appleLoudness ? Math.pow(10,1.5/20) : 1) : 1;
     if (!this.timelineStarted) {
       this.programGain = this.programTargetGain;
       this.programGainStep = 0;

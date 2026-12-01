@@ -381,7 +381,7 @@ impl FinalMixAttenuator {
         self.process_scaled_with_makeup(frame, manual_gain * programme, makeup_gain)
     }
     pub fn process_scaled_with_makeup(&mut self, frame: [f64; 2], reference_gain: f64, makeup_gain: f64) -> [f64; 2] {
-        const MAX_MAKEUP_GAIN: f64 = 1.333521432163324; // +2.5 dB
+        const MAX_MAKEUP_GAIN: f64 = 1.4621771744567183; // +3.3 dB: 1.8 calibration + 1.5 Apple offset
         let makeup_gain = if makeup_gain.is_finite() { makeup_gain.clamp(1., MAX_MAKEUP_GAIN) } else { 1. };
         let reference_gain = reference_gain * makeup_gain;
         self.reference_gain = if reference_gain.is_finite() {
