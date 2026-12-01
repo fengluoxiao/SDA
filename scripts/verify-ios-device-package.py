@@ -27,6 +27,9 @@ assert build["lyricOnlineLookupPolicy"] == "bounded-content-verified-cross-langu
 assert build["lyricIdentityPolicy"] == "original-and-authored-romaji-local-proof-v1"
 assert build["lyricMetadataTagsPolicy"] == "explicit-lyrics-tags-v1"
 assert build["lyricOnlineStartupPolicy"] == "file-open-parallel-content-hash-v1"
+assert build["lyricOnlineSchedulingPolicy"] == "parallel-verified-providers-and-proof-v1"
+assert build["appleLoudnessOffsetDb"] == 1.5
+assert build["programmeOutputMakeupDb"] == 1.8
 assert build["onlineLyricsDefaultEnabled"] is True
 assert build["onlineLyricsPersistentCache"] is False
 assert build["motionArtworkBackdropColorPolicy"] == "source-color-blur-v1"
@@ -52,7 +55,7 @@ assert re.fullmatch(r"[a-f0-9]{64}", build["nativeLibrarySha256"])
 
 for name in ("lib.rs", "near_field.rs", "authored.rs", "protocol.rs", "object_mixer.rs",
              "head_motion.rs", "spatial_presentation.rs", "directional.rs", "source_extent.rs", "bus_renderer.rs",
-             "spatial.rs", "convolution.rs", "headphone.rs", "render_command.rs", "perceptual_masking.rs"):
+             "spatial.rs", "convolution.rs", "headphone.rs", "render_command.rs", "perceptual_masking.rs", "bed_export.rs"):
     relative = "apps/native-renderer/src/" + name
     assert build["sources"][relative] == hashlib.sha256((root / relative).read_bytes()).hexdigest(), relative
 
