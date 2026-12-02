@@ -24,25 +24,9 @@ final class SdaPlayer {
  var hasPlayback: Bool { handle != nil || systemSpatial != nil }
  var audio: AVAudioEngine?
  var source: AVAudioSourceNode?
- private struct StereoSourceIdentity: Equatable {
-  let path: String; let bytes: UInt64; let modified: Date
- }
- private var loadedProgrammeReferences: [String:(StereoSourceIdentity,String)] = [:]
- var stereoImportGeneration = 0
  #if targetEnvironment(simulator)
  var ciProgrammeAnalyses=0
  #endif
- private func stereoSourceIdentity(_ path: String) throws -> StereoSourceIdentity {
-  let attrs = try FileManager.default.attributesOfItem(atPath:path)
-  return StereoSourceIdentity(path:URL(fileURLWithPath:path).standardizedFileURL.path,
-   bytes:(attrs[.size] as? NSNumber)?.uint64Value ?? 0, modified:attrs[.modificationDate] as? Date ?? .distantPast)
- }
- // Queue changes release parameters for sources no longer loaded; no audio is retained.
- func retainProgrammeReferences() {
-  let hashes=Set(playbackQueue.compactMap { $0["hash"] as? String }).union([trackHash])
-  loadedProgrammeReferences=loadedProgrammeReferences.filter { hashes.contains($0.key) }
- }
- func clearPreparedStereoReferences() { stereoImportGeneration += 1; loadedProgrammeReferences.removeAll() }
  var uncommittedRetained: Set<String> = []
  var playbackQueue: [[String:Any]] = []
  var playbackMode = "sequence"
@@ -608,115 +592,19 @@ final class SdaPlayer {
     _ = try command("balance",["enabled":prefs.bool(forKey:"sda.balance")])
     if !prefs.bool(forKey:"sda.headTracking") { _ = try command("yaw",["degrees":playbackYaw]) }
     startHeadTracking()
-    // Every new playback derives its programme reference from this source.
-    // Both descriptors must be opened before JS may unlink an extracted MHAS copy.
-    let analysisInput: CompressedInput?
-    if systemSpatial?.requiresBalancePreanalysis == true && !input.isAv3a { analysisInput = try CompressedInput(url:url,name:name) } else { analysisInput = nil }
     let token = generation
     if !sessionActivationPending { beginPreparation(token) }
     recordPlaybackEvent("play"); updateNowPlaying()
     activeInput=input;activeMp3=ext == "mp3";feedAlive=true
-    feeder.async { [weak self] in self?.feed(input:input, mp3:ext == "mp3", token:token, hash:hash, analysisInput:analysisInput, stereoReferencePath:(!input.isSdar && (input.isAlac || ext == "mp3" || input.isAv3a)) ? url.path : nil) }
+    feeder.async { [weak self] in self?.feed(input:input, mp3:ext == "mp3", token:token, hash:hash) }
     return try json(["layout":layout,"authoredPlayback":input.isSdar])
    } catch { stopNative(); throw error }
   }
  }
- // Non-360RA routes retain their existing programme preparation.
- func prepareSystemBalance(input: CompressedInput?, token: Int, hash: String) throws -> Bool {
-  let needed = locked { () -> Bool in
-   guard generation == token, let system = systemSpatial,
-     system.requiresBalancePreanalysis, system.balanceEnabled, !system.started, !system.measurementReady else { return false }
-   sda_ios_speakers_measure_only(system.decoder); return true
-  }
-  guard needed else { return locked { generation == token } }
-  guard let analysis = input else { throw SdaError.message("响度分析输入未打开") }
-  while true {
-   guard locked({ generation == token && hasPlayback }) else { return false }
-   let more: Bool? = try autoreleasepool {
-    let data = try analysis.next(chunkBytes:1024)
-    return try locked { () throws -> Bool? in
-     guard generation == token, let system = systemSpatial else { return nil }
-     if let data {
-      _ = try system.decodeInput(data,finish:false,decodeReply:decodeReply); return true
-     }
-     _ = try system.decodeInput(nil,finish:true,decodeReply:decodeReply); return false
-    }
-   }
-   guard let more else { return false }
-   if !more { break }
-  }
-  return try locked {
-   guard generation == token, let system = systemSpatial else { return false }
-   let measurement = try json(decodeReply(sda_ios_speakers_measurement(system.decoder)))
-   try system.restartAfterMeasurement(measurement,decodeReply:decodeReply)
-   return true
-  }
- }
- // Scalar programme settings belong to loaded sources in this app session; never persist them.
- func prepareStereoTrack(_ uri: String, _ name: String, _ hash: String) throws {
-  guard let url = URL(string:uri), url.isFileURL else { throw SdaError.message("请选择本地音频文件") }
-  guard hash.range(of:"^[0-9a-f]{64}$",options:.regularExpression) != nil else { throw SdaError.message("文件标识无效") }
-  let ext = (name as NSString).pathExtension.lowercased()
-  guard ["mp3","m4a","mp4","av3a"].contains(ext) else { return }
-  let input = try CompressedInput(url:url,name:name)
-  guard !input.isSdar && (input.isAlac || ext == "mp3" || input.isAv3a) else { return }
-  let identity = try stereoSourceIdentity(url.path)
-  if locked({ loadedProgrammeReferences[hash]?.0 == identity }) {
-   recordReferencePreparation([:],elapsed:0,av3a:input.isAv3a,reused:true);return
-  }
-  let importToken = locked { stereoImportGeneration }
-  guard let measurement = try measureNativeStereoReference(path:url.path,alac:input.isAlac,av3a:input.isAv3a,valid:{
-   self.locked { self.stereoImportGeneration == importToken }
-  }) else { throw SdaError.message("立体声分析已取消") }
-  guard try stereoSourceIdentity(url.path) == identity else { throw SdaError.message("分析时音源发生变化，请重新打开文件") }
-  locked { if stereoImportGeneration == importToken { loadedProgrammeReferences[hash] = (identity,measurement) } }
- }
- private func measureNativeStereoReference(path: String, alac: Bool, av3a: Bool, valid: () -> Bool) throws -> String? {
-  guard valid() else { return nil }
-  #if targetEnvironment(simulator)
-  locked { ciProgrammeAnalyses += 1 }
-  #endif
-  let analysisStarted=ProcessInfo.processInfo.systemUptime
-  var error: UnsafeMutablePointer<CChar>?
-  var referenceHrtf=""
-  if av3a { referenceHrtf=try hrtfPath("dense") }
-  guard let reference = (av3a ? sda_ios_av3a_reference_create_with_hrtf(path, referenceHrtf, &error) : sda_ios_stereo_reference_create(path, alac, &error)) else {
-   _ = try decodeReply(error); throw SdaError.message("立体声响度分析初始化失败")
-  }
-  defer { sda_ios_stereo_reference_close(reference) }
-  while valid() {
-   let completed: String? = try autoreleasepool {
-    guard let step = try decodeReply(sda_ios_stereo_reference_step(reference)) as? [String:Any] else {
-     throw SdaError.message("立体声响度分析结果无效")
-    }
-    if step["done"] as? Bool != true { return nil }
-    guard let measurement = step["measurement"] as? [String:Any] else { throw SdaError.message("立体声整曲响度参考缺失") }
-    recordReferencePreparation(step["diagnostics"] as? [String:Any] ?? [:],elapsed:ProcessInfo.processInfo.systemUptime-analysisStarted,av3a:av3a,reused:false)
-    return try json(measurement)
-   }
-   if let completed { return completed }
-  }
-  return nil
- }
- func prepareNativeStereoReference(path: String?, alac: Bool, av3a: Bool, token: Int, hash: String) throws -> Bool {
-  guard let path else { return locked { generation == token } }
-  let identity = try stereoSourceIdentity(path)
-  let valid = { self.locked { self.generation == token && self.hasPlayback && (self.systemSpatial == nil || av3a) } }
-  guard valid() else { return false }
-  let ready = locked { loadedProgrammeReferences[hash].flatMap { $0.0 == identity ? $0.1 : nil } }
-  guard let measurement = try ready ?? measureNativeStereoReference(path:path,alac:alac,av3a:av3a,valid:valid) else { return false }
-  guard try stereoSourceIdentity(path) == identity else { throw SdaError.message("分析时音源发生变化，请重新打开文件") }
-  return try locked {
-   guard generation == token && hasPlayback else { return false }
-   loadedProgrammeReferences[hash] = (identity,measurement)
-   if let system = systemSpatial {
-    guard av3a else { return false }
-    // AV3A's decoded speaker reference is shared with the Apple speaker route.
-    // Install it even with balance off so a later toggle uses this same programme.
-    try system.restartAfterMeasurement(measurement,decodeReply:decodeReply)
-   } else { _ = try command("measured", ["json":measurement]) }
-   return true
-  }
+ // Compatibility API: validate the request without decoding or retaining audio.
+ func prepareStereoTrack(_ uri:String,_ name:String,_ hash:String) throws {
+  guard let url=URL(string:uri),url.isFileURL else {throw SdaError.message("请选择本地音频文件")}
+  guard hash.range(of:"^[0-9a-f]{64}$",options:.regularExpression) != nil else {throw SdaError.message("文件标识无效")}
  }
  func requestSeek(_ positionMs:Double, expectedHash:String) throws -> Bool {
   try locked {
@@ -729,12 +617,12 @@ final class SdaPlayer {
    _ = try command("pause",["paused":true])
    if !feedAlive {
     feedAlive=true;let token=generation;let hash=trackHash;let mp3=activeMp3
-    feeder.async { [weak self] in self?.feed(input:input,mp3:mp3,token:token,hash:hash,analysisInput:nil) }
+    feeder.async { [weak self] in self?.feed(input:input,mp3:mp3,token:token,hash:hash) }
    }
    return true
   }
  }
- func feed(input: CompressedInput, mp3: Bool, token: Int, hash: String, analysisInput: CompressedInput?, stereoReferencePath: String? = nil) {
+ func feed(input: CompressedInput, mp3: Bool, token: Int, hash: String) {
   defer { locked { if generation == token { feedAlive=false } } }
   var finished = false
   var endDrain = PlaybackEndDrain()
@@ -743,8 +631,6 @@ final class SdaPlayer {
   var lastInfo = Date.distantPast
   do {
    let systemMode = locked { systemSpatial != nil && generation == token }
-   if systemMode && !input.isAv3a { if !(try prepareSystemBalance(input:analysisInput,token:token,hash:hash)) { return }; lastProgress = Date() }
-   else { if !(try prepareNativeStereoReference(path:stereoReferencePath,alac:input.isAlac,av3a:input.isAv3a,token:token,hash:hash)) { return }; lastProgress = Date() }
    while true {
     // A long-lived GCD loop must drain Cocoa temporaries per iteration.
     let keepFeeding = try autoreleasepool { () throws -> Bool in
@@ -803,9 +689,6 @@ final class SdaPlayer {
     }
     guard let wait = shouldWait else { return false }
     if wait { Thread.sleep(forTimeInterval:0.02); return true }
-    if systemMode && locked({systemSpatial?.preparingAudio == true}) {
-     if !(try prepareSystemBalance(input:analysisInput,token:token,hash:hash)) { return false }; lastProgress = Date()
-    }
     let previousRecoveries=input.indexedRecoveryCount
     let data = (mp3 || input.isSdar || indexedPlayback) ? nil : try input.next(chunkBytes:systemMode ? 1024 : 24*1024)
     try locked {
@@ -1071,7 +954,7 @@ final class SdaPlayer {
   let hash=String(repeating:"a",count:64),first=String(repeating:"b",count:64),last=String(repeating:"c",count:64)
   let tone=try assetRoot().appendingPathComponent("ci-stereo-tones.m4a").absoluteString
   let motion=try assetRoot().appendingPathComponent("ci-360ra.mhas").absoluteString
-  defer {locked{playbackQueue=[];playbackMode="sequence";stopNative();loadedProgrammeReferences.removeValue(forKey:hash)};try? FileManager.default.removeItem(at:url)}
+  defer {locked{playbackQueue=[];playbackMode="sequence";stopNative()};try? FileManager.default.removeItem(at:url)}
   prefs.set(false,forKey:"sda.systemSpatial360RA");prefs.set(true,forKey:"sda.balance")
   let analysisStart=Date();try prepareStereoTrack(url.absoluteString,"ci-vivid.av3a",hash)
   let analyses=locked{ciProgrammeAnalyses};let preparationSeconds=Date().timeIntervalSince(analysisStart)

@@ -19,6 +19,7 @@ function fixture(os='android',options={}) {
  const deps=name=>name==='react'?{Component}:name==='react-native'?{Platform:{OS:os},AppState:{currentState:'active'}}:
   name==='expo-document-picker'?{getDocumentAsync:async()=>({canceled:false,assets})}:
   name.endsWith('/mpeghMp4')?{prepare360RaMp4:async()=>{calls.demux++;return options.prepared??null;}}:
+  name.endsWith('/file-open-lyrics')?{FileOpenLyrics:class {configure(){} open(){} bind(){} discard(){} select(){}},lyricTrackMetadata:m=>m}:
   name.endsWith('/lyric-files')?{readFileLyrics:async()=>[],readExternalLyric:async(uri,name)=>({text:'[0:1]歌词',name,source:'external'}),releaseLyricPickerCopy:async()=>{}}:
   name.endsWith('/mobile-lyrics')?{lyricSources:value=>Array.isArray(value)?value:[]}:
   name.endsWith('/SystemVolumeSlider')?{hasSystemVolumeSlider:false}:
@@ -29,15 +30,14 @@ function fixture(os='android',options={}) {
  const app=new module.exports.default({});app.engine=engine;app.getEngine=()=>engine;app.poller=1;
  app.restartStatusPolling=()=>{};return {app,engine,calls,assets};
 }
-for(const os of ['android','ios'])test(os+': import computes before ready; playing never repeats the JS import step',async()=>{
- let finish;const analysis=new Promise(resolve=>finish=resolve);const {app,calls}=fixture(os,{analysis});
- const task=app.chooseFile();for(let i=0;i<8;i++)await new Promise(resolve=>setImmediate(resolve));
- assert.equal(calls.analyses.length,1);assert.equal(app.state.queue[0].preparation.state,'loading');assert.equal(app.state.queueIndex,-1);assert.equal(calls.plays.length,0);
- finish();await task;assert(!app.state.queue[0].preparation);assert.equal(app.state.queueIndex,0);
- await app.selectTrack(0);await app.selectTrack(0);assert.equal(app.state.error,null);assert.equal(app.state.playing,true);
- assert.equal(calls.analyses.length,1);assert.equal(calls.plays.length,2);
- if(os==='android')assert(calls.plays.every(args=>args[0].startsWith('file:///files/playback-library/')));
+for(const os of ['android','ios'])test(os+': import and replay never wait for or invoke a whole-track analyser',async()=>{
+ const {app,calls}=fixture(os,{analysis:new Promise(()=>{})});
+ await app.chooseFile();assert(!app.state.queue[0].preparation);assert.equal(app.state.queueIndex,0);
+ assert.equal(calls.analyses.length,0);assert.equal(calls.plays.length,0);
+ await app.selectTrack(0);await app.selectTrack(0);
+ assert.equal(app.state.error,null);assert.equal(calls.analyses.length,0);assert.equal(calls.plays.length,2);
 });
+
 test('live native playback reattaches its real filename without importing again',async()=>{
  const {app,engine,calls}=fixture();engine.playbackQueueSnapshot=()=>JSON.stringify({queue:[{hash:a,uri:'file:///files/a.mhas',name:'a.m4a.mhas',originalName:'a.m4a',metadata:{title:'First'}},{hash:b,uri:'file:///files/b.mhas',name:'b.m4a.mhas',originalName:'b.m4a',metadata:{title:'Second'}}],currentHash:b,mode:'repeat-all'});
  engine.playbackSnapshot=()=>JSON.stringify({generation:3,trackHash:b,hasPlayback:true,feedDone:false,feedError:null,status:{},objects:{},durationMs:1000,hrtfStatus:'ready'});
@@ -61,9 +61,9 @@ test('Android transport sends explicit skips to native instead of scheduling JS 
  const {app,engine,calls}=fixture();app.state.playing=true;engine.skipPlayback=direction=>{calls.skips.push(direction);return true;};
  app.skipTrack(1);app.skipTrack(-1);assert.deepEqual(calls.skips,[1,-1]);assert.equal(calls.plays.length,0);
 });
-test('failed stereo preparation leaves an unready row and never starts playback',async()=>{
- const {app,engine,calls}=fixture();engine.prepareStereoTrack=async()=>{throw Error('measurement failed');};await app.chooseFile();
- assert.equal(app.state.queue[0].preparation.state,'failed');assert.equal(app.state.queueIndex,-1);assert.equal(calls.plays.length,0);
+test('stereo import succeeds when the legacy analyser is unavailable',async()=>{
+ const {app,engine,calls}=fixture();delete engine.prepareStereoTrack;await app.chooseFile();
+ assert(!app.state.queue[0].preparation);assert.equal(app.state.queueIndex,0);assert.equal(calls.plays.length,0);
 });
 
 for(const os of ['android','ios'])test(os+': prepared import transfers to one durable file and releases temporary ownership',async()=>{
@@ -77,17 +77,17 @@ for(const os of ['android','ios'])test(os+': prepared import transfers to one du
  await app.selectTrack(0);assert.equal(calls.demux,1,'playing again must not create another raw file');
  assert.equal(calls.plays[0][0],app.state.queue[0].uri);
 });
-for(const os of ['android','ios'])test(os+': failed import releases temporary session and rolls back unqueued file',async()=>{
+for(const os of ['android','ios'])test(os+': obsolete analyser errors cannot retain prepared temporary files',async()=>{
  let released=0;const prepared={uri:'file:///tmp/raw.mhas',name:'a.m4a.mhas',durationMs:1,release:async()=>{released++;}};
  const {app,engine,calls}=fixture(os,{prepared});engine.prepareStereoTrack=async()=>{throw Error('interrupted import');};
  await app.chooseFile();assert.equal(released,1);assert.equal(app.preparedTracks.size,0);
- assert.equal(calls.rolledBack.length,1);assert.equal(calls.discarded.length,1);
- assert.equal(app.state.queue[0].preparation.state,'failed');assert.equal(calls.plays.length,0);
+ assert.equal(calls.rolledBack.length,0);assert.equal(calls.discarded.length,1);
+ assert(!app.state.queue[0].preparation);assert.equal(calls.plays.length,0);
 });
 for(const os of ['android','ios'])test(os+': duplicate picker copy is discarded without touching library audio',async()=>{
  const {app,calls}=fixture(os);await app.chooseFile();await app.chooseFile();
  assert.equal(app.state.queue.length,1);assert.equal(calls.rolledBack.length,0);
- assert.equal(calls.discarded.length,2);assert.equal(calls.analyses.length,1);
+ assert.equal(calls.discarded.length,2);assert.equal(calls.analyses.length,0);
 });
 for(const os of ['android','ios'])test(os+': seek uses native transport without reimport, playback restart or fake UI time',async()=>{
  const {app,engine,calls}=fixture(os);await app.chooseFile();app.state.durationMs=200000;app.state.positionMs=1000;app.state.playing=true;
@@ -117,13 +117,13 @@ test('older iOS native host keeps temporary ownership until durable retain is av
  assert.equal(app.preparedTracks.size,1);await app.selectTrack(0);assert.equal(calls.plays[0][0],'file:///tmp/raw.mhas');
 });
 test('retrying a failed import replaces its failed row without leaving a second loading entry',async()=>{
- const {app,engine}=fixture('ios');engine.prepareStereoTrack=async()=>{throw Error('temporary failure');};await app.chooseFile();assert.equal(app.state.queue.length,1);
- engine.prepareStereoTrack=async()=>true;await app.chooseFile();assert.equal(app.state.queue.length,1);assert(!app.state.queue[0].preparation);assert.equal(app.state.error,null);
+ const {app,engine}=fixture('ios');const retain=engine.retainQueueTrack;engine.retainQueueTrack=async()=>{throw Error('temporary failure');};await app.chooseFile();assert.equal(app.state.queue.length,1);
+ engine.retainQueueTrack=retain;await app.chooseFile();assert.equal(app.state.queue.length,1);assert(!app.state.queue[0].preparation);assert.equal(app.state.error,null);
 });
 
 test('external lyrics selected with a song attach to its metadata, never enter the decoder queue',async()=>{
  const {app,calls,assets}=fixture();assets.push({uri:'file:///picker/a.lrc',name:'a.lrc'});await app.chooseFile();
- assert.equal(app.state.queue.length,1);assert.equal(calls.analyses.length,1);assert.equal(app.state.metadata.lyrics[0].text,'[0:1]歌词');
+ assert.equal(app.state.queue.length,1);assert.equal(calls.analyses.length,0);assert.equal(app.state.metadata.lyrics[0].text,'[0:1]歌词');
 });
 test('attaching lyrics preserves the existing native queue and playback state',()=>{
  const {app,calls}=fixture();app.state.queue=[{contentHash:a,uri:'file:///song',name:'song',metadata:{}}];app.state.queueIndex=0;app.state.selectedUri='file:///song';app.state.playing=true;
