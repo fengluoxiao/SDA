@@ -176,6 +176,7 @@ pub struct PlaybackStatus {
     pub volume_balance_enabled: bool,
     pub volume_balance_eligible: bool,
     pub program_gain_db: f64,
+    pub source_normalization_gain_db: f64,
     pub rendered_program_gain_db: f64,
     pub renderer_program_enabled: bool,
     pub spatial_enhancement_enabled: bool,
@@ -794,6 +795,7 @@ impl MobileEngine {
                 && self.pending.lock().expect("pending lock").front().is_some_and(|p| balance::startup_program(&p.frame))
                 && !self.startup.lock().expect("startup lock").started,
             program_gain_db: self.balance.gain_db,
+            source_normalization_gain_db: self.mpegh_decoder.as_ref().map_or(0.0, mpegh::MpeghDecoder::source_gain_db),
             rendered_program_gain_db: self.pipeline.as_ref().map_or(0.0, |p| p.telemetry.applied_program_gain_db()),
             renderer_program_enabled: self.pipeline.as_ref().is_some_and(|p| p.telemetry.program_enabled.load(std::sync::atomic::Ordering::Acquire)),
             spatial_enhancement_enabled: self.pipeline.as_ref().is_some_and(|p| p.telemetry.spatial_enhancement_enabled.load(std::sync::atomic::Ordering::Acquire)),

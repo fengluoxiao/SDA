@@ -70,6 +70,10 @@ impl SceneMeter {
     pub fn new() -> Self {
         Self::with_sample_rate(48000)
     }
+    pub fn without_true_peak(mut self) -> Self {
+        self.meter = self.meter.without_true_peak();
+        self
+    }
     pub fn sample_rate(&self) -> u32 {
         self.sample_rate
     }

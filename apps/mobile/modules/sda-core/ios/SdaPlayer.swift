@@ -28,6 +28,7 @@ final class SdaPlayer {
   let path: String; let bytes: UInt64; let modified: Date
  }
  private var loadedProgrammeReferences: [String:(StereoSourceIdentity,String)] = [:]
+ private lazy var programme360References = Programme360References(prefs)
  var stereoImportGeneration = 0
  #if targetEnvironment(simulator)
  var ciProgrammeAnalyses=0
@@ -619,7 +620,7 @@ final class SdaPlayer {
     // Every new playback derives its programme reference from this source.
     // Both descriptors must be opened before JS may unlink an extracted MHAS copy.
     let analysisInput: CompressedInput?
-    if systemSpatial?.requiresBalancePreanalysis == true && !input.isAv3a { analysisInput = try CompressedInput(url:url,name:name) } else { analysisInput = nil }
+    if (systemSpatial?.requiresBalancePreanalysis == true || ext == "mhas") && !input.isAv3a && !input.isSdar { analysisInput = try CompressedInput(url:url,name:name) } else { analysisInput = nil }
     let token = generation
     if !sessionActivationPending { beginPreparation(token) }
     recordPlaybackEvent("play"); updateNowPlaying()
@@ -629,13 +630,20 @@ final class SdaPlayer {
    } catch { stopNative(); throw error }
   }
  }
- // The bridge owns a single MPEG-H instance. Analyze using that instance,
- // then recreate it for playback under the same lock. Input has its own reader.
- // Each chunk is bounded; cancellation cannot free an in-use decoder pointer.
+ // Import normally supplies a complete route-specific reference. Older queue
+ // entries perform one fallback pass and retain only the resulting scalars.
  func prepareSystemBalance(input: CompressedInput?, token: Int, hash: String) throws -> Bool {
+  let identity=try input.map{try Programme360References.Identity($0.sourcePath)}
+  let restored=locked { () -> Bool in
+   guard generation==token,let system=systemSpatial,system.sourceCodec=="mpegh",!system.started,
+    !system.measurementReady,let identity,let value=programme360References.value(hash,system:true,identity:identity) else{return false}
+   do {try system.setMeasurement(value,decodeReply:decodeReply);return true}
+   catch {programme360References.remove(hash,system:true);return false}
+  }
+  if restored{return true}
   let needed = locked { () -> Bool in
    guard generation == token, let system = systemSpatial,
-     system.requiresBalancePreanalysis, system.balanceEnabled, !system.started, !system.measurementReady else { return false }
+     system.requiresBalancePreanalysis, (system.balanceEnabled || system.sourceCodec == "mpegh"), !system.started, !system.measurementReady else { return false }
    sda_ios_speakers_measure_only(system.decoder); return true
   }
   guard needed else { return locked { generation == token } }
@@ -659,16 +667,81 @@ final class SdaPlayer {
    guard generation == token, let system = systemSpatial else { return false }
    let measurement = try json(decodeReply(sda_ios_speakers_measurement(system.decoder)))
    try system.restartAfterMeasurement(measurement,decodeReply:decodeReply)
+   if system.sourceCodec=="mpegh",let identity,let input {
+    guard try Programme360References.Identity(input.sourcePath)==identity else{throw SdaError.message("分析时音源发生变化，请重新打开文件")}
+    programme360References.store(measurement,hash:hash,system:true,identity:identity)
+   }
    return true
   }
+ }
+ // Older unprepared queue entries need one bounded first pass. Retain its
+ // scalar result for subsequent plays; playback's reader remains untouched.
+ func prepareNative360(input: CompressedInput?, token: Int, hash: String) throws -> Bool {
+  guard let input else { throw SdaError.message("360RA 响度分析输入未打开") }
+  let identity=try Programme360References.Identity(input.sourcePath)
+  let restored=locked { () -> Bool in
+   guard generation==token,systemSpatial==nil,let value=programme360References.value(hash,system:false,identity:identity) else{return false}
+   do {_ = try command("mpeghNormalized",["json":value]);return true}
+   catch {programme360References.remove(hash,system:false);return false}
+  }
+  if restored{return true}
+  try locked {
+   guard generation == token, systemSpatial == nil else { return }
+   _ = try command("mpeghNormalizeBegin")
+  }
+  while true {
+   guard locked({ generation == token && hasPlayback }) else { return false }
+   let more: Bool? = try autoreleasepool {
+    let data = try input.next(chunkBytes:24*1024)
+    return try locked {
+     guard generation == token, let h = handle else { return nil }
+     guard let data else {
+      let value=try json(command("mpeghNormalizeEnd"))
+      guard try Programme360References.Identity(input.sourcePath)==identity else{throw SdaError.message("分析时音源发生变化，请重新打开文件")}
+      programme360References.store(value,hash:hash,system:false,identity:identity)
+      return false
+     }
+     _ = try data.withUnsafeBytes { try decodeReply(sda_ios_feed(h,$0.bindMemory(to:UInt8.self).baseAddress,data.count)) }
+     return true
+    }
+   }
+   guard let more else { return false }
+   if !more { return true }
+  }
+ }
+ private func prepare360Track(_ url:URL, hash:String) throws {
+  let identity=try Programme360References.Identity(url.path)
+  let system=locked{_ = settings();return prefs.bool(forKey:"sda.systemSpatial360RA") && (prefs.object(forKey:"sda.binauralEnabled") as? Bool ?? true)}
+  if locked({programme360References.value(hash,system:system,identity:identity) != nil}){return}
+  let importToken=locked{stereoImportGeneration}
+  var error:UnsafeMutablePointer<CChar>?
+  guard let reference=sda_ios_mpegh_reference_create(url.path,system,&error) else{
+   _ = try decodeReply(error);throw SdaError.message("360RA 响度分析初始化失败")
+  }
+  defer{sda_ios_mpegh_reference_close(reference)}
+  while locked({stereoImportGeneration==importToken}) {
+   let completed:String?=try autoreleasepool {
+    guard let step=try decodeReply(sda_ios_mpegh_reference_step(reference)) as? [String:Any] else{throw SdaError.message("360RA 响度分析结果无效")}
+    guard step["done"] as? Bool == true else{return nil}
+    guard let value=step[system ? "measurement" : "normalization"] as? [String:Any] else{throw SdaError.message("360RA 整曲响度参考缺失")}
+    return try json(value)
+   }
+   if let completed {
+    guard try Programme360References.Identity(url.path)==identity else{throw SdaError.message("分析时音源发生变化，请重新打开文件")}
+    locked{if stereoImportGeneration==importToken{programme360References.store(completed,hash:hash,system:system,identity:identity)}}
+    return
+   }
+  }
+  throw SdaError.message("360RA 响度分析已取消")
  }
  // Scalar programme settings belong to loaded sources in this app session; never persist them.
  func prepareStereoTrack(_ uri: String, _ name: String, _ hash: String) throws {
   guard let url = URL(string:uri), url.isFileURL else { throw SdaError.message("请选择本地音频文件") }
   guard hash.range(of:"^[0-9a-f]{64}$",options:.regularExpression) != nil else { throw SdaError.message("文件标识无效") }
   let ext = (name as NSString).pathExtension.lowercased()
-  guard ["mp3","m4a","mp4","av3a"].contains(ext) else { return }
+  guard ["mp3","m4a","mp4","av3a","mhas"].contains(ext) else { return }
   let input = try CompressedInput(url:url,name:name)
+  if ext=="mhas",!input.isSdar {try withExtendedLifetime(input){try prepare360Track(url,hash:hash)};return}
   guard !input.isSdar && (input.isAlac || ext == "mp3" || input.isAv3a) else { return }
   let identity = try stereoSourceIdentity(url.path)
   if locked({ loadedProgrammeReferences[hash]?.0 == identity }) {
@@ -754,6 +827,9 @@ final class SdaPlayer {
   do {
    let systemMode = locked { systemSpatial != nil && generation == token }
    if systemMode && !input.isAv3a { if !(try prepareSystemBalance(input:analysisInput,token:token,hash:hash)) { return }; lastProgress = Date() }
+   else if !systemMode && analysisInput != nil {
+    if !(try prepareNative360(input:analysisInput,token:token,hash:hash)) { return }; lastProgress = Date()
+   }
    else { if !(try prepareNativeStereoReference(path:stereoReferencePath,alac:input.isAlac,av3a:input.isAv3a,token:token,hash:hash)) { return }; lastProgress = Date() }
    while true {
     // A long-lived GCD loop must drain Cocoa temporaries per iteration.

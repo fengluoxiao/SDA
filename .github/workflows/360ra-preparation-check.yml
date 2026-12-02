@@ -1,0 +1,21 @@
+name: 360RA preparation and reference reuse
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  swift-state:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref }}
+      - name: Verify persisted 360RA references and existing programme lifecycle
+        run: |
+          python3 scripts/test-ios-360ra-references.py
+          python3 scripts/test-ios-programme-state.py

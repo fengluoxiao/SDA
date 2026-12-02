@@ -1,9 +1,12 @@
 //! Host adapter for the *same* pinned Ittiam C decoder and capture bridge used by
 //! Windows's MPEG-H WASM. No MPEG-H audio decoding is implemented in Rust.
-use std::{collections::VecDeque, slice, sync::atomic::{AtomicBool, Ordering}};
+use std::{collections::VecDeque, slice, sync::Mutex, ffi::c_void};
 use sda_core::{FrameData, ObjectEvent, ObjectChannelDecl};
 
 extern "C" {
+    fn sda_context_create() -> *mut c_void;
+    fn sda_context_select(context: *mut c_void);
+    fn sda_context_destroy(context: *mut c_void);
     fn sda_open_layout(raw: i32, layout: i32) -> i32;
     fn sda_close();
     fn sda_input() -> *mut u8;
@@ -16,35 +19,103 @@ extern "C" {
     fn sda_reference() -> *const f32;
     fn sda_bed(ch: i32) -> i32;
 }
-// bridge.c is a singleton (one Windows worker). Native ownership must be exclusive
-// even when separate MobileEngine instances are opened on different host threads.
-static OWNED: AtomicBool = AtomicBool::new(false);
+// Selecting a bridge context and accessing its decoder/capture buffers is one
+// control-thread transaction. Playback and import own independent histories.
+static BRIDGE: Mutex<()> = Mutex::new(());
 const MAX_PENDING: usize = 1024 * 1024;
+const NORMALIZATION_POLICY: &str = "complete-360ra-stereo-and-scene-v1";
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceNormalization {
+    pub policy: String,
+    pub frames: u64,
+    pub source_gain_db: f64,
+    pub measurement: crate::balance::Measurement,
+}
 
 pub struct MpeghDecoder {
+    context: *mut c_void,
     pending: Vec<u8>,
     frames: VecDeque<(FrameData, Vec<Vec<f32>>)>,
     sample_pos: u64,
     speaker_output: bool,
+    // One complete-programme calibration, before spatial rendering. Kept on seek.
+    source_gain: f32,
+    analysis_meter: Option<crate::balance::LoudnessMeter>,
+    analysis_scene: Option<sda_core::scene_reference::SceneMeter>,
+    normalization: Option<SourceNormalization>,
 }
+// The context is uniquely owned, and all C accesses are serialized by BRIDGE.
+unsafe impl Send for MpeghDecoder {}
 impl MpeghDecoder {
     pub fn new() -> Result<Self, String> { Self::with_layout(2) }
     /// Upstream MPEG-H object/HOA renderer, CICP 19 (7.1.4). No KU100 processing.
     pub fn new_7_1_4() -> Result<Self, String> { Self::with_layout(19) }
+    pub fn source_gain_db(&self) -> f64 { 20.0 * f64::from(self.source_gain).max(1e-12).log10() }
     fn with_layout(layout: i32) -> Result<Self, String> {
-        if OWNED.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
-            return Err("MPEG-H decoder already has an active owner".into());
-        }
+        let _bridge = BRIDGE.lock().map_err(|_| "MPEG-H bridge poisoned")?;
+        let context = unsafe { sda_context_create() };
+        if context.is_null() { return Err("MPEG-H context allocation failed".into()); }
+        unsafe { sda_context_select(context); }
         let error = unsafe { sda_open_layout(0, layout) };
         if error != 0 {
-            unsafe { sda_close(); }
-            OWNED.store(false, Ordering::Release);
+            unsafe { sda_close(); sda_context_destroy(context); }
             return Err(format!("MPEG-H create: 0x{:x}", error as u32));
         }
-        Ok(Self { pending: Vec::new(), frames: VecDeque::new(), sample_pos: 0, speaker_output: layout == 19 })
+        Ok(Self { context, pending: Vec::new(), frames: VecDeque::new(), sample_pos: 0, speaker_output: layout == 19,
+            source_gain: 1.0, analysis_meter: None, analysis_scene: None, normalization: None })
+    }
+    pub fn begin_normalization(&mut self) -> Result<(), String> {
+        if self.sample_pos != 0 || !self.pending.is_empty() || !self.frames.is_empty() || self.speaker_output || self.analysis_meter.is_some() {
+            return Err("MPEG-H normalization must precede source PCM".into());
+        }
+        self.analysis_meter = Some(crate::balance::LoudnessMeter::new(48000).without_true_peak());
+        self.analysis_scene = Some(sda_core::scene_reference::SceneMeter::new().without_true_peak());
+        Ok(())
+    }
+    pub fn finish_normalization(&mut self) -> Result<crate::balance::Measurement, String> {
+        self.flush()?;
+        let meter = self.analysis_meter.as_ref().ok_or("MPEG-H normalization was not started")?;
+        if self.sample_pos == 0 { return Err("MPEG-H normalization decoded no audio".into()); }
+        let mut measurement = meter.integrated();
+        // The upstream stereo master may already include metadata loudness/DRC
+        // that is absent from our captured sources. Also measure the actual raw
+        // object scene (including authored gains), and use the louder reference.
+        // A quiet, normalized upstream downmix must not exempt loud source PCM.
+        if let Some(scene) = self.analysis_scene.as_ref().map(|m|m.measurement()) {
+            if scene.integrated_lufs.is_some_and(|v|v > measurement.integrated_lufs.unwrap_or(f64::NEG_INFINITY)) {
+                measurement = scene;
+            }
+        }
+        let db = measurement.integrated_lufs.map_or(0.0, |lufs| crate::balance::master_gain(lufs, None));
+        self.source_gain = 10_f64.powf(db / 20.0) as f32;
+        measurement.integrated_lufs = measurement.integrated_lufs.map(|v| v + db);
+        measurement.true_peak_dbtp = measurement.true_peak_dbtp.map(|v| v + db);
+        let frames = self.sample_pos;
+        self.reset()?;
+        self.analysis_meter = None;
+        self.analysis_scene = None;
+        self.normalization = Some(SourceNormalization {policy:NORMALIZATION_POLICY.into(),frames,
+            source_gain_db:self.source_gain_db(),measurement:measurement.clone()});
+        Ok(measurement)
+    }
+    pub fn normalization(&self) -> Option<&SourceNormalization> { self.normalization.as_ref() }
+    pub fn use_normalization(&mut self, reference: SourceNormalization) -> Result<crate::balance::Measurement,String> {
+        if self.sample_pos != 0 || !self.pending.is_empty() || !self.frames.is_empty() || self.analysis_meter.is_some()
+            || reference.policy != NORMALIZATION_POLICY || reference.frames == 0
+            || !reference.source_gain_db.is_finite() || !(-60.00001..=0.0).contains(&reference.source_gain_db)
+            || reference.measurement.integrated_lufs.is_some_and(|v|!v.is_finite() || v > -18.0+1e-6)
+            || reference.measurement.true_peak_dbtp.is_some_and(|v|!v.is_finite()) {
+            return Err("invalid or late 360RA normalization reference".into());
+        }
+        self.source_gain = 10_f64.powf(reference.source_gain_db/20.0) as f32;
+        let measurement = reference.measurement.clone();
+        self.normalization = Some(reference);
+        Ok(measurement)
     }
     pub fn reset(&mut self)->Result<(),String>{
-        // Retain exclusive bridge ownership while replacing decoder history.
+        let _bridge = BRIDGE.lock().map_err(|_| "MPEG-H bridge poisoned")?;
+        unsafe { sda_context_select(self.context); }
         let result=unsafe{sda_open_layout(0,if self.speaker_output{19}else{2})};
         if result!=0{return Err(format!("MPEG-H seek reset: 0x{:x}",result as u32));}
         self.pending.clear();self.frames.clear();self.sample_pos=0;Ok(())
@@ -55,6 +126,8 @@ impl MpeghDecoder {
         while cursor < self.pending.len() {
             let Some(end) = access_unit(&self.pending, cursor)? else { break };
             let n = end - cursor;
+            let bridge = BRIDGE.lock().map_err(|_| "MPEG-H bridge poisoned")?;
+            unsafe { sda_context_select(self.context); }
             let capacity = unsafe { sda_capacity() };
             if capacity <= 0 || n > capacity as usize { return Err("MPEG-H access unit exceeds decoder capacity".into()); }
             unsafe { std::ptr::copy_nonoverlapping(self.pending[cursor..end].as_ptr(), sda_input(), n); }
@@ -66,14 +139,28 @@ impl MpeghDecoder {
             }
             if error != 0 { return Err(format!("MPEG-H decode: 0x{:x}", error as u32)); }
             if used < 0 || used as usize > n { return Err("MPEG-H invalid consumption".into()); }
-            if let Some(mut frame) = self.take_frame()? {
+            let next = if let Some(frame) = self.take_frame()? {
                 // bridge output is overwritten by the next access unit. Capture
                 // the matching reference here, not after an entire input chunk.
                 let reference = if self.speaker_output { Vec::new() } else { self.normalization_reference()? };
-                if frame.labels.iter().any(|label| label.starts_with("Obj_")) && reference.len() == 2 {
-                    frame.compatibility_bed = Some(sda_core::CompatibilityBed { channels: reference.clone(), labels: vec!["L".into(), "R".into()] });
+                Some((frame, reference))
+            } else { None };
+            drop(bridge); // Metering/import work never holds up the playback decoder.
+            if let Some((mut frame, mut reference)) = next {
+                if let Some(meter) = &mut self.analysis_meter {
+                    if frame.sample_rate!=48000 {return Err("360RA normalization requires 48 kHz source PCM".into());}
+                    // Bounded analysis: never queue PCM, objects or renderer work.
+                    meter.push(&reference);
+                    if let Some(scene) = &mut self.analysis_scene { scene.push(&frame); }
+                } else {
+                    for channel in frame.channels.iter_mut().chain(reference.iter_mut()) {
+                        for sample in channel { *sample *= self.source_gain; }
+                    }
+                    if frame.labels.iter().any(|label| label.starts_with("Obj_")) && reference.len() == 2 {
+                        frame.compatibility_bed = Some(sda_core::CompatibilityBed { channels: reference.clone(), labels: vec!["L".into(), "R".into()] });
+                    }
+                    self.frames.push_back((frame, reference));
                 }
-                self.frames.push_back((frame, reference));
             }
             if used == 0 { break; }
             cursor += used as usize;
@@ -190,7 +277,7 @@ impl MpeghDecoder {
     fn normalization_reference(&self) -> Result<Vec<Vec<f32>>, String> {
         let (n,ch)=unsafe{(sda_info(13),sda_info(14))};
         // Legacy resampled routes have no compatible pre-limiter tap.
-        if n==0 {return self.reference_stereo();}
+        if n==0 {return self.reference_stereo_unlocked();}
         if ch!=2||!(1..=4096).contains(&n){return Err("MPEG-H invalid float programme reference".into());}
         let pcm=unsafe{slice::from_raw_parts(sda_reference(),n as usize*2)};
         let mut out=vec![Vec::with_capacity(n as usize),Vec::with_capacity(n as usize)];
@@ -201,6 +288,11 @@ impl MpeghDecoder {
     /// SDA's own plain and HRTF routes share the float master; the application
     /// true-peak guard is their single final limiter.
     pub fn reference_stereo(&self) -> Result<Vec<Vec<f32>>, String> {
+        let _bridge = BRIDGE.lock().map_err(|_| "MPEG-H bridge poisoned")?;
+        unsafe { sda_context_select(self.context); }
+        self.reference_stereo_unlocked()
+    }
+    fn reference_stereo_unlocked(&self) -> Result<Vec<Vec<f32>>, String> {
         let (count, bytes) = unsafe { (sda_info(11), sda_info(10)) };
         if count != 2 || bytes <= 0 || bytes % 6 != 0 || bytes > 4096*6 { return Err("MPEG-H unexpected stereo output".into()); }
         let pcm = unsafe { slice::from_raw_parts(sda_rendered(), bytes as usize) };
@@ -213,7 +305,54 @@ impl MpeghDecoder {
     }
 }
 impl Drop for MpeghDecoder {
-    fn drop(&mut self) { unsafe { sda_close(); } OWNED.store(false, Ordering::Release); }
+    fn drop(&mut self) {
+        let _bridge = BRIDGE.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe { sda_context_select(self.context); sda_close(); sda_context_destroy(self.context); }
+    }
+}
+
+/// Import-time, bounded analysis. It retains only the programme meter and
+/// scalar result; its independent decoder may coexist with current playback.
+pub struct NormalizationAnalysis {
+    input: Box<dyn std::io::Read + Send>,
+    decoder: MpeghDecoder,
+    finished: bool,
+    speaker_meter: Option<crate::balance::LoudnessMeter>,
+}
+impl NormalizationAnalysis {
+    pub fn open(path: &std::path::Path, speakers: bool) -> Result<Self,String> {
+        use std::io::{Read,Seek};
+        let mut file=std::fs::File::open(path).map_err(|e|e.to_string())?;
+        let mut header=[0u8;8];let count=file.read(&mut header).map_err(|e|e.to_string())?;
+        file.rewind().map_err(|e|e.to_string())?;
+        let input:Box<dyn Read+Send>=if count==8 && matches!(&header[4..8],b"ftyp"|b"moov"|b"free"|b"mdat") {
+            Box::new(crate::mp4_extract::MhasFile::open(path)?.ok_or("unsupported MPEG-H container")?)
+        } else { Box::new(file) };
+        let mut decoder=if speakers {MpeghDecoder::new_7_1_4()?} else {MpeghDecoder::new()?};
+        if !speakers {decoder.begin_normalization()?;}
+        Ok(Self {input,decoder,finished:false,speaker_meter:speakers.then(crate::balance::LoudnessMeter::speakers_7_1_4)})
+    }
+    pub fn step(&mut self) -> Result<serde_json::Value,String> {
+        use std::io::Read;
+        if !self.finished {
+            let mut bytes=[0;24576];
+            let count=self.input.read(&mut bytes).map_err(|e|e.to_string())?;
+            if count==0 {
+                if self.speaker_meter.is_some(){
+                    self.decoder.flush()?;
+                    if self.decoder.sample_pos==0{return Err("360RA analysis decoded no audio".into());}
+                }else{self.decoder.finish_normalization()?;}
+                self.finished=true;
+            } else {
+                self.decoder.push(&bytes[..count])?;
+                if let Some(meter)=&mut self.speaker_meter {
+                    while let Some(frame)=self.decoder.next_frame(){meter.push(&frame.channels);}
+                }
+            }
+        }
+        Ok(serde_json::json!({"done":self.finished,"normalization":self.decoder.normalization(),
+            "measurement":if self.finished{self.speaker_meter.as_ref().map(|m|m.integrated())}else{None}}))
+    }
 }
 fn cicp_label(c: i32) -> Option<&'static str> {
     Some(match c {
@@ -254,6 +393,118 @@ fn access_unit(bytes: &[u8], start: usize) -> Result<Option<usize>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn playback_and_import_have_independent_pcm_metadata_and_loudness_histories() {
+        let bytes=include_bytes!("../../../packages/core/mpegh/fixtures/motion.mhas");
+        let expected=capture(bytes,997);
+        let mut playback=MpeghDecoder::new().unwrap();
+        let mut analysis=MpeghDecoder::new().unwrap();analysis.begin_normalization().unwrap();
+        let(mut pcm,mut events,mut references)=(vec![],vec![],vec![]);
+        for (index,chunk) in bytes.chunks(997).enumerate() {
+            playback.push(chunk).unwrap();
+            analysis.push(chunk).unwrap();
+            if index%3==0 {drop(MpeghDecoder::new_7_1_4().unwrap());}
+            assert!(analysis.next_frame().is_none());
+            while let Some((frame,reference))=playback.next_frame_with_reference() {
+                for channel in frame.channels {pcm.extend(channel);}
+                references.extend(reference.into_iter().flatten());
+                events.push(serde_json::to_string(&frame.events).unwrap());
+            }
+        }
+        assert_eq!((pcm,events,references),expected);
+        let measurement=analysis.finish_normalization().unwrap();
+        assert!(measurement.integrated_lufs.is_some());
+        let prepared=analysis.normalization().unwrap().clone();
+        let mut replay=MpeghDecoder::new().unwrap();
+        replay.use_normalization(prepared.clone()).unwrap();
+        assert!(replay.analysis_meter.is_none());
+        assert_eq!(replay.source_gain_db(),prepared.source_gain_db);
+        let mut invalid=prepared;invalid.policy="old-policy".into();
+        assert!(replay.use_normalization(invalid).is_err());
+    }
+    #[test]
+    fn complete_normalization_covers_loud_sections_after_a_quiet_intro() {
+        let fixture = include_bytes!("../../../packages/core/mpegh/fixtures/motion.mhas");
+        let baseline = capture(fixture, 997);
+        let mut decoder = MpeghDecoder::new().unwrap();
+        decoder.begin_normalization().unwrap();
+        // The old startup policy sees only this quiet introduction and selects
+        // unity. The full programme must also account for the later loud music.
+        let mut expected_meter = crate::balance::LoudnessMeter::new(48000);
+        for amplitude in [0.002, 0.8] {
+            let pcm: Vec<Vec<f32>> = (0..2).map(|_| (0..7*48000).map(|i|
+                amplitude * (i as f32 * std::f32::consts::TAU * 1000.0 / 48000.0).sin()).collect()).collect();
+            decoder.analysis_meter.as_mut().unwrap().push(&pcm);
+            expected_meter.push(&pcm);
+            if amplitude < 0.01 {
+                assert_eq!(crate::balance::master_gain(expected_meter.integrated().integrated_lufs.unwrap(),None),0.0);
+            }
+        }
+        // Exercise the real decoder in analysis mode too: no audible backlog.
+        for chunk in fixture.chunks(997) {
+            decoder.push(chunk).unwrap();
+            assert!(decoder.next_frame_with_reference().is_none());
+        }
+        let raw = decoder.analysis_meter.as_ref().unwrap().integrated();
+        let db = crate::balance::master_gain(raw.integrated_lufs.unwrap(),None);
+        assert!(db < -10.0);
+        let calibrated = decoder.finish_normalization().unwrap();
+        assert!((calibrated.integrated_lufs.unwrap() + 18.0).abs() < 1e-9);
+        let gain = 10_f64.powf(db / 20.0) as f32;
+        assert_eq!(decoder.source_gain,gain);
+        for _ in 0..2 {
+            decoder.push(fixture).unwrap();decoder.flush().unwrap();
+            let (mut pcm,mut events,mut reference)=(vec![],vec![],vec![]);
+            while let Some((frame,r))=decoder.next_frame_with_reference() {
+                for channel in &frame.channels {pcm.extend_from_slice(channel);}
+                assert_eq!(frame.compatibility_bed.as_ref().unwrap().channels,r);
+                reference.extend(r.into_iter().flatten());
+                events.push(serde_json::to_string(&frame.events).unwrap());
+            }
+            assert_eq!(events,baseline.1,"normalization must preserve every object event");
+            assert_eq!(pcm,baseline.0.iter().map(|x|x*gain).collect::<Vec<_>>());
+            assert_eq!(reference,baseline.2.iter().map(|x|x*gain).collect::<Vec<_>>());
+            decoder.reset().unwrap(); // Seeking retains the selected source calibration.
+        }
+        let mut balance=crate::balance::VolumeBalance::default();
+        balance.set_fresh_complete(calibrated).unwrap();balance.enabled=true;
+        assert!(matches!(balance.prime_av3a_startup(0,false),Some(sda_native_renderer::Command::SetProgramGain{gain:1.0,..})),"public balance must not repeat the source cut");
+    }
+    #[test]
+    fn normalization_rejects_empty_late_and_truncated_analysis() {
+        let fixture=include_bytes!("../../../packages/core/mpegh/fixtures/motion.mhas");
+        let mut decoder=MpeghDecoder::new().unwrap();
+        decoder.begin_normalization().unwrap();
+        assert!(decoder.begin_normalization().is_err());
+        assert!(decoder.finish_normalization().is_err());
+        decoder.push(&fixture[..fixture.len()-1]).unwrap();
+        assert!(decoder.finish_normalization().unwrap_err().contains("truncated"));
+        assert!(decoder.begin_normalization().is_err());
+    }
+    #[test]
+    fn quiet_upstream_downmix_cannot_hide_a_loud_captured_scene() {
+        let fixture=include_bytes!("../../../packages/core/mpegh/fixtures/motion.mhas");
+        let frames={
+            let mut decoder=MpeghDecoder::new().unwrap();decoder.push(fixture).unwrap();
+            let mut frames=vec![];
+            while let Some(f)=decoder.next_frame_with_reference(){frames.push(f);}
+            frames
+        };
+        let mut decoder=MpeghDecoder::new().unwrap();decoder.begin_normalization().unwrap();
+        for (mut frame,mut reference) in frames {
+            for channel in &mut frame.channels {for x in channel {*x*=128.0;}}
+            for channel in &mut reference {for x in channel {*x*=0.001;}}
+            decoder.analysis_meter.as_mut().unwrap().push(&reference);
+            decoder.analysis_scene.as_mut().unwrap().push(&frame);
+            decoder.sample_pos=frame.sample_pos+frame.channels[0].len()as u64;
+        }
+        let upstream=decoder.analysis_meter.as_ref().unwrap().integrated().integrated_lufs.unwrap_or(f64::NEG_INFINITY);
+        let scene=decoder.analysis_scene.as_ref().unwrap().measurement().integrated_lufs.unwrap();
+        assert!(upstream < -18.0 && scene > -18.0,"fixture must reproduce a quiet upstream reference and loud raw objects");
+        let calibrated=decoder.finish_normalization().unwrap();
+        assert!((calibrated.integrated_lufs.unwrap()+18.0).abs()<1e-9);
+        assert!((decoder.source_gain_db()-(-18.0-scene)).abs()<1e-5);
+    }
     #[test]
     fn lower_cicp_channels_keep_distinct_negative_height_bed_labels() {
         let expected = ["I_L_L045", "I_L_R045", "I_L_000"];
@@ -325,7 +576,7 @@ mod tests {
 
     fn capture(bytes: &[u8], chunk: usize) -> (Vec<f32>, Vec<String>, Vec<f32>) {
         let mut decoder = MpeghDecoder::new().unwrap();
-        assert!(MpeghDecoder::new().is_err(), "singleton cannot acquire a second owner");
+        drop(MpeghDecoder::new().unwrap()); // A second decoder must not replace this history.
         let mut pcm = Vec::new(); let mut events = Vec::new(); let mut references = Vec::new();
         for bytes in bytes.chunks(chunk) {
             decoder.push(bytes).unwrap();
@@ -384,11 +635,11 @@ mod tests {
         }
     }
     #[test]
-    fn speakers_7_1_4_are_real_chunk_invariant_pcm_and_exclusive() {
+    fn speakers_7_1_4_are_real_chunk_invariant_pcm_with_independent_contexts() {
         let fixture = include_bytes!("../../../packages/core/mpegh/fixtures/motion.mhas");
         let decode = |chunk| {
             let mut decoder = MpeghDecoder::new_7_1_4().unwrap();
-            assert!(MpeghDecoder::new().is_err());
+            drop(MpeghDecoder::new().unwrap());
             let mut pcm = vec![];
             for bytes in fixture.chunks(chunk) {
                 decoder.push(bytes).unwrap();
@@ -413,7 +664,7 @@ mod tests {
         assert!(decoder.flush().is_err());
     }
     #[test]
-    fn windows_fixture_is_chunk_invariant_with_exclusive_ownership_and_strict_eof() {
+    fn windows_fixture_is_chunk_invariant_with_independent_contexts_and_strict_eof() {
         let fixture = include_bytes!("../../../packages/core/mpegh/fixtures/motion.mhas");
         let baseline = capture(fixture, fixture.len());
         assert!(!baseline.0.is_empty());

@@ -113,6 +113,7 @@ pub struct LoudnessMeter {
     phases: Vec<Vec<(usize, f64)>>,
     peak_bound: f64,
     peak: f64,
+    measure_peak: bool,
 }
 impl LoudnessMeter {
     pub fn new(rate: u32) -> Self {
@@ -171,7 +172,14 @@ impl LoudnessMeter {
                 * (1. + 1e-12),
             phases,
             peak: 0.0,
+            measure_peak: true,
         }
+    }
+    /// Programme normalization uses LUFS only; the audible renderer owns peak protection.
+    pub fn without_true_peak(mut self) -> Self {
+        self.measure_peak = false;
+        self.peak = 0.0;
+        self
     }
     pub fn push(&mut self, channels: &[Vec<f32>]) {
         let mut offset = 0;
@@ -179,7 +187,7 @@ impl LoudnessMeter {
             let count = (channels[0].len() - offset).min(self.block[0].len() - self.fill);
             // Process a contiguous span per channel. Filter/FIR states are
             // independent; energy blocks and their addition order stay intact.
-            for ch in 0..self.weights.len() {
+            if self.measure_peak { for ch in 0..self.weights.len() {
                 let channel = &channels[ch];
                 let history = &mut self.history[ch];
 
@@ -245,7 +253,7 @@ impl LoudnessMeter {
                 }
                 self.history_peak[ch] = window_peak;
                 self.peak = peak;
-            }
+            } }
             self.filter_block(channels, offset, count);
             self.write = (self.write + count) % self.history_length;
             self.fill += count;
@@ -419,6 +427,19 @@ impl SpeakerReference {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lufs_only_preserves_exact_programme_blocks_and_integrated_loudness() {
+        let mut full=super::LoudnessMeter::speakers_7_1_4();
+        let mut fast=super::LoudnessMeter::speakers_7_1_4().without_true_peak();
+        for block in 0..96 {
+            let channels:Vec<Vec<f32>>=(0..12).map(|ch|(0..997).map(|i|
+                ((block*997+i)as f32*(0.013+ch as f32*0.007)).sin()*if block<20{0.001}else{0.4}).collect()).collect();
+            full.push(&channels);fast.push(&channels);
+        }
+        let a=full.integrated();let b=fast.integrated();
+        assert_eq!(a.integrated_lufs.map(f64::to_bits),b.integrated_lufs.map(f64::to_bits));
+        assert_eq!(a.blocks,b.blocks);assert!(a.true_peak_dbtp.is_some());assert!(b.true_peak_dbtp.is_none());
+    }
     #[test]
     fn deferred_programme_gate_matches_every_frame_measurement_bit_for_bit() {
         let labels: Vec<String> = ["L", "R", "C", "LFE", "Ls", "Rs"]

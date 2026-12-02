@@ -178,7 +178,7 @@ final class SystemSpatial360 {
  // separate analysis reader never rewinds a playback reader or its preroll.
  var requiresBalancePreanalysis: Bool { !decodedInputStarted }
  var waitingForBalance: Bool {
-  !started && balanceEnabled && !measurementReady &&
+  !started && (balanceEnabled || sourceCodec == "mpegh") && !measurementReady &&
    (requiresBalancePreanalysis || (!inputFinished && queued < 7*48000))
  }
  var needsStartupWork: Bool {
@@ -187,8 +187,8 @@ final class SystemSpatial360 {
    inputFinished:inputFinished)
  }
  var preparingAudio: Bool { needsStartupWork }
- // MPEG-H bridge is process-global: analyze and play sequentially, not with
- // concurrent owners. Called under SdaPlayer.lock before any PCM is submitted.
+ // Fallback analysis consumed this decoder's history. Recreate playback before
+ // submitting PCM; import preparation uses a separate decoder context.
  func restartAfterMeasurement(_ value: String, decodeReply: (UnsafeMutablePointer<CChar>?) throws -> Any) throws {
   guard !started, enqueued == 0 else { throw SdaError.message("响度分析不能重置已开始的播放") }
   sda_ios_speakers_close(decoder)

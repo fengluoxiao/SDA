@@ -217,6 +217,19 @@ pub unsafe extern "C" fn sda_ios_command(
             "appleLoudness" => e.set_apple_loudness(boolean("enabled")?)?,
             "balance" => e.set_volume_balance(boolean("enabled")?)?,
             "measured" => e.set_measured_loudness(str_arg("json")?)?,
+            "mpeghNormalizeBegin" => e.mpegh_decoder.as_mut().ok_or("MPEG-H source is not open")?.begin_normalization()?,
+            "mpeghNormalizeEnd" => {
+                let measurement = e.mpegh_decoder.as_mut().ok_or("MPEG-H source is not open")?.finish_normalization()?;
+                // The public balance sees the calibrated reference, so enabling
+                // it cannot apply the source attenuation a second time.
+                e.balance.set_fresh_complete(measurement)?;
+                return serde_json::to_value(e.mpegh_decoder.as_ref().unwrap().normalization()).map_err(|e|e.to_string());
+            },
+            "mpeghNormalized" => {
+                let reference: mpegh::SourceNormalization=serde_json::from_str(str_arg("json")?).map_err(|e|e.to_string())?;
+                let measurement=e.mpegh_decoder.as_mut().ok_or("MPEG-H source is not open")?.use_normalization(reference)?;
+                e.balance.set_fresh_complete(measurement)?;
+            },
             "loudness" => return Ok(json!(e.complete_loudness_json())),
             "yaw" => e.set_head_yaw_degrees(number("degrees")?)?,
             "pose" => e.set_head_orientation([number("x")?, number("y")?, number("z")?, number("w")?])?,
@@ -600,7 +613,7 @@ mod tests {
             struct Close(*mut std::ffi::c_void);
             impl Drop for Close { fn drop(&mut self) { unsafe { sda_ios_sources_close(self.0); } } }
             let _close = Close(host);
-            assert!(mpegh::MpeghDecoder::new_7_1_4().is_err());
+            drop(mpegh::MpeghDecoder::new_7_1_4().unwrap());
             let mut actual = vec![];
             for chunk in bytes.chunks(997) {
                 value(sda_ios_sources_feed(host,chunk.as_ptr(),chunk.len(),false));
@@ -748,7 +761,7 @@ mod tests {
             assert_eq!((*h.cast::<SpeakerHost>()).gain,before);
             (*h.cast::<SpeakerHost>()).pcm.extend(std::iter::repeat_n(0.8,12));
             assert_eq!(sda_ios_speakers_read(h,out.as_mut_ptr(),1),1);
-            assert!(out[0] > before*0.8 && out[0] <= 0.8);
+            assert_eq!(out[0],before*0.8,"360RA calibration survives disabling balance");
             sda_ios_speakers_close(h);
         }
     }
@@ -976,13 +989,14 @@ pub unsafe extern "C" fn sda_ios_speakers_read(p: *mut std::ffi::c_void, out: *m
             Ok(frame) => Some(frame), Err(_) => return 0,
         }
     } else { None };
-    let selected_gain = host.target_gain * if host.apple_loudness {10_f32.powf(1.5/20.)} else {1.};
+    let base_gain = if host.decoder.is_some() || host.balance_enabled {host.target_gain} else {1.0};
+    let selected_gain = base_gain * if host.balance_enabled && host.apple_loudness {10_f32.powf(1.5/20.)} else {1.};
     if frames > 0 && !host.read_started {
-        host.gain = if host.balance_enabled { selected_gain } else { 1.0 };
+        host.gain = selected_gain;
         host.read_started = true;
     }
     for i in 0..frames {
-        let target = if host.balance_enabled { selected_gain } else { 1.0 };
+        let target = selected_gain;
         // A single smooth gain for all 12 channels, including LFE. No remapping.
         host.gain += (target - host.gain).clamp(-1.0/12000.0, 1.0/12000.0);
         for ch in 0..host.channels {
@@ -1346,6 +1360,20 @@ pub unsafe extern "C" fn sda_ios_sdar_metadata(path:*const c_char)->*mut c_char 
 pub unsafe extern "C" fn sda_ios_is_sdar(path:*const c_char)->i32{std::panic::catch_unwind(||{let Ok(path)=(unsafe{text(path)})else{return 0};i32::from(sda_format::BedFile::is_sda(path))}).unwrap_or(0)}
 
 // The feeder owns the analysis handle; no callback/engine lock is needed.
+#[no_mangle]
+pub unsafe extern "C" fn sda_ios_mpegh_reference_create(path:*const c_char,speakers:bool,error:*mut *mut c_char)->*mut std::ffi::c_void {
+    let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||mpegh::NormalizationAnalysis::open(std::path::Path::new(unsafe{text(path)?}),speakers)))
+        .unwrap_or_else(|_|Err("360RA reference initialization panic".into()));
+    match result {Ok(analysis)=>Box::into_raw(Box::new(analysis)).cast(),Err(e)=>{if !error.is_null(){unsafe{*error=reply(Err(e));}}std::ptr::null_mut()}}
+}
+#[no_mangle]
+pub unsafe extern "C" fn sda_ios_mpegh_reference_step(p:*mut std::ffi::c_void)->*mut c_char {
+    guarded(||unsafe{p.cast::<mpegh::NormalizationAnalysis>().as_mut()}.ok_or("360RA reference unavailable")?.step())
+}
+#[no_mangle]
+pub unsafe extern "C" fn sda_ios_mpegh_reference_close(p:*mut std::ffi::c_void) {
+    if !p.is_null(){drop(unsafe{Box::from_raw(p.cast::<mpegh::NormalizationAnalysis>())});}
+}
 #[no_mangle]
 pub unsafe extern "C" fn sda_ios_stereo_reference_create(path: *const c_char, alac: bool, error: *mut *mut c_char) -> *mut std::ffi::c_void {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

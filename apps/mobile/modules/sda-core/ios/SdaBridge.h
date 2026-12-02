@@ -22,6 +22,9 @@ int32_t sda_ios_is_sdar(const char *path);
 void sda_ios_string_free(char *string);
 // Fresh complete stereo reference. Serialized feeder calls; never an audio callback.
 void *sda_ios_stereo_reference_create(const char *path, bool alac, char **error);
+void *sda_ios_mpegh_reference_create(const char *path, bool speakers, char **error);
+char *sda_ios_mpegh_reference_step(void *reference);
+void sda_ios_mpegh_reference_close(void *reference);
 void *sda_ios_av3a_reference_create(const char *path, char **error);
 void *sda_ios_av3a_reference_create_with_hrtf(const char *path, const char *hrtf, char **error);
 char *sda_ios_stereo_reference_step(void *reference);
