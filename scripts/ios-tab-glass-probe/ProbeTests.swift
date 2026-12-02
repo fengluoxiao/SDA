@@ -21,6 +21,8 @@ final class ProbeTests: XCTestCase {
     let a = space.coordinate(withNormalizedOffset: CGVector(dx: 0.5,dy: 0.5))
     let b = library.coordinate(withNormalizedOffset: CGVector(dx: 0.5,dy: 0.5))
     a.press(forDuration: 0.1, thenDragTo: b, withVelocity: .slow, thenHoldForDuration: 0.1)
+    expectation(for:NSPredicate(format:"label BEGINSWITH %@","selected=1;"),evaluatedWith:status)
+    waitForExpectations(timeout:6)
     snapshot(app, gate ? "gated-native-drag" : "baseline-native-drag")
     XCTAssertTrue(library.isHittable);XCTAssertTrue(space.isHittable)
   }
@@ -33,6 +35,8 @@ final class ProbeTests: XCTestCase {
     let a = space.coordinate(withNormalizedOffset: CGVector(dx:0.5,dy:0.5))
     let b = library.coordinate(withNormalizedOffset: CGVector(dx:0.5,dy:0.5))
     a.press(forDuration:0.1,thenDragTo:b,withVelocity:.slow,thenHoldForDuration:0.1)
+    expectation(for:NSPredicate(format:"label BEGINSWITH %@","selected=1;"),evaluatedWith:app.staticTexts["probe-status"])
+    waitForExpectations(timeout:6)
     snapshot(app,"pure-uikit-native-drag")
     XCTAssertTrue(library.isHittable);XCTAssertTrue(space.isHittable)
   }
