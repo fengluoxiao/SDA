@@ -57,8 +57,11 @@ export const SharedMiniPlayerArtwork = memo(function SharedMiniPlayerArtwork({ f
 });
 
 export const SharedMiniPlayerTransition = memo(function SharedMiniPlayerTransition(p: MotionProps) {
-  // Freeze progress for this short transfer, so playback ticks don't rebuild its native graph.
-  const progress = useMemo(() => ({ time: formatPlaybackTime(p.positionMs), ratio: p.durationMs > 0 ? Math.max(0, Math.min(1, p.positionMs / p.durationMs)) : 0 }), [p.motionId]);
+  // Prepare the progress graph while idle. Freeze the already attached graph
+  // during transfer, so the tab gesture never has to allocate it or rebuild it.
+  const preparedProgress = React.useRef({ time: formatPlaybackTime(p.positionMs), ratio: p.durationMs > 0 ? Math.max(0, Math.min(1, p.positionMs / p.durationMs)) : 0 });
+  if (!p.active) preparedProgress.current = { time: formatPlaybackTime(p.positionMs), ratio: p.durationMs > 0 ? Math.max(0, Math.min(1, p.positionMs / p.durationMs)) : 0 };
+  const progress = preparedProgress.current;
   const miniPosition = React.useRef(new Animated.Value(1)).current;
   const progressValue = p.stationaryProgress ? miniPosition : p.value;
   const styles = useMemo(() => {
@@ -71,8 +74,9 @@ export const SharedMiniPlayerTransition = memo(function SharedMiniPlayerTransiti
   React.useEffect(() => {
     if (__DEV__ && p.active) console.info("[SDA UI] landscape mini progress paint v2", { motion: p.motionId, home: p.home, stationary: !!p.stationaryProgress, track: p.home ? PLAYER_PROGRESS_PAINT.trackColor : p.targetColor, alpha: PLAYER_PROGRESS_PAINT.trackAlpha, iosGroupRaster: true });
   }, [p.motionId, p.active, p.home, p.stationaryProgress, p.targetColor]);
-  if (!p.active) return null;
-  return <View testID="shared-mini-player-transition" pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={[StyleSheet.absoluteFill, { zIndex: 30 }]}>
+  // Keep native segments/interpolations attached at zero opacity between
+  // gestures. Repeated transfers reuse them instead of remounting on tab press.
+  return <View testID="shared-mini-player-transition" pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={[StyleSheet.absoluteFill, { zIndex: 30, opacity: p.active ? 1 : 0 }]}>
     <Animated.View testID="shared-mini-progress-layer" style={[StyleSheet.absoluteFill, { opacity: p.stationaryProgress ? p.value : 1 }]}>
       {/* Composite opaque segments once at the same alpha as the real slider.
           Preblending against a guessed solid background changes color over artwork. */}
