@@ -1,0 +1,41 @@
+name: Native UIKit tab glass investigation
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  native-ui:
+    runs-on: xcode-27
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref }}
+      - name: Select the same Xcode as the device package
+        run: python3 scripts/select-apple-toolchain.py --xcode-version '27.1' --ios-sdk-version '27.1' --host-major 27 --record-dir probe-artifacts
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '9.15.9'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - name: Install dependency sources without building the audio engine
+        run: pnpm install --frozen-lockfile --ignore-scripts --config.node-linker=hoisted
+      - name: Run actual UIKit taps and glass drags
+        run: python3 scripts/run-ios-tab-glass-probe.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tab-glass-probe-${{ github.run_number }}
+          path: |
+            probe-artifacts/*.json
+            probe-artifacts/*.log
+            probe-artifacts/screenshots/
+            probe-artifacts/project/
+          retention-days: 7
