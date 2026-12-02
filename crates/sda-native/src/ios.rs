@@ -638,6 +638,7 @@ mod tests {
         let bytes = include_bytes!("../../../packages/core/mpegh/fixtures/motion.mhas");
         let expected = {
             let mut d = mpegh::MpeghDecoder::new_7_1_4().unwrap();
+            d.use_playback_source_trim();
             d.push(bytes).unwrap(); d.flush().unwrap();
             let mut expected = vec![];
             while let Some(f) = d.next_frame() { for i in 0..f.channels[0].len() { for c in &f.channels { expected.push(c[i]); } } }
@@ -761,7 +762,7 @@ mod tests {
             assert_eq!((*h.cast::<SpeakerHost>()).gain,before);
             (*h.cast::<SpeakerHost>()).pcm.extend(std::iter::repeat_n(0.8,12));
             assert_eq!(sda_ios_speakers_read(h,out.as_mut_ptr(),1),1);
-            assert_eq!(out[0],before*0.8,"360RA calibration survives disabling balance");
+            assert!(out[0]>before*0.8 && out[0]<=0.8,"optional balance bypass uses its normal smooth transition");
             sda_ios_speakers_close(h);
         }
     }
@@ -839,8 +840,11 @@ struct SpeakerHost {
 pub unsafe extern "C" fn sda_ios_speakers_create(error: *mut *mut c_char) -> *mut std::ffi::c_void {
     let result = std::panic::catch_unwind(|| mpegh::MpeghDecoder::new_7_1_4()).unwrap_or_else(|_| Err("speaker decoder panic".into()));
     match result {
-        Ok(decoder) => Box::into_raw(Box::new(SpeakerHost { decoder: Some(decoder), av3a_decoder: None, alac: Default::default(), channels: 12, upmix: false, pcm: Default::default(), events: Default::default(), active: Default::default(),
-            meter: crate::balance::LoudnessMeter::speakers_7_1_4(), balance_enabled: false, apple_loudness: false, measured_frames: 0, target_gain: 1.0, gain: 1.0, read_started: false, measure_only: false, fixed_measurement: None })).cast(),
+        Ok(mut decoder) => {
+            decoder.use_playback_source_trim();
+            Box::into_raw(Box::new(SpeakerHost { decoder: Some(decoder), av3a_decoder: None, alac: Default::default(), channels: 12, upmix: false, pcm: Default::default(), events: Default::default(), active: Default::default(),
+            meter: crate::balance::LoudnessMeter::speakers_7_1_4(), balance_enabled: false, apple_loudness: false, measured_frames: 0, target_gain: 1.0, gain: 1.0, read_started: false, measure_only: false, fixed_measurement: None })).cast()
+        },
         Err(e) => { if !error.is_null() { unsafe { *error = reply(Err(e)); } } std::ptr::null_mut() }
     }
 }
@@ -989,7 +993,7 @@ pub unsafe extern "C" fn sda_ios_speakers_read(p: *mut std::ffi::c_void, out: *m
             Ok(frame) => Some(frame), Err(_) => return 0,
         }
     } else { None };
-    let base_gain = if host.decoder.is_some() || host.balance_enabled {host.target_gain} else {1.0};
+    let base_gain = if host.balance_enabled {host.target_gain} else {1.0};
     let selected_gain = base_gain * if host.balance_enabled && host.apple_loudness {10_f32.powf(1.5/20.)} else {1.};
     if frames > 0 && !host.read_started {
         host.gain = selected_gain;

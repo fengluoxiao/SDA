@@ -627,7 +627,8 @@ impl MobileEngine {
         if self.mp3_decoder.is_some() || self.mpegh_decoder.is_some() {
             return Err("engine already has an active media source".into());
         }
-        let decoder = mpegh::MpeghDecoder::new()?;
+        let mut decoder = mpegh::MpeghDecoder::new()?;
+        decoder.use_playback_source_trim();
         // Windows auto-layout selects its authored below-ear speaker layer.
         self.config.layout = "360RA-13".into();
         if let Some(pipeline) = &self.pipeline {

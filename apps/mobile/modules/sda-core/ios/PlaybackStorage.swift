@@ -51,6 +51,7 @@ final class PlaybackStorage {
  static func startup() {
   startupLock.lock(); defer { startupLock.unlock() }
   guard !swept else { return }; swept=true
+  UserDefaults.standard.removeObject(forKey:"sda.360ra.complete-reference.v1")
   let rows=retireLegacyQueue(at:queueFile)["queue"] as? [[String:Any]] ?? []
   let protected=rows.compactMap { ($0["uri"] as? String).flatMap(URL.init(string:)) }.map { $0.resolvingSymlinksInPath().standardizedFileURL.path }
   cleanPreviousSessions(sessions,keep:library)

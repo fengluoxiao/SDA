@@ -110,7 +110,7 @@ final class SystemSpatial360 {
    synchronizer.setRate(0,time:CMTime(value:Int64(enqueued),timescale:48000))
    if !inputFinished || queued > 0 { buffering = true; underruns += 1 }
   }
-  // Never submit unbalanced startup PCM while the full-track analysis is pending.
+  // Other routes may install a complete reference; 360RA starts with its source trim.
   if waitingForBalance { return }
   while !paused && queued > 0 && renderer.isReadyForMoreMediaData {
    // Bound system queue as well as decoder queue, including when renderer stays ready.
@@ -176,9 +176,9 @@ final class SystemSpatial360 {
  }
  // Select the complete programme reference before any audible PCM. The
  // separate analysis reader never rewinds a playback reader or its preroll.
- var requiresBalancePreanalysis: Bool { !decodedInputStarted }
+ var requiresBalancePreanalysis: Bool { sourceCodec != "mpegh" && !decodedInputStarted }
  var waitingForBalance: Bool {
-  !started && (balanceEnabled || sourceCodec == "mpegh") && !measurementReady &&
+  sourceCodec != "mpegh" && !started && balanceEnabled && !measurementReady &&
    (requiresBalancePreanalysis || (!inputFinished && queued < 7*48000))
  }
  var needsStartupWork: Bool {

@@ -23,6 +23,10 @@ extern "C" {
 // control-thread transaction. Playback and import own independent histories.
 static BRIDGE: Mutex<()> = Mutex::new(());
 const MAX_PENDING: usize = 1024 * 1024;
+/// Playback calibration, applied to source PCM and its reference before any
+/// spatial/balance processing. This is a fixed trim, not a LUFS measurement.
+pub const PLAYBACK_SOURCE_GAIN_DB: f64 = -12.0;
+pub const PLAYBACK_SOURCE_POLICY: &str = "fixed-360ra-source-trim-v1";
 const NORMALIZATION_POLICY: &str = "complete-360ra-stereo-and-scene-v1";
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,6 +56,9 @@ impl MpeghDecoder {
     /// Upstream MPEG-H object/HOA renderer, CICP 19 (7.1.4). No KU100 processing.
     pub fn new_7_1_4() -> Result<Self, String> { Self::with_layout(19) }
     pub fn source_gain_db(&self) -> f64 { 20.0 * f64::from(self.source_gain).max(1e-12).log10() }
+    pub fn use_playback_source_trim(&mut self) {
+        self.source_gain = 10_f64.powf(PLAYBACK_SOURCE_GAIN_DB / 20.0) as f32;
+    }
     fn with_layout(layout: i32) -> Result<Self, String> {
         let _bridge = BRIDGE.lock().map_err(|_| "MPEG-H bridge poisoned")?;
         let context = unsafe { sda_context_create() };
@@ -393,6 +400,38 @@ fn access_unit(bytes: &[u8], start: usize) -> Result<Option<usize>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn direct_playback_trims_first_pcm_and_reference_without_analysis_and_survives_seek() {
+        let bytes=include_bytes!("../../../packages/core/mpegh/fixtures/motion.mhas");
+        for layout in [2,19] {
+            let mut raw=MpeghDecoder::with_layout(layout).unwrap();
+            let mut direct=MpeghDecoder::with_layout(layout).unwrap();
+            direct.use_playback_source_trim();
+            for replay in 0..2 {
+                if replay!=0 {raw.reset().unwrap();direct.reset().unwrap();}
+                let mut heard=false;
+                for chunk in bytes.chunks(997) {
+                    raw.push(chunk).unwrap();direct.push(chunk).unwrap();
+                    while let Some((expected,reference))=raw.next_frame_with_reference() {
+                        let (actual,actual_reference)=direct.next_frame_with_reference().unwrap();
+                        assert_eq!(actual.labels,expected.labels);
+                        assert_eq!(actual.sample_pos,expected.sample_pos);
+                        assert_eq!(serde_json::to_string(&actual.events).unwrap(),serde_json::to_string(&expected.events).unwrap());
+                        for (a,b) in actual.channels.iter().chain(&actual_reference).zip(expected.channels.iter().chain(&reference)) {
+                            assert_eq!(a.len(),b.len());
+                            for (a,b) in a.iter().zip(b) {assert_eq!(*a,*b*10_f64.powf(-12.0/20.0) as f32);}
+                        }
+                        assert!(!crate::balance::startup_program(&actual));
+                        heard=true;
+                    }
+                    if heard {break;}
+                }
+                assert!(heard,"first PCM must be available before EOF");
+                assert!(direct.analysis_meter.is_none() && direct.normalization().is_none());
+                assert!((direct.source_gain_db()+12.0).abs()<1e-5);
+            }
+        }
+    }
     #[test]
     fn playback_and_import_have_independent_pcm_metadata_and_loudness_histories() {
         let bytes=include_bytes!("../../../packages/core/mpegh/fixtures/motion.mhas");
