@@ -101,9 +101,12 @@ jobs:
       - name: Restore CocoaPods downloads
         uses: actions/cache@v4
         with:
-          path: ~/Library/Caches/CocoaPods
-          key: ios-pods-v1-${{ steps.xcode.outputs.fingerprint }}-${{ hashFiles('pnpm-lock.yaml', 'apps/mobile/modules/**/*.podspec') }}
+          path: |
+            ~/Library/Caches/CocoaPods
+            ~/Library/Caches/ReactNative
+          key: ios-pods-v2-${{ steps.xcode.outputs.fingerprint }}-${{ hashFiles('pnpm-lock.yaml', 'apps/mobile/modules/**/*.podspec') }}
           restore-keys: |
+            ios-pods-v2-${{ steps.xcode.outputs.fingerprint }}-
             ios-pods-v1-${{ steps.xcode.outputs.fingerprint }}-
       - name: Generate Xcode project and install CocoaPods
         run: |
@@ -111,7 +114,20 @@ jobs:
           cd apps/mobile
           pnpm exec expo prebuild --platform ios --no-install 2>&1 | tee ../../ios-artifacts/prebuild.log
           cd ios
-          pod install 2>&1 | tee ../../../ios-artifacts/pods.log
+          # Hermes invokes curl itself and caches verified tarballs outside CocoaPods.
+          # Bound transient network failures without replacing its source/checksum logic.
+          mkdir -p "$RUNNER_TEMP/sda-pod-curl"
+          cat > "$RUNNER_TEMP/sda-pod-curl/.curlrc" <<'CURL_CONFIG'
+          connect-timeout = 30
+          max-time = 240
+          speed-limit = 1024
+          speed-time = 60
+          retry = 3
+          retry-delay = 2
+          retry-max-time = 600
+          retry-all-errors
+          CURL_CONFIG
+          CURL_HOME="$RUNNER_TEMP/sda-pod-curl" pod install 2>&1 | tee ../../../ios-artifacts/pods.log
       - name: Restore Xcode compilation cache
         uses: actions/cache@v4
         with:
