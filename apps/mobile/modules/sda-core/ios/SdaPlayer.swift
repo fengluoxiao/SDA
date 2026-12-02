@@ -608,7 +608,7 @@ final class SdaPlayer {
     // Every new playback derives its programme reference from this source.
     // Both descriptors must be opened before JS may unlink an extracted MHAS copy.
     let analysisInput: CompressedInput?
-    if systemSpatial?.requiresBalancePreanalysis == true && !input.isAv3a { analysisInput = try CompressedInput(url:url,name:name) } else { analysisInput = nil }
+    if (systemSpatial?.requiresBalancePreanalysis == true || ext == "mhas") && !input.isAv3a { analysisInput = try CompressedInput(url:url,name:name) } else { analysisInput = nil }
     let token = generation
     if !sessionActivationPending { beginPreparation(token) }
     recordPlaybackEvent("play"); updateNowPlaying()
@@ -624,7 +624,7 @@ final class SdaPlayer {
  func prepareSystemBalance(input: CompressedInput?, token: Int, hash: String) throws -> Bool {
   let needed = locked { () -> Bool in
    guard generation == token, let system = systemSpatial,
-     system.requiresBalancePreanalysis, system.balanceEnabled, !system.started, !system.measurementReady else { return false }
+     system.requiresBalancePreanalysis, (system.balanceEnabled || system.sourceCodec == "mpegh"), !system.started, !system.measurementReady else { return false }
    sda_ios_speakers_measure_only(system.decoder); return true
   }
   guard needed else { return locked { generation == token } }
@@ -649,6 +649,29 @@ final class SdaPlayer {
    let measurement = try json(decodeReply(sda_ios_speakers_measurement(system.decoder)))
    try system.restartAfterMeasurement(measurement,decodeReply:decodeReply)
    return true
+  }
+ }
+ // Use the exclusive decoder in a silent, bounded first pass, then rewind its
+ // history while retaining one common source gain. Playback's reader is untouched.
+ func prepareNative360(input: CompressedInput?, token: Int) throws -> Bool {
+  guard let input else { throw SdaError.message("360RA 响度分析输入未打开") }
+  try locked {
+   guard generation == token, systemSpatial == nil else { return }
+   _ = try command("mpeghNormalizeBegin")
+  }
+  while true {
+   guard locked({ generation == token && hasPlayback }) else { return false }
+   let more: Bool? = try autoreleasepool {
+    let data = try input.next(chunkBytes:24*1024)
+    return try locked {
+     guard generation == token, let h = handle else { return nil }
+     guard let data else { _ = try command("mpeghNormalizeEnd"); return false }
+     _ = try data.withUnsafeBytes { try decodeReply(sda_ios_feed(h,$0.bindMemory(to:UInt8.self).baseAddress,data.count)) }
+     return true
+    }
+   }
+   guard let more else { return false }
+   if !more { return true }
   }
  }
  // Scalar programme settings belong to loaded sources in this app session; never persist them.
@@ -743,6 +766,9 @@ final class SdaPlayer {
   do {
    let systemMode = locked { systemSpatial != nil && generation == token }
    if systemMode && !input.isAv3a { if !(try prepareSystemBalance(input:analysisInput,token:token,hash:hash)) { return }; lastProgress = Date() }
+   else if !systemMode && analysisInput != nil {
+    if !(try prepareNative360(input:analysisInput,token:token)) { return }; lastProgress = Date()
+   }
    else { if !(try prepareNativeStereoReference(path:stereoReferencePath,alac:input.isAlac,av3a:input.isAv3a,token:token,hash:hash)) { return }; lastProgress = Date() }
    while true {
     // A long-lived GCD loop must drain Cocoa temporaries per iteration.

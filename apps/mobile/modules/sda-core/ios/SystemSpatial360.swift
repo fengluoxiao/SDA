@@ -177,7 +177,7 @@ final class SystemSpatial360 {
  // separate analysis reader never rewinds a playback reader or its preroll.
  var requiresBalancePreanalysis: Bool { !decodedInputStarted }
  var waitingForBalance: Bool {
-  !started && balanceEnabled && !measurementReady &&
+  !started && (balanceEnabled || sourceCodec == "mpegh") && !measurementReady &&
    (requiresBalancePreanalysis || (!inputFinished && queued < 7*48000))
  }
  var needsStartupWork: Bool {

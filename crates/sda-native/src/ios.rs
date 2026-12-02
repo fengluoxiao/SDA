@@ -203,6 +203,13 @@ pub unsafe extern "C" fn sda_ios_command(
             "spatialEnhancement" => e.set_spatial_enhancement(boolean("enabled")?)?,
             "balance" => e.set_volume_balance(boolean("enabled")?)?,
             "measured" => e.set_measured_loudness(str_arg("json")?)?,
+            "mpeghNormalizeBegin" => e.mpegh_decoder.as_mut().ok_or("MPEG-H source is not open")?.begin_normalization()?,
+            "mpeghNormalizeEnd" => {
+                let measurement = e.mpegh_decoder.as_mut().ok_or("MPEG-H source is not open")?.finish_normalization()?;
+                // The public balance sees the calibrated reference, so enabling
+                // it cannot apply the source attenuation a second time.
+                e.balance.set_fresh_complete(measurement)?;
+            },
             "loudness" => return Ok(json!(e.complete_loudness_json())),
             "yaw" => e.set_head_yaw_degrees(number("degrees")?)?,
             "pose" => e.set_head_orientation([number("x")?, number("y")?, number("z")?, number("w")?])?,
@@ -649,7 +656,8 @@ mod tests {
             let reply = sda_ios_speakers_measured(h,text.as_ptr());
             let response: Value = serde_json::from_str(CStr::from_ptr(reply).to_str().unwrap()).unwrap();
             sda_ios_string_free(reply); assert_eq!(response["ok"],true);
-            sda_ios_speakers_balance(h,true);
+            // Base 360RA normalization is mandatory even with volume balance off.
+            sda_ios_speakers_balance(h,false);
             let host = &mut *h.cast::<SpeakerHost>();
             host.pcm.extend(std::iter::repeat_n(0.0, 6*48000*12));
             host.pcm.extend(std::iter::repeat_n(0.8, 1024*12));
@@ -659,6 +667,10 @@ mod tests {
             assert_eq!(sda_ios_speakers_read(h,out.as_mut_ptr(),1024),1024);
             assert_eq!(out[remaining_silence*12],0.8*gain);
             assert_eq!(out[1023*12],0.8*gain); // No loud first frame or startup ramp.
+            sda_ios_speakers_balance(h,true);
+            assert_eq!(sda_ios_speakers_read(h,out.as_mut_ptr(),remaining_silence),remaining_silence);
+            assert!(out[..remaining_silence*12].iter().all(|x|*x==0.8*gain));
+            sda_ios_speakers_balance(h,false);
             // Repeated live/offline meter updates must not overwrite the whole-track gain.
             sda_ios_string_free(sda_ios_speakers_feed(h,std::ptr::null(),0,true));
             assert_eq!((*h.cast::<SpeakerHost>()).target_gain,gain);
@@ -690,7 +702,7 @@ mod tests {
     }
 
     #[test]
-    fn speaker_balance_is_uniform_smooth_and_toggle_does_not_reset() {
+    fn speaker_normalization_is_uniform_and_survives_balance_toggle() {
         unsafe {
             let mut error = std::ptr::null_mut();
             let h = sda_ios_speakers_create(&mut error);
@@ -709,7 +721,7 @@ mod tests {
             assert_eq!((*h.cast::<SpeakerHost>()).gain,before);
             (*h.cast::<SpeakerHost>()).pcm.extend(std::iter::repeat_n(0.8,12));
             assert_eq!(sda_ios_speakers_read(h,out.as_mut_ptr(),1),1);
-            assert!(out[0] > before*0.8 && out[0] <= 0.8);
+            assert_eq!(out[0],before*0.8,"disabling balance must retain the 360RA source calibration");
             sda_ios_speakers_close(h);
         }
     }
@@ -915,11 +927,13 @@ pub unsafe extern "C" fn sda_ios_speakers_read(p: *mut std::ffi::c_void, out: *m
         }
     } else { None };
     if frames > 0 && !host.read_started {
-        host.gain = if host.balance_enabled { host.target_gain } else { 1.0 };
+        host.gain = if host.decoder.is_some() || host.balance_enabled { host.target_gain } else { 1.0 };
         host.read_started = true;
     }
     for i in 0..frames {
-        let target = if host.balance_enabled { host.target_gain } else { 1.0 };
+        // MPEG-H's base calibration precedes the Apple renderer and survives
+        // the optional programme-balance toggle, just like the native source tap.
+        let target = if host.decoder.is_some() || host.balance_enabled { host.target_gain } else { 1.0 };
         // A single smooth gain for all 12 channels, including LFE. No remapping.
         host.gain += (target - host.gain).clamp(-1.0/12000.0, 1.0/12000.0);
         for ch in 0..host.channels {
