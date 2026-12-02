@@ -1,4 +1,5 @@
 name: Native UIKit tab glass investigation
+run-name: Playback tab exits iOS ${{ inputs.ios_major || '27' }} at ${{ inputs.source_ref }}
 on:
   workflow_dispatch:
     inputs:

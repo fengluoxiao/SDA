@@ -31,7 +31,7 @@ export function IOSVerticalTabBar({ selected, onChange, accent, dark }: {
   selected: number; onChange(index: number): void; accent: string; dark: boolean; backgroundColor?: string;
 }) {
   const [provenance, setProvenance] = useState(0);
-  const lastProvenance = useRef(-1);
+  const lastProvenance = useRef(0);
   const screenInsets = useSafeAreaInsets();
   // Child pages report content-safe insets after UIKit has already laid out
   // the bar. Feeding those values back into the controller shrinks it again.
@@ -47,7 +47,7 @@ export function IOSVerticalTabBar({ selected, onChange, accent, dark }: {
     <View testID="vertical-tab-touch-layer" style={{ position: "absolute", width: length, height: 48, left: (48 - length) / 2, top: (visibleLength - 48) / 2,
       backgroundColor: "transparent", transform: [{ rotate: "90deg" }] }}>
       <View testID="vertical-tab-inset-compensation" style={{ position: "absolute", ...nativeFrame, backgroundColor: "transparent" }}>
-      <Tabs.Host rejectStaleNavStateUpdates navStateRequest={{ selectedScreenKey: String(selected), baseProvenance: provenance }}
+      <Tabs.Host navStateRequest={{ selectedScreenKey: String(selected), baseProvenance: provenance }}
         nativeContainerStyle={{ backgroundColor: "transparent" }} colorScheme={dark ? "dark" : "light"}
         ios={{ tabBarTintColor: accent, tabBarControllerMode: "tabBar", tabBarMinimizeBehavior: "never", bottomAccessoryHidden: true }}
         onTabSelected={({ nativeEvent }: NativeSyntheticEvent<TabSelectedEvent>) => {

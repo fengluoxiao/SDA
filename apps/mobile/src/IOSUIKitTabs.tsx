@@ -33,7 +33,7 @@ export function IOSUIKitTabs({ spaceFullscreen = false, selected, onChange, page
   accessory: React.ReactNode; nativeAccessory?: (environment: "regular" | "inline") => React.ReactNode; accent: string; theme: "light" | "dark"; backgroundColor: string; pageBackgroundColors?: string[];
 }) {
   const [provenance, setProvenance] = useState(0);
-  const lastProvenance = useRef(-1);
+  const lastProvenance = useRef(0);
   const [libraryHeaderHeight, setLibraryHeaderHeight] = useState(0);
   const screenInsets = useSafeAreaInsets();
   const libraryBottomInset = sideBar ? Math.max(0, screenInsets.bottom) : 0;
@@ -85,7 +85,6 @@ export function IOSUIKitTabs({ spaceFullscreen = false, selected, onChange, page
   const appearance = iosTabAppearance;
   return <View style={{ flex: 1, marginHorizontal: spaceFullscreen ? 0 : -18, backgroundColor }}>
     <Tabs.Host
-      rejectStaleNavStateUpdates
       tabBarHidden={spaceFullscreen || !!sideBar}
       navStateRequest={{ selectedScreenKey: String(selected), baseProvenance: provenance }}
       nativeContainerStyle={{ backgroundColor }} colorScheme={theme}

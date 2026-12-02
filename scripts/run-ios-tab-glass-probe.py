@@ -12,7 +12,7 @@ out=root/'probe-artifacts';out.mkdir(exist_ok=True)
 work=out/'project';work.mkdir(exist_ok=True)
 def run(*args,**kw):
     return subprocess.run(list(map(str,args)),check=True,text=True,capture_output=True,**kw)
-js="""const fs=require('fs'),path=require('path'),a=require('./scripts/patch-ios-tab-accessory.cjs'),p=require('./scripts/patch-ios-tab-interaction.cjs');a.patchIOSTabAccessory(path.resolve('apps/mobile'));p.patchIOSTabInteraction(path.resolve('apps/mobile'));const r=path.dirname(require.resolve('react-native-screens/package.json'));process.stdout.write(JSON.stringify({observer:p.observer,host:fs.readFileSync(path.join(r,p.relative),'utf8'),controller:fs.readFileSync(path.join(r,'ios/tabs/host/RNSTabBarController.mm'),'utf8')}));"""
+js="""const fs=require('fs'),path=require('path'),a=require('./scripts/patch-ios-tab-accessory.cjs'),p=require('./scripts/patch-ios-tab-accessory-selection.cjs');a.patchIOSTabAccessory(path.resolve('apps/mobile'));p.patchIOSTabAccessorySelection(path.resolve('apps/mobile'));const r=path.dirname(require.resolve('react-native-screens/package.json'));process.stdout.write(JSON.stringify({prepare:p.prepare,host:fs.readFileSync(path.join(r,p.files.host),'utf8')}));"""
 native=json.loads(run('node','-e',js,cwd=root).stdout)
 def method(text,anchor):
     start=text.index(anchor);opening=text.index('{',start);end=opening+1;depth=1
@@ -20,12 +20,9 @@ def method(text,anchor):
         depth+=(text[end]=='{')-(text[end]=='}');end+=1
     return text[start:end]
 visibility=method(native['host'],'- (void)applyBottomAccessoryVisibility API_AVAILABLE')
-visibility=visibility.replace('if (_sdaTabBarTouchObserver.active)', 'if (_gateEnabled && _sdaTabBarTouchObserver.active)')
-visibility=visibility.replace('if (_sdaTabBarTouchObserver == nil &&', 'if (_gateEnabled && _sdaTabBarTouchObserver == nil &&')
-visibility=visibility.replace('  [_controller setBottomAccessory:nextAccessory animated:YES];','  if (_sdaTabBarTouchObserver.active) ++_writesDuringTouch;\n  [_controller setBottomAccessory:nextAccessory animated:YES];\n  [self report:@"accessory-set"];')
-predicate=method(native['controller'],'- (BOOL)isNavigationStateUpdateStale:')
+visibility=visibility.replace('  [_controller setBottomAccessory:nextAccessory animated:YES];','  if ([_phase isEqualToString:@"before-native-selection"]) ++_earlyWrites;\n  else if ([_phase isEqualToString:@"bridge-acknowledgement"]) ++_lateWrites;\n  [_controller setBottomAccessory:nextAccessory animated:YES];\n  [self report:@"accessory-set"];')
 source=(root/'scripts/ios-tab-glass-probe/Probe.mm').read_text()
-source=source.replace('/* OBSERVER */',native['observer']).replace('/* STALE_PREDICATE */',predicate).replace('/* VISIBILITY_METHOD */',visibility)
+source=source.replace('/* PREPARATION_METHOD */',native['prepare']).replace('/* VISIBILITY_METHOD */',visibility)
 (work/'Probe.mm').write_text(source)
 (work/'ProbeTests.swift').write_bytes((root/'scripts/ios-tab-glass-probe/ProbeTests.swift').read_bytes())
 info={'CFBundleIdentifier':'$(PRODUCT_BUNDLE_IDENTIFIER)','CFBundleExecutable':'$(EXECUTABLE_NAME)','CFBundleName':'$(PRODUCT_NAME)','CFBundlePackageType':'APPL','CFBundleVersion':'1','CFBundleShortVersionString':'1.0','UILaunchScreen':{},'CADisableMinimumFrameDurationOnPhone':True,'UIApplicationSceneManifest':{'UIApplicationSupportsMultipleScenes':False,'UISceneConfigurations':{'UIWindowSceneSessionRoleApplication':[{'UISceneConfigurationName':'Default','UISceneDelegateClassName':'ProbeScene'}]}},'UISupportedInterfaceOrientations':['UIInterfaceOrientationPortrait']}
