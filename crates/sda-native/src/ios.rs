@@ -880,7 +880,8 @@ pub unsafe extern "C" fn sda_ios_speakers_feed(p: *mut std::ffi::c_void, bytes: 
         loop {
             let next = if let Some(decoder) = &mut host.decoder { decoder.next_frame() }
                 else { host.av3a_decoder.as_mut().and_then(|decoder| decoder.next_frame()) };
-            let Some(frame) = next else { break; };
+            let Some(mut frame) = next else { break; };
+            if host.av3a_decoder.is_some() {crate::source_trim::apply(&mut frame,None);}
             if host.av3a_decoder.is_some() && !crate::balance::av3a_bed(&frame) {
                 return Err("Audio Vivid system output requires the verified 7.1.4 speaker order; object scenes use the shared native renderer".into());
             }
@@ -927,7 +928,8 @@ pub unsafe extern "C" fn sda_ios_alac_speakers_feed(p: *mut std::ffi::c_void, by
         let host = unsafe { p.cast::<SpeakerHost>().as_mut() }.ok_or("speaker host unavailable")?;
         if host.decoder.is_some() || host.av3a_decoder.is_some() || (finish && len != 0) { return Err("invalid ALAC source".into()); }
         if !finish {
-            let pcm = unsafe { alac_samples(bytes,len)? };
+            let mut pcm = unsafe { alac_samples(bytes,len)? };
+            crate::source_trim::samples(&mut pcm);
             if !host.measure_only && host.pcm.len() + pcm.len() > 8*48000*2 { return Err("speaker PCM backlog exceeded".into()); }
             let reference = vec![pcm.iter().step_by(2).copied().collect(),pcm.iter().skip(1).step_by(2).copied().collect()];
             if host.fixed_measurement.is_none() { host.meter.push(&reference); }
@@ -1154,6 +1156,7 @@ mod alac_tests {
         for upmix in [false,true] {
             let h = unsafe { sda_ios_alac_speakers_create(upmix) }; let _close = Close(h);
             let pcm: [f32;4] = [0.6,0.2,-0.2,0.4];
+            let trimmed=pcm.map(|v|v*crate::source_trim::GAIN);
             let status = unsafe { value(sda_ios_alac_speakers_feed(h,pcm.as_ptr().cast(),16,false)) };
             let channels = if upmix {12} else {2};
             assert_eq!(status["queuedFrames"],2); assert_eq!(status["channels"],channels);
@@ -1161,14 +1164,26 @@ mod alac_tests {
             assert_eq!(unsafe { sda_ios_speakers_read(h,result.as_mut_ptr(),2) },2);
             assert_eq!(result[2*channels],99.0); // no writes beyond actual channel count
             if upmix {
-                let expected=crate::alac_pcm::AlacPcm::default().frame(&pcm,true,0).unwrap();
+                let expected=crate::alac_pcm::AlacPcm::default().frame(&trimmed,true,0).unwrap();
                 for (ch,source) in [0,1,2,3,6,7,4,5,8,9,10,11].into_iter().enumerate() {
                     assert_eq!(result[ch],expected.channels[source][0]);
                     assert_eq!(result[12+ch],expected.channels[source][1]);
                 }
-            } else { assert_eq!(&result[..4],&pcm); }
+            } else { assert_eq!(&result[..4],&trimmed); }
             assert_eq!(unsafe { value(sda_ios_speakers_objects(h,2)) },json!({}));
             assert_eq!(unsafe { value(sda_ios_alac_speakers_feed(h,std::ptr::null(),0,true)) }["queuedFrames"],0);
+        }
+    }
+    #[test]
+    fn vivid_system_output_trims_first_pcm_once_with_balance_on_or_off() {
+        let bytes=include_bytes!("../../../packages/core/tests/fixtures/av3a-7-1-4-three-frames.av3a");
+        let mut raw=sda_core::StreamingDecoder::new("av3a").unwrap();raw.push(bytes).unwrap();
+        let expected=raw.next_frame().unwrap();
+        for balance in [false,true] {
+            let mut error=std::ptr::null_mut();let h=unsafe{sda_ios_av3a_speakers_create(&mut error)};assert!(!h.is_null());let _close=Close(h);
+            unsafe{sda_ios_speakers_balance(h,balance);value(sda_ios_speakers_feed(h,bytes.as_ptr(),bytes.len(),false));}
+            let mut output=vec![0.;512*12];assert_eq!(unsafe{sda_ios_speakers_read(h,output.as_mut_ptr(),512)},512);
+            for i in 0..512 {for channel in 0..12 {assert_eq!(output[i*12+channel],expected.channels[channel][i]*crate::source_trim::GAIN);}}
         }
     }
     #[test]
@@ -1178,7 +1193,7 @@ mod alac_tests {
         unsafe { value(sda_ios_alac_speakers_feed(h,pcm.as_ptr().cast(),pcm.len()*4,false)); }
         let cached=CString::new(r#"{"integratedLufs":-12,"truePeakDbtp":-3,"blocks":100}"#).unwrap();
         unsafe { value(sda_ios_speakers_measured(h,cached.as_ptr())); sda_ios_speakers_balance(h,true); }
-        let gain=10f32.powf(-6.0/20.0);
+        let gain=10f32.powf(-6.0/20.0)*crate::source_trim::GAIN;
         let mut consumed=0;
         for enabled in [false,true,false,true,false] {
             unsafe { sda_ios_alac_speakers_upmix(h,enabled); }
@@ -1223,7 +1238,7 @@ mod alac_tests {
         assert_eq!(unsafe { sda_ios_speakers_read(h,out.as_mut_ptr(),1) },1);
         let expected=crate::alac_pcm::AlacPcm::default().frame(&pcm,true,0).unwrap();
         for (ch,source) in [0,1,2,3,6,7,4,5,8,9,10,11].into_iter().enumerate() {
-            assert!((out[ch]-expected.channels[source][0]*10f32.powf(-6.0/20.0)).abs()<1e-6);
+            assert!((out[ch]-expected.channels[source][0]*crate::source_trim::GAIN*10f32.powf(-6.0/20.0)).abs()<1e-6);
         }
     }
     #[test]
@@ -1304,13 +1319,13 @@ mod alac_tests {
                 assert!((a*gain-b).abs()<2e-6,"expected linked -6 dB without extra stereo makeup: upmix={upmix}, bypass={a}, balanced={b}");
             }
         }
-        // Real output must attenuate a cold, short ALAC stream before six
-        // seconds; the old MIN_BLOCKS policy left this entire clip unchanged.
+        // The fixed source trim is already active in both outputs. This short,
+        // calibrated clip needs no additional automatic programme attenuation.
         let bypass=render(false,true,false,false,false);
         let balanced=render(true,true,false,false,false);
         let energy = |pcm: &[f32]| pcm.iter().map(|v| (*v as f64).powi(2)).sum::<f64>();
         let ratio=energy(&balanced[48000*4..])/energy(&bypass[48000*4..]);
-        assert!(ratio.is_finite() && ratio < 0.5,"cold ALAC not attenuated: energy ratio={ratio}");
+        assert!(ratio.is_finite() && (ratio-1.).abs()<0.001,"cold ALAC must keep its fixed source trim: energy ratio={ratio}");
         // Toggle off at one second and on at two, without restarting/pausing.
         let switched=render(true,true,true,true,false);
         let stable=render(true,true,true,false,false);

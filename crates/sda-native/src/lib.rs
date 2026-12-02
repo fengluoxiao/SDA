@@ -42,6 +42,7 @@ mod protocol;
 mod headphone_orientation;
 pub mod mpegh;
 pub mod balance;
+mod source_trim;
 pub mod stereo_reference;
 pub mod av3a_reference;
 mod av3a_reference_renderer;
@@ -525,7 +526,7 @@ impl MobileEngine {
                 raw_bed_labels: vec!["FrontLeft".into(), "FrontRight".into()],
                 events: Vec::new(), object_channels: Vec::new(), program_loudness: None, ramp_duration: 0,
             };
-            self.pending.lock().expect("pending lock").push_back(self.balance.measure(frame, None));
+            self.pending.lock().expect("pending lock").push_back(source_trim::measure(&mut self.balance,frame,None));
             *self.newest_sample_pos.lock().expect("clock lock") = start + frames as u64;
             self.drain_pending_into_pipeline()?;
         }
@@ -572,7 +573,7 @@ impl MobileEngine {
         }
         self.stereo_bed_mode = frame.channels.len() == 2;
         let end = frame.sample_pos + frame.channels[0].len() as u64;
-        self.pending.lock().expect("pending lock").push_back(self.balance.measure(frame, Some(reference)));
+        self.pending.lock().expect("pending lock").push_back(source_trim::measure(&mut self.balance,frame,Some(reference)));
         *self.newest_sample_pos.lock().expect("clock lock") = end;
         self.drain_pending_into_pipeline()
     }
@@ -690,6 +691,7 @@ impl MobileEngine {
                 frame.sample_pos=frame.sample_pos.saturating_add(self.decode_origin);
                 for event in &mut frame.events {event.sample_pos=event.sample_pos.saturating_add(self.decode_origin);}
                 for trim in &mut frame.downmix_trims {trim.sample_pos=trim.sample_pos.saturating_add(self.decode_origin);}
+                self.balance.source_trim_gain_db=source_trim::apply(&mut frame,reference.as_mut());
                 if !self.config.object_rendering { frame.select_compatibility_bed(); }
                 if frame.sample_rate != self.config.sample_rate {
                     return Err(format!("Native {} Hz output requires sample-clock conversion for {} {} Hz", self.config.sample_rate, frame.codec, frame.sample_rate));
@@ -724,7 +726,7 @@ impl MobileEngine {
             for trim in &mut frame.downmix_trims { trim.sample_pos += self.decode_origin; }
             self.queue_object_visual_events(&frame.events, self.playback_status().consumed_sample_pos)?;
             *self.newest_sample_pos.lock().expect("clock lock") = frame.sample_pos + frame.channels[0].len() as u64;
-            self.pending.lock().expect("pending lock").push_back(self.balance.measure(frame, None));
+            self.pending.lock().expect("pending lock").push_back(source_trim::measure(&mut self.balance,frame,None));
         }
         self.balance.finish();
         self.startup.lock().expect("startup lock").ended = true;
@@ -796,7 +798,7 @@ impl MobileEngine {
                 && self.pending.lock().expect("pending lock").front().is_some_and(|p| balance::startup_program(&p.frame))
                 && !self.startup.lock().expect("startup lock").started,
             program_gain_db: self.balance.gain_db,
-            source_normalization_gain_db: self.mpegh_decoder.as_ref().map_or(0.0, mpegh::MpeghDecoder::source_gain_db),
+            source_normalization_gain_db: self.mpegh_decoder.as_ref().map_or(self.balance.source_trim_gain_db, mpegh::MpeghDecoder::source_gain_db),
             rendered_program_gain_db: self.pipeline.as_ref().map_or(0.0, |p| p.telemetry.applied_program_gain_db()),
             renderer_program_enabled: self.pipeline.as_ref().is_some_and(|p| p.telemetry.program_enabled.load(std::sync::atomic::Ordering::Acquire)),
             spatial_enhancement_enabled: self.pipeline.as_ref().is_some_and(|p| p.telemetry.spatial_enhancement_enabled.load(std::sync::atomic::Ordering::Acquire)),

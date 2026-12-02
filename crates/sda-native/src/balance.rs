@@ -34,9 +34,10 @@ pub(crate) fn av3a_bed(frame: &FrameData) -> bool {
 /// Verified programme masters, including the MPEG-H pre-limiter stereo tap.
 /// Never infer a master from a subset of an object programme.
 pub(crate) fn startup_program(frame: &FrameData) -> bool {
-    // MPEG-H has an unconditional source trim and starts immediately. Its
-    // optional programme balance measures during playback, without preroll.
-    frame.codec != "mpegh" && (frame.reference_loudness.is_some() || av3a_bed(frame) || stereo_master(frame) || crate::alac_pcm::is_upmixed(frame))
+    // These programmes start with a fixed source trim. Optional programme
+    // balance measures during playback, without a scan or measurement preroll.
+    !matches!(frame.codec,"mpegh"|"av3a") && !stereo_master(frame)
+        && !crate::alac_pcm::is_upmixed(frame) && frame.reference_loudness.is_some()
 }
 pub struct PendingFrame {
     pub frame: FrameData,
@@ -57,6 +58,7 @@ pub struct VolumeBalance {
     fresh_complete: bool,
     rendered_reference:Option<Measurement>,
     pub gain_db: f64,
+    pub source_trim_gain_db:f64,
     completed: bool,
     seek_preserved: bool,
     early_alac_balance: bool,
@@ -250,7 +252,7 @@ mod tests {
             let mut b=VolumeBalance::default();b.enabled=true;
             let mut f=frame(codec,0);f.labels=vec!["Obj_42".into()];f.channels=vec![vec![0.;1024]];f.object_channels=vec![sda_core::ObjectChannelDecl{id:42,channel:0}];
             f.reference_loudness=Some(Measurement{integrated_lufs:Some(-10.),blocks:100,true_peak_dbtp:Some(-2.)});
-            assert!(startup_program(&f));let pending=b.measure(f,None);
+            assert_eq!(startup_program(&f),codec!="av3a");let pending=b.measure(f,None);
             assert!(b.startup_measurement_ready());assert!(b.prime_av3a_startup(0,false).is_some());
             let commands=b.route(&pending);assert!(b.eligible);assert_eq!(b.gain_db,-8.);
             assert!(commands.iter().any(|c|matches!(c,Command::SetProgramEnabled{enabled:true})));

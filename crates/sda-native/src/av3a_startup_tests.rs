@@ -51,94 +51,37 @@ fn feed_program(engine: &mut MobileEngine, start: usize, count: usize, silent: b
         frame.labels = vec!["L".into(), "R".into()];
         frame.raw_bed_labels = frame.labels.clone();
     }
-    let frame = engine.balance.measure(frame, None);
+    let frame = source_trim::measure(&mut engine.balance,frame,None);
     engine.pending.lock().unwrap().push_back(frame);
     engine.drain_pending_into_pipeline().unwrap();
 }
 #[test]
-fn av3a_startup_balances_before_start_at_and_does_not_wait_for_the_song() {
-    let mut engine = setup();
-    for start in (0..48000 * 5).step_by(4800) {
-        feed(&mut engine, start, 4800, false);
-    }
-    assert!(engine.playback_status().preparing_audio);
-    assert!(!engine.startup.lock().unwrap().started);
-    assert!(engine.pipeline.as_ref().unwrap().commands.pending_len_for_debug() == 0);
-    for start in (48000 * 5..48000 * 7).step_by(4800) {
-        feed(&mut engine, start, 4800, false);
-        if engine.startup.lock().unwrap().started {
-            break;
-        }
-    }
-    assert!(engine.startup.lock().unwrap().started);
-    assert!(!engine.playback_status().preparing_audio);
-    assert!(engine.balance.gain_db < -3.0);
-    assert!(engine.pipeline.as_ref().unwrap().commands.pending_len_for_debug() > 10);
-    assert!(
-        engine.complete_loudness_json() == "null",
-        "preroll must not become a full-track cache"
-    );
-}
-#[test]
-fn av3a_startup_silent_intro_has_bounded_memory_and_releases() {
-    let mut engine = setup();
-    for start in (0..48000 * 7).step_by(4800) {
-        feed(&mut engine, start, 4800, true);
-    }
-    assert!(engine.startup.lock().unwrap().started);
-    assert!(engine.pending.lock().unwrap().is_empty());
-    assert_eq!(engine.balance.gain_db, 0.0);
-}
-#[test]
-fn av3a_startup_short_eof_uses_available_measurement_and_does_not_stall() {
-    let mut engine = setup();
-    feed(&mut engine, 0, 48000, false);
-    assert!(engine.playback_status().preparing_audio);
-    engine.finish().unwrap();
-    assert!(engine.startup.lock().unwrap().started);
-    assert!(engine.pending.lock().unwrap().is_empty());
-    assert!(engine.balance.gain_db < -3.0);
-}
-#[test]
-fn av3a_startup_switch_off_releases_existing_preroll() {
-    let mut engine = setup();
-    feed(&mut engine, 0, 48000, false);
-    assert!(engine.playback_status().preparing_audio);
-    engine.set_volume_balance(false).unwrap();
-    assert!(engine.startup.lock().unwrap().started);
-    assert!(engine.pending.lock().unwrap().is_empty());
-    assert_eq!(engine.balance.gain_db, 0.0);
-}
-
-#[test]
-fn stereo_startup_initial_gain_precedes_pcm_and_start_for_uncached_masters() {
-    for codec in ["alac", "aac", "mp3", "flac", "pcm"] {
-        let mut engine=setup();
+fn stereo_and_vivid_start_with_source_trim_without_waiting_for_measurement() {
+    for codec in ["av3a","alac","aac","mp3","flac","pcm"] {for balance in [false,true] {
+        let mut engine=setup();engine.balance.enabled=balance;
         feed_program(&mut engine,0,48000,false,codec);
-        assert!(engine.playback_status().preparing_audio,"{codec}");
-        assert_eq!(engine.pipeline.as_ref().unwrap().commands.pending_len_for_debug(),0);
-        for start in (48000..48000*7).step_by(4800) {
-            feed_program(&mut engine,start,4800,false,codec);
-            if engine.startup.lock().unwrap().started {break;}
-        }
         assert!(engine.startup.lock().unwrap().started,"{codec}");
-        assert!(engine.balance.gain_db < -1.0,"{codec}: {}",engine.balance.gain_db);
-        assert!(!engine.playback_status().preparing_audio);
-        assert_eq!(engine.complete_loudness_json(),"null");
-        assert!(engine.pipeline.as_ref().unwrap().commands.pending_len_for_debug()>10);
+        assert!(!engine.playback_status().preparing_audio,"{codec}");
+        assert!(engine.pending.lock().unwrap().is_empty());
+        assert_eq!(engine.balance.source_trim_gain_db,-12.);
+        assert!(!engine.balance.startup_measurement_ready(),"first second must not require a complete reference");
+        assert!(engine.pipeline.as_ref().unwrap().commands.pending_len_for_debug()>0);
+    }}
+}
+#[test]
+fn silent_stereo_and_vivid_start_without_an_analysis_pass() {
+    for codec in ["av3a","alac","mp3"] {
+        let mut engine=setup();feed_program(&mut engine,0,48000,true,codec);
+        assert!(engine.startup.lock().unwrap().started);
+        assert!(engine.pending.lock().unwrap().is_empty());assert_eq!(engine.balance.gain_db,0.);
     }
 }
 #[test]
-fn stereo_startup_short_eof_silence_disable_and_cached_measurement() {
-    let mut engine=setup();feed_program(&mut engine,0,48000,false,"alac");
-    engine.finish().unwrap();assert!(engine.startup.lock().unwrap().started);assert!(engine.balance.gain_db < -1.0);
-    let mut engine=setup();
-    for start in (0..48000*7).step_by(4800) {feed_program(&mut engine,start,4800,true,"flac");}
-    assert!(engine.startup.lock().unwrap().started);assert_eq!(engine.balance.gain_db,0.0);
-    let mut engine=setup();feed_program(&mut engine,0,48000,false,"mp3");engine.set_volume_balance(false).unwrap();
-    assert!(engine.startup.lock().unwrap().started);assert_eq!(engine.balance.gain_db,0.0);
-    let mut engine=setup();
-    engine.balance.set_cached(balance::Measurement{integrated_lufs:Some(-10.0),blocks:100,true_peak_dbtp:Some(-3.0)});
-    feed_program(&mut engine,0,24000,false,"aac");
-    assert!(engine.startup.lock().unwrap().started,"cached gain must skip preroll");assert_eq!(engine.balance.gain_db,-8.0);
+fn short_stereo_and_vivid_eof_and_balance_toggles_do_not_stall() {
+    for codec in ["av3a","alac","mp3"] {
+        let mut engine=setup();feed_program(&mut engine,0,1024,false,codec);
+        engine.set_volume_balance(false).unwrap();engine.set_volume_balance(true).unwrap();
+        engine.finish().unwrap();assert!(engine.startup.lock().unwrap().started);
+        assert!(engine.pending.lock().unwrap().is_empty());assert_eq!(engine.balance.source_trim_gain_db,-12.);
+    }
 }

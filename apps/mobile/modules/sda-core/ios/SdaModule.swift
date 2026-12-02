@@ -50,7 +50,7 @@ public final class SdaModule: Module {
    }
    #endif
   }
-  OnDestroy { self.personalHrtf.cancel(); SceneDisplayPolicy.configure(active:false,fps:60); player.locked { player.clearPreparedStereoReferences(); player.diagnostics.configure(enabled:false) { [:] }; player.stopNative(); for o in player.observers { NotificationCenter.default.removeObserver(o) }; for (c,t) in player.remoteTargets { c.removeTarget(t) }; for session in player.imports.values { session.discard() }; player.imports.removeAll() } }
+  OnDestroy { self.personalHrtf.cancel(); SceneDisplayPolicy.configure(active:false,fps:60); player.locked { player.diagnostics.configure(enabled:false) { [:] }; player.stopNative(); for o in player.observers { NotificationCenter.default.removeObserver(o) }; for (c,t) in player.remoteTargets { c.removeTarget(t) }; for session in player.imports.values { session.discard() }; player.imports.removeAll() } }
   Function("setAlacStereoUpmix") { (enabled: Bool) in player.locked { player.setAlacStereoUpmix(enabled); return true } }
   Function("setStereoSystemSpatialAudio") { (enabled: Bool) in player.locked { player.prefs.set(enabled,forKey:"sda.systemSpatialStereo"); return true } }
   Function("set360RaSystemSpatialAudio") { (enabled: Bool) in player.locked { player.prefs.set(enabled,forKey:"sda.systemSpatial360RA"); return true } }
@@ -101,7 +101,6 @@ public final class SdaModule: Module {
    for track in queue { if let uri=track["uri"] as? String, let url=URL(string:uri) { try CompressedInput.allowLockedPlaybackOfOwnedCopy(url) } }
    player.uncommittedRetained.subtract(queue.compactMap { $0["uri"] as? String })
    player.playbackQueue=queue; player.playbackMode=mode
-   player.retainProgrammeReferences()
   } }
   Function("playbackQueueSnapshot") { try player.locked { try player.json(["queue":player.playbackQueue,"mode":player.playbackMode,"currentHash":player.trackHash]) } }
   AsyncFunction("retainQueueTrack") { (uri:String,name:String,hash:String) in

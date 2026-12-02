@@ -174,13 +174,9 @@ final class SystemSpatial360 {
  func objects(_ decodeReply: (UnsafeMutablePointer<CChar>?) throws -> Any) throws -> Any {
   try decodeReply(sda_ios_speakers_objects(decoder,consumed))
  }
- // Select the complete programme reference before any audible PCM. The
- // separate analysis reader never rewinds a playback reader or its preroll.
- var requiresBalancePreanalysis: Bool { sourceCodec != "mpegh" && !decodedInputStarted }
- var waitingForBalance: Bool {
-  sourceCodec != "mpegh" && !started && balanceEnabled && !measurementReady &&
-   (requiresBalancePreanalysis || (!inputFinished && queued < 7*48000))
- }
+ // Source trimming is installed on the first PCM; balance never blocks playback.
+ var requiresBalancePreanalysis:Bool { false }
+ var waitingForBalance:Bool { false }
  var needsStartupWork: Bool {
   SystemAudioBufferPolicy.needsStartupPreparation(started:started,
    waitingForBalance:waitingForBalance, enqueued:enqueued, queued:queued,

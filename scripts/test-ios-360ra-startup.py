@@ -18,9 +18,9 @@ for balance in [false,true] {for decoded in [false,true] {for queued in [0,1024,
  precondition(!r.requiresBalancePreanalysis && !r.waitingForBalance,"360RA cannot wait for measurement")
 }}}
 var other=Route();other.sourceCodec="alac";other.balanceEnabled=true
-precondition(other.requiresBalancePreanalysis && other.waitingForBalance)
+precondition(!other.requiresBalancePreanalysis && !other.waitingForBalance)
 other.measurementReady=true;precondition(!other.waitingForBalance)
-print("PASS 360RA startup without preanalysis/cache; native stereo preparation preserved")
+print("PASS 360RA startup without preanalysis/cache; stereo and Audio Vivid also start directly")
 '''
 with tempfile.TemporaryDirectory(prefix='sda-direct-360ra-') as directory:
  path=Path(directory)/'main.swift';path.write_text(source,encoding='utf-8')
