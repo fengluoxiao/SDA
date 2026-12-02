@@ -19,6 +19,7 @@ final class SystemRoute {
  func restartAfterMeasurement(_ text:String,decodeReply:(UnsafeMutablePointer<CChar>?)throws->Any)throws{installed+=1}
 }
 final class Probe {
+ let prefs=UserDefaults(suiteName:"sda-programme-state-"+UUID().uuidString)!
  let lock=NSRecursiveLock();var generation=1;var hasPlayback=true
  var systemSpatial:SystemRoute?;var trackHash="";var playbackQueue:[[String:Any]]=[]
  var analysed=0;var installed=0;var onMeasure:(()throws->Void)?
@@ -28,6 +29,7 @@ final class Probe {
  private func measureNativeStereoReference(path:String,alac:Bool,av3a:Bool,valid:()->Bool)throws->String?{
   guard valid()else{return nil};analysed+=1;try onMeasure?();guard valid()else{return nil};return "reference"
  }
+ private func prepare360Track(_ url:URL,hash:String)throws{}
 '''
 tests=r'''
 let root=FileManager.default.temporaryDirectory.appendingPathComponent("sda-programme-test-"+UUID().uuidString)
@@ -67,5 +69,6 @@ def predicate(match):
  return "let check%d=try %s;precondition(check%d)"%(serial,match.group(1),serial)
 tests=re.sub(r"precondition\(try (p\.prepareNativeStereoReference\([^\n]*?\))\)",predicate,tests)
 with tempfile.TemporaryDirectory(prefix="sda-ios-programme-")as temporary:
- p=Path(temporary)/"main.swift";p.write_text(header+state+metrics+prepare+install+"}\n"+tests,encoding="utf-8")
+ cache=(root/"apps/mobile/modules/sda-core/ios/Programme360References.swift").read_text(encoding="utf-8")
+ p=Path(temporary)/"main.swift";p.write_text(cache+"\n"+header+state+metrics+prepare+install+"}\n"+tests,encoding="utf-8")
  subprocess.run(["xcrun","swift",str(p)],check=True)

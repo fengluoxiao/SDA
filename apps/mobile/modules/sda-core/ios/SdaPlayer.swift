@@ -28,6 +28,7 @@ final class SdaPlayer {
   let path: String; let bytes: UInt64; let modified: Date
  }
  private var loadedProgrammeReferences: [String:(StereoSourceIdentity,String)] = [:]
+ private lazy var programme360References = Programme360References(prefs)
  var stereoImportGeneration = 0
  #if targetEnvironment(simulator)
  var ciProgrammeAnalyses=0
@@ -142,6 +143,7 @@ final class SdaPlayer {
     try system.pump()
     return outputRouteStatus(system.status())
    case "objects": return try system.objects(decodeReply)
+   case "appleLoudness": system.setAppleLoudness(args["enabled"] as? Bool ?? false); return true
    case "balance": system.setBalance(args["enabled"] as? Bool ?? false); return true
    case "pause":
     system.setPaused(args["paused"] as? Bool ?? false)
@@ -262,7 +264,7 @@ final class SdaPlayer {
    "binauralEnabled": prefs.object(forKey:"sda.binauralEnabled") ?? true,
    "direct": prefs.object(forKey: "sda.direct") ?? true, "directional": prefs.object(forKey: "sda.directional") ?? true,
    "nearField": false, "metresPerUnit": prefs.object(forKey: "sda.scale") ?? 1.0,
-   "roomId": savedRoom(), "volumeBalanceEnabled": prefs.bool(forKey: "sda.balance")]
+   "roomId": savedRoom(), "volumeBalanceEnabled": prefs.bool(forKey: "sda.balance"), "appleLoudnessEnabled": prefs.bool(forKey:"sda.appleLoudness")]
  }
  func hrtfPath(_ set: String) throws -> String {
   let directory = "hrtf-restored/hrtf-dense"
@@ -319,6 +321,7 @@ final class SdaPlayer {
    try buildNativeOutput(h, start:sessionReady)
    if !sessionReady { isPaused = true; finishPreparation() }
    _ = try command("near", ["enabled":s["nearField"]!,"scale":s["metresPerUnit"]!])
+   _ = try command("appleLoudness", ["enabled":s["appleLoudnessEnabled"]!])
    _ = try command("balance", ["enabled":s["volumeBalanceEnabled"]!])
    _ = try command("volume", ["volume":1.0])
    _ = try command("spatialEnhancement", ["enabled":s["spatialEnhancementEnabled"]!])
@@ -575,6 +578,7 @@ final class SdaPlayer {
       throw SdaError.message("系统音频正被占用，请结束通话或其他音频后再播放")
      }
      systemSpatial = try SystemSpatial360(decodeReply:decodeReply,volume:1, alacUpmix:input.isAlac ? alacUpmixActive : nil, sourceCodec:input.isAv3a ? "av3a" : "mpegh")
+     systemSpatial?.setAppleLoudness(prefs.bool(forKey:"sda.appleLoudness"))
      systemSpatial?.setBalance(prefs.bool(forKey:"sda.balance"))
      hrtfState = input.isAlac ? "ALAC 立体声 → \(alacUpmixActive ? "7.1.4 上混" : "2.0") · 苹果系统输出 · KU100/房间已旁路" : "\(input.isAv3a ? "Audio Vivid" : "360RA") → 7.1.4 · 苹果系统空间音频请求 · KU100/房间已旁路"
     } else { try startNative(codec:input.nativeCodec) }
@@ -618,10 +622,16 @@ final class SdaPlayer {
    } catch { stopNative(); throw error }
   }
  }
- // The bridge owns a single MPEG-H instance. Analyze using that instance,
- // then recreate it for playback under the same lock. Input has its own reader.
- // Each chunk is bounded; cancellation cannot free an in-use decoder pointer.
+ // Usually installed from import preparation. Older queue entries take one
+ // complete pass, then retain a source- and route-specific scalar reference.
  func prepareSystemBalance(input: CompressedInput?, token: Int, hash: String) throws -> Bool {
+  let identity=try input.map{try Programme360References.Identity($0.sourcePath)}
+  let restored=try locked { () throws -> Bool in
+   guard generation==token,let system=systemSpatial,system.sourceCodec=="mpegh",!system.started,
+    !system.measurementReady,let identity,let value=programme360References.value(hash,system:true,identity:identity) else{return false}
+   try system.setMeasurement(value,decodeReply:decodeReply);return true
+  }
+  if restored{return true}
   let needed = locked { () -> Bool in
    guard generation == token, let system = systemSpatial,
      system.requiresBalancePreanalysis, (system.balanceEnabled || system.sourceCodec == "mpegh"), !system.started, !system.measurementReady else { return false }
@@ -648,13 +658,24 @@ final class SdaPlayer {
    guard generation == token, let system = systemSpatial else { return false }
    let measurement = try json(decodeReply(sda_ios_speakers_measurement(system.decoder)))
    try system.restartAfterMeasurement(measurement,decodeReply:decodeReply)
+   if system.sourceCodec=="mpegh",let identity,let input,
+     try Programme360References.Identity(input.sourcePath)==identity {
+    programme360References.store(measurement,hash:hash,system:true,identity:identity)
+   }
    return true
   }
  }
- // Use the exclusive decoder in a silent, bounded first pass, then rewind its
- // history while retaining one common source gain. Playback's reader is untouched.
- func prepareNative360(input: CompressedInput?, token: Int) throws -> Bool {
+ // Older unprepared queue entries need one bounded first pass. Retain its
+ // scalar result for subsequent plays; playback's reader remains untouched.
+ func prepareNative360(input: CompressedInput?, token: Int, hash: String) throws -> Bool {
   guard let input else { throw SdaError.message("360RA 响度分析输入未打开") }
+  let identity=try Programme360References.Identity(input.sourcePath)
+  let restored=locked { () -> Bool in
+   guard generation==token,systemSpatial==nil,let value=programme360References.value(hash,system:false,identity:identity) else{return false}
+   do {_ = try command("mpeghNormalized",["json":value]);return true}
+   catch {programme360References.remove(hash,system:false);return false}
+  }
+  if restored{return true}
   try locked {
    guard generation == token, systemSpatial == nil else { return }
    _ = try command("mpeghNormalizeBegin")
@@ -665,7 +686,12 @@ final class SdaPlayer {
     let data = try input.next(chunkBytes:24*1024)
     return try locked {
      guard generation == token, let h = handle else { return nil }
-     guard let data else { _ = try command("mpeghNormalizeEnd"); return false }
+     guard let data else {
+      let value=try json(command("mpeghNormalizeEnd"))
+      guard try Programme360References.Identity(input.sourcePath)==identity else{throw SdaError.message("分析时音源发生变化，请重新打开文件")}
+      programme360References.store(value,hash:hash,system:false,identity:identity)
+      return false
+     }
      _ = try data.withUnsafeBytes { try decodeReply(sda_ios_feed(h,$0.bindMemory(to:UInt8.self).baseAddress,data.count)) }
      return true
     }
@@ -674,13 +700,39 @@ final class SdaPlayer {
    if !more { return true }
   }
  }
+ private func prepare360Track(_ url:URL, hash:String) throws {
+  let identity=try Programme360References.Identity(url.path)
+  let system=locked{_ = settings();return prefs.bool(forKey:"sda.systemSpatial360RA") && (prefs.object(forKey:"sda.binauralEnabled") as? Bool ?? true)}
+  if locked({programme360References.value(hash,system:system,identity:identity) != nil}){return}
+  let importToken=locked{stereoImportGeneration}
+  var error:UnsafeMutablePointer<CChar>?
+  guard let reference=sda_ios_mpegh_reference_create(url.path,system,&error) else{
+   _ = try decodeReply(error);throw SdaError.message("360RA 响度分析初始化失败")
+  }
+  defer{sda_ios_mpegh_reference_close(reference)}
+  while locked({stereoImportGeneration==importToken}) {
+   let completed:String?=try autoreleasepool {
+    guard let step=try decodeReply(sda_ios_mpegh_reference_step(reference)) as? [String:Any] else{throw SdaError.message("360RA 响度分析结果无效")}
+    guard step["done"] as? Bool == true else{return nil}
+    guard let value=step[system ? "measurement" : "normalization"] as? [String:Any] else{throw SdaError.message("360RA 整曲响度参考缺失")}
+    return try json(value)
+   }
+   if let completed {
+    guard try Programme360References.Identity(url.path)==identity else{throw SdaError.message("分析时音源发生变化，请重新打开文件")}
+    locked{if stereoImportGeneration==importToken{programme360References.store(completed,hash:hash,system:system,identity:identity)}}
+    return
+   }
+  }
+  throw SdaError.message("360RA 响度分析已取消")
+ }
  // Scalar programme settings belong to loaded sources in this app session; never persist them.
  func prepareStereoTrack(_ uri: String, _ name: String, _ hash: String) throws {
   guard let url = URL(string:uri), url.isFileURL else { throw SdaError.message("请选择本地音频文件") }
   guard hash.range(of:"^[0-9a-f]{64}$",options:.regularExpression) != nil else { throw SdaError.message("文件标识无效") }
   let ext = (name as NSString).pathExtension.lowercased()
-  guard ["mp3","m4a","mp4","av3a"].contains(ext) else { return }
+  guard ["mp3","m4a","mp4","av3a","mhas"].contains(ext) else { return }
   let input = try CompressedInput(url:url,name:name)
+  if ext=="mhas",!input.isSdar {try withExtendedLifetime(input){try prepare360Track(url,hash:hash)};return}
   guard !input.isSdar && (input.isAlac || ext == "mp3" || input.isAv3a) else { return }
   let identity = try stereoSourceIdentity(url.path)
   if locked({ loadedProgrammeReferences[hash]?.0 == identity }) {
@@ -767,7 +819,7 @@ final class SdaPlayer {
    let systemMode = locked { systemSpatial != nil && generation == token }
    if systemMode && !input.isAv3a { if !(try prepareSystemBalance(input:analysisInput,token:token,hash:hash)) { return }; lastProgress = Date() }
    else if !systemMode && analysisInput != nil {
-    if !(try prepareNative360(input:analysisInput,token:token)) { return }; lastProgress = Date()
+    if !(try prepareNative360(input:analysisInput,token:token,hash:hash)) { return }; lastProgress = Date()
    }
    else { if !(try prepareNativeStereoReference(path:stereoReferencePath,alac:input.isAlac,av3a:input.isAv3a,token:token,hash:hash)) { return }; lastProgress = Date() }
    while true {

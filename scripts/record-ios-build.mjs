@@ -35,6 +35,7 @@ paths.push('apps/mobile/src/retired-ai-cleanup.ts','apps/mobile/src/scene-frame-
 // Keep test provenance separate from package creation; no regression runs here.
 if(existsSync(join(root,'crates/sda-native/src/ios_stack_tests.rs')))paths.push('crates/sda-native/src/ios_stack_tests.rs');
 paths.push('apps/native-renderer/src/near_field.rs','apps/native-renderer/src/authored.rs');
+paths.push('apps/mobile/modules/sda-core/ios/Programme360References.swift');
 const sources=Object.fromEntries(paths.map(path=>[path,sha(readFileSync(join(root,path)))]));
 const sourceCheckoutCommit=execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim();
 const sourceCommit=process.env.SDA_SOURCE_COMMIT??process.env.GITHUB_SHA??sourceCheckoutCommit;

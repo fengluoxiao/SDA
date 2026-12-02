@@ -201,6 +201,7 @@ pub unsafe extern "C" fn sda_ios_command(
             "spatialLayerGain" => e.set_spatial_layer_gain_db(number("gainDb")?)?,
             "listeningProfile" => e.set_listening_profile(str_arg("json")?)?,
             "spatialEnhancement" => e.set_spatial_enhancement(boolean("enabled")?)?,
+            "appleLoudness" => e.set_apple_loudness(boolean("enabled")?)?,
             "balance" => e.set_volume_balance(boolean("enabled")?)?,
             "measured" => e.set_measured_loudness(str_arg("json")?)?,
             "mpeghNormalizeBegin" => e.mpegh_decoder.as_mut().ok_or("MPEG-H source is not open")?.begin_normalization()?,
@@ -208,6 +209,12 @@ pub unsafe extern "C" fn sda_ios_command(
                 let measurement = e.mpegh_decoder.as_mut().ok_or("MPEG-H source is not open")?.finish_normalization()?;
                 // The public balance sees the calibrated reference, so enabling
                 // it cannot apply the source attenuation a second time.
+                e.balance.set_fresh_complete(measurement)?;
+                return serde_json::to_value(e.mpegh_decoder.as_ref().unwrap().normalization()).map_err(|e|e.to_string());
+            },
+            "mpeghNormalized" => {
+                let reference: mpegh::SourceNormalization=serde_json::from_str(str_arg("json")?).map_err(|e|e.to_string())?;
+                let measurement=e.mpegh_decoder.as_mut().ok_or("MPEG-H source is not open")?.use_normalization(reference)?;
                 e.balance.set_fresh_complete(measurement)?;
             },
             "loudness" => return Ok(json!(e.complete_loudness_json())),
@@ -568,7 +575,7 @@ mod tests {
             struct Close(*mut std::ffi::c_void);
             impl Drop for Close { fn drop(&mut self) { unsafe { sda_ios_sources_close(self.0); } } }
             let _close = Close(host);
-            assert!(mpegh::MpeghDecoder::new_7_1_4().is_err());
+            drop(mpegh::MpeghDecoder::new_7_1_4().unwrap());
             let mut actual = vec![];
             for chunk in bytes.chunks(997) {
                 value(sda_ios_sources_feed(host,chunk.as_ptr(),chunk.len(),false));
@@ -754,6 +761,28 @@ pub unsafe extern "C" fn sda_ios_alac_feed(p: *mut std::ffi::c_void, bytes: *con
 }
 
 // Separate speaker PCM ABI. Never enters MobileEngine, HRTF, room or stereo FIFO.
+#[cfg(test)]
+mod apple_loudness_tests {
+    use super::*;
+    #[test]
+    fn apple_loudness_speaker_output_includes_alac_and_is_balance_gated() {
+        for alac in [false,true] {for balance in [false,true] {for apple in [false,true] {
+            let h=unsafe {sda_ios_alac_speakers_create(false)};
+            {
+                let host=unsafe {&mut *h.cast::<SpeakerHost>()};
+                if !alac {host.av3a_decoder=Some(sda_core::StreamingDecoder::new("av3a").unwrap());host.channels=12;}
+                host.target_gain=0.5;
+                host.pcm.extend(std::iter::repeat_n(0.02,256*host.channels));
+            }
+            unsafe {sda_ios_speakers_balance(h,balance);sda_ios_speakers_apple_loudness(h,apple);}
+            let mut output=vec![0.;256*12];let frames=unsafe {sda_ios_speakers_read(h,output.as_mut_ptr(),256)};
+            assert_eq!(frames,256);
+            let ratio=if balance {0.5*if apple {10_f32.powf(1.5/20.)}else{1.}}else{1.};
+            assert!((output[0]-0.02*ratio).abs()<1e-7,"alac={alac} balance={balance} apple={apple}");
+            unsafe {sda_ios_speakers_close(h)};
+        }}}
+    }
+}
 struct SpeakerHost {
     decoder: Option<mpegh::MpeghDecoder>,
     av3a_decoder: Option<sda_core::StreamingDecoder>,
@@ -765,6 +794,7 @@ struct SpeakerHost {
     active: crate::ObjectSnapshot,
     meter: crate::balance::LoudnessMeter,
     balance_enabled: bool,
+    apple_loudness: bool,
     measured_frames: usize,
     target_gain: f32,
     gain: f32,
@@ -777,7 +807,7 @@ pub unsafe extern "C" fn sda_ios_speakers_create(error: *mut *mut c_char) -> *mu
     let result = std::panic::catch_unwind(|| mpegh::MpeghDecoder::new_7_1_4()).unwrap_or_else(|_| Err("speaker decoder panic".into()));
     match result {
         Ok(decoder) => Box::into_raw(Box::new(SpeakerHost { decoder: Some(decoder), av3a_decoder: None, alac: Default::default(), channels: 12, upmix: false, pcm: Default::default(), events: Default::default(), active: Default::default(),
-            meter: crate::balance::LoudnessMeter::speakers_7_1_4(), balance_enabled: false, measured_frames: 0, target_gain: 1.0, gain: 1.0, read_started: false, measure_only: false, fixed_measurement: None })).cast(),
+            meter: crate::balance::LoudnessMeter::speakers_7_1_4(), balance_enabled: false, apple_loudness: false, measured_frames: 0, target_gain: 1.0, gain: 1.0, read_started: false, measure_only: false, fixed_measurement: None })).cast(),
         Err(e) => { if !error.is_null() { unsafe { *error = reply(Err(e)); } } std::ptr::null_mut() }
     }
 }
@@ -791,7 +821,7 @@ pub unsafe extern "C" fn sda_ios_av3a_speakers_create(error: *mut *mut c_char) -
         Ok(decoder) => Box::into_raw(Box::new(SpeakerHost { decoder: None, av3a_decoder: Some(decoder),
             alac: Default::default(), channels: 12, upmix: false, pcm: Default::default(),
             events: Default::default(), active: Default::default(),
-            meter: crate::balance::LoudnessMeter::speakers_7_1_4(), balance_enabled: false,
+            meter: crate::balance::LoudnessMeter::speakers_7_1_4(), balance_enabled: false, apple_loudness: false,
             measured_frames: 0, target_gain: 1.0, gain: 1.0, read_started: false,
             measure_only: false, fixed_measurement: None })).cast(),
         Err(e) => { if !error.is_null() { unsafe { *error = reply(Err(e)); } } std::ptr::null_mut() }
@@ -852,7 +882,7 @@ pub unsafe extern "C" fn sda_ios_speakers_feed(p: *mut std::ffi::c_void, bytes: 
 pub unsafe extern "C" fn sda_ios_alac_speakers_create(upmix: bool) -> *mut std::ffi::c_void {
     Box::into_raw(Box::new(SpeakerHost { decoder:None, av3a_decoder:None, alac:Default::default(), channels:if upmix {12} else {2}, upmix,
         pcm:Default::default(), events:Default::default(), active:Default::default(), meter:crate::balance::LoudnessMeter::new(48000),
-        balance_enabled:false, measured_frames:0, target_gain:1.0, gain:1.0, read_started:false, measure_only:false, fixed_measurement:None })).cast()
+        balance_enabled:false, apple_loudness:false, measured_frames:0, target_gain:1.0, gain:1.0, read_started:false, measure_only:false, fixed_measurement:None })).cast()
 }
 #[no_mangle]
 pub unsafe extern "C" fn sda_ios_alac_speakers_feed(p: *mut std::ffi::c_void, bytes: *const u8, len: usize, finish: bool) -> *mut c_char {
@@ -926,14 +956,14 @@ pub unsafe extern "C" fn sda_ios_speakers_read(p: *mut std::ffi::c_void, out: *m
             Ok(frame) => Some(frame), Err(_) => return 0,
         }
     } else { None };
+    let base_gain = if host.decoder.is_some() || host.balance_enabled {host.target_gain} else {1.0};
+    let selected_gain = base_gain * if host.balance_enabled && host.apple_loudness {10_f32.powf(1.5/20.)} else {1.};
     if frames > 0 && !host.read_started {
-        host.gain = if host.decoder.is_some() || host.balance_enabled { host.target_gain } else { 1.0 };
+        host.gain = selected_gain;
         host.read_started = true;
     }
     for i in 0..frames {
-        // MPEG-H's base calibration precedes the Apple renderer and survives
-        // the optional programme-balance toggle, just like the native source tap.
-        let target = if host.decoder.is_some() || host.balance_enabled { host.target_gain } else { 1.0 };
+        let target = selected_gain;
         // A single smooth gain for all 12 channels, including LFE. No remapping.
         host.gain += (target - host.gain).clamp(-1.0/12000.0, 1.0/12000.0);
         for ch in 0..host.channels {
@@ -963,6 +993,10 @@ pub unsafe extern "C" fn sda_ios_speakers_objects(p: *mut std::ffi::c_void, cloc
         let host = unsafe { &mut *p.cast::<SpeakerHost>() };
         serde_json::to_value(crate::snapshot_at_clock(&mut host.events, &mut host.active, clock)).map_err(|e| e.to_string())
     })
+}
+#[no_mangle]
+pub unsafe extern "C" fn sda_ios_speakers_apple_loudness(p: *mut std::ffi::c_void, enabled: bool) {
+    if !p.is_null() { unsafe { (*p.cast::<SpeakerHost>()).apple_loudness = enabled; } }
 }
 #[no_mangle]
 pub unsafe extern "C" fn sda_ios_speakers_balance(p: *mut std::ffi::c_void, enabled: bool) {
@@ -1293,6 +1327,20 @@ pub unsafe extern "C" fn sda_ios_sdar_metadata(path:*const c_char)->*mut c_char 
 pub unsafe extern "C" fn sda_ios_is_sdar(path:*const c_char)->i32{std::panic::catch_unwind(||{let Ok(path)=(unsafe{text(path)})else{return 0};i32::from(sda_format::BedFile::is_sda(path))}).unwrap_or(0)}
 
 // The feeder owns the analysis handle; no callback/engine lock is needed.
+#[no_mangle]
+pub unsafe extern "C" fn sda_ios_mpegh_reference_create(path:*const c_char,speakers:bool,error:*mut *mut c_char)->*mut std::ffi::c_void {
+    let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||mpegh::NormalizationAnalysis::open(std::path::Path::new(unsafe{text(path)?}),speakers)))
+        .unwrap_or_else(|_|Err("360RA reference initialization panic".into()));
+    match result {Ok(analysis)=>Box::into_raw(Box::new(analysis)).cast(),Err(e)=>{if !error.is_null(){unsafe{*error=reply(Err(e));}}std::ptr::null_mut()}}
+}
+#[no_mangle]
+pub unsafe extern "C" fn sda_ios_mpegh_reference_step(p:*mut std::ffi::c_void)->*mut c_char {
+    guarded(||unsafe{p.cast::<mpegh::NormalizationAnalysis>().as_mut()}.ok_or("360RA reference unavailable")?.step())
+}
+#[no_mangle]
+pub unsafe extern "C" fn sda_ios_mpegh_reference_close(p:*mut std::ffi::c_void) {
+    if !p.is_null(){drop(unsafe{Box::from_raw(p.cast::<mpegh::NormalizationAnalysis>())});}
+}
 #[no_mangle]
 pub unsafe extern "C" fn sda_ios_stereo_reference_create(path: *const c_char, alac: bool, error: *mut *mut c_char) -> *mut std::ffi::c_void {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

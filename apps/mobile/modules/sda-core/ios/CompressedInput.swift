@@ -39,6 +39,7 @@ final class CompressedInput {
  // Restart container iteration and discard already-submitted timestamps.
  private var sequentialRecovery = false
  private let url: URL
+ var sourcePath: String { url.path }
  private let scoped: Bool
  init(url: URL, name: String) throws {
   self.url = url
