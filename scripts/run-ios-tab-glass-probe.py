@@ -21,6 +21,7 @@ def method(text,anchor):
     return text[start:end]
 visibility=method(native['host'],'- (void)applyBottomAccessoryVisibility API_AVAILABLE')
 visibility=visibility.replace('if (_sdaTabBarTouchObserver.active)', 'if (_gateEnabled && _sdaTabBarTouchObserver.active)')
+visibility=visibility.replace('if (_sdaTabBarTouchObserver == nil &&', 'if (!_pureUIKit && _sdaTabBarTouchObserver == nil &&')
 visibility=visibility.replace('  [_controller setBottomAccessory:nextAccessory animated:YES];','  if (_sdaTabBarTouchObserver.active) ++_writesDuringTouch;\n  [_controller setBottomAccessory:nextAccessory animated:YES];\n  [self report:@"accessory-set"];')
 predicate=method(native['controller'],'- (BOOL)isNavigationStateUpdateStale:')
 source=(root/'scripts/ios-tab-glass-probe/Probe.mm').read_text()
@@ -63,25 +64,38 @@ runtime_data=json.loads(run('xcrun','simctl','list','runtimes','-j').stdout)
 (out/'runtimes.json').write_text(json.dumps(runtime_data,indent=2))
 runtimes=[x for x in runtime_data['runtimes'] if x.get('isAvailable') and 'iOS' in x['name'] and int(x['version'].split('.')[0])>=26]
 assert runtimes,'No available iOS 26+ simulator runtime'
-runtime=max(runtimes,key=lambda x:tuple(map(int,x['version'].split('.'))))
+sdk_version=run('xcrun','--sdk','iphonesimulator','--show-sdk-version').stdout.strip()
+matching=[x for x in runtimes if x['version']==sdk_version]
+runtime=max(matching or runtimes,key=lambda x:tuple(map(int,x['version'].split('.'))))
 devices=json.loads(run('xcrun','simctl','list','devicetypes','-j').stdout)['devicetypes']
 phones=[x for x in devices if x['name'].startswith('iPhone')]
+phones.sort(key=lambda x:(x['name'] not in ['iPhone 17 Pro','iPhone 17','iPhone 17 Pro Max'],x['name']))
 udid=None
-for device in reversed(phones):
+for device in phones:
     attempt=subprocess.run(['xcrun','simctl','create','SDA-Tab-Glass-Probe',device['identifier'],runtime['identifier']],capture_output=True,text=True)
     if attempt.returncode==0:udid=attempt.stdout.strip();break
 assert udid,'No compatible iPhone simulator device'
+(out/'simulator.json').write_text(json.dumps({'udid':udid,'sdkVersion':sdk_version,'runtime':runtime,'device':device},indent=2))
 try:
-    run('xcrun','simctl','boot',udid);run('xcrun','simctl','bootstatus',udid,'-b',timeout=180)
-    (out/'simulator.json').write_text(json.dumps({'udid':udid,'runtime':runtime,'device':device},indent=2))
+    # Compile before booting so SDK errors are visible independently of boot health.
+    build_log=out/'xcode-build.log'
+    common=['xcodebuild','-project',str(project_dir),'-scheme','TabProbe','-configuration','Release','-derivedDataPath',str(out/'DerivedData'),'CODE_SIGNING_ALLOWED=NO','ARCHS=arm64']
+    with build_log.open('w') as f:
+        build=subprocess.run([*common,'build-for-testing','-destination','generic/platform=iOS Simulator'],stdout=f,stderr=subprocess.STDOUT,timeout=300)
+    if build.returncode:
+        print('\n'.join(build_log.read_text().splitlines()[-60:]));raise SystemExit(build.returncode)
+    run('xcrun','simctl','boot',udid)
+    with (out/'simulator-boot.log').open('w') as f:
+        subprocess.run(['xcrun','simctl','bootstatus',udid,'-b'],stdout=f,stderr=subprocess.STDOUT,check=True,timeout=360)
     log=out/'xcode-probe.log'
     with log.open('w') as f:
-        result=subprocess.run(['xcodebuild','test','-project',str(project_dir),'-scheme','TabProbe','-configuration','Release','-destination','id='+udid,'-derivedDataPath',str(out/'DerivedData'),'-resultBundlePath',str(out/'results.xcresult'),'CODE_SIGNING_ALLOWED=NO'],stdout=f,stderr=subprocess.STDOUT,timeout=900)
+        result=subprocess.run([*common,'test-without-building','-destination','id='+udid,'-resultBundlePath',str(out/'results.xcresult')],stdout=f,stderr=subprocess.STDOUT,timeout=900)
     print('\n'.join(log.read_text().splitlines()[-45:]))
     subprocess.run(['xcrun','xcresulttool','export','attachments','--path',str(out/'results.xcresult'),'--output-path',str(out/'screenshots')],capture_output=True,text=True)
     try:
         container=Path(run('xcrun','simctl','get_app_container',udid,'app.sda.tabprobe','data').stdout.strip())
-        (out/'native-probe.json').write_bytes((container/'Documents/probe.json').read_bytes())
+        for report in (container/'Documents').glob('probe-*.json'):
+            (out/report.name).write_bytes(report.read_bytes())
     except Exception as error:print('Probe report unavailable:',type(error).__name__)
     if result.returncode:raise SystemExit(result.returncode)
 finally:

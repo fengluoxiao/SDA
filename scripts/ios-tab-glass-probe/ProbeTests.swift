@@ -26,4 +26,14 @@ final class ProbeTests: XCTestCase {
   }
   func testBaseline() {runCase(reject: false,gate: false)}
   func testProtected() {runCase(reject: true,gate: true)}
+  func testPureUIKit() {
+    let app = XCUIApplication();app.launchArguments = ["--pure"];app.launch()
+    let library = app.tabBars.buttons["资料库"], space = app.tabBars.buttons["空间"]
+    XCTAssertTrue(library.waitForExistence(timeout: 20));library.tap();space.tap()
+    let a = space.coordinate(withNormalizedOffset: CGVector(dx:0.5,dy:0.5))
+    let b = library.coordinate(withNormalizedOffset: CGVector(dx:0.5,dy:0.5))
+    a.press(forDuration:0.1,thenDragTo:b,withVelocity:.slow,thenHoldForDuration:0.1)
+    snapshot(app,"pure-uikit-native-drag")
+    XCTAssertTrue(library.isHittable);XCTAssertTrue(space.isHittable)
+  }
 }

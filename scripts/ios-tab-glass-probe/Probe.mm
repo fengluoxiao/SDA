@@ -13,6 +13,12 @@
 @end
 @implementation SDANavigationState @end
 
+// Match RNSTabsBottomAccessoryWrapperView's full available width policy.
+@interface SDAProbeAccessoryContent : UIView @end
+@implementation SDAProbeAccessoryContent
+- (CGSize)sizeThatFits:(CGSize)size { return size; }
+@end
+
 @interface RNSTabsHostComponentView : NSObject <UITabBarControllerDelegate> {
   UITabBarController *_controller;
   UIView *_bottomAccessoryWrapperView;
@@ -22,7 +28,9 @@
   BOOL _bottomAccessoryHidden;
   BOOL _gateEnabled;
   BOOL _rejectEnabled;
+  BOOL _pureUIKit;
   BOOL _applyingJS;
+  void (^_heldJSRequest)(void);
   NSInteger _writesDuringTouch;
   NSInteger _selectionRollbacks;
   NSInteger _rejected;
@@ -45,11 +53,12 @@
     _controller.delegate = self;
     _gateEnabled = [NSProcessInfo.processInfo.arguments containsObject:@"--gate"];
     _rejectEnabled = [NSProcessInfo.processInfo.arguments containsObject:@"--reject"];
+    _pureUIKit = [NSProcessInfo.processInfo.arguments containsObject:@"--pure"];
     _events = [NSMutableArray new];
     _navigationState = [SDANavigationState new];
     _lastUINavigationState = [SDANavigationState new];
     _bottomAccessoryHidden = YES;
-    _bottomAccessoryWrapperView = [UIView new];
+    _bottomAccessoryWrapperView = [SDAProbeAccessoryContent new];
     UILabel *song = [UILabel new];song.text = @"Ref:rain · Aimer";
     song.frame = CGRectMake(16, 4, 260, 44);
     [_bottomAccessoryWrapperView addSubview:song];
@@ -74,7 +83,8 @@
   NSDictionary *report = @{@"gate":@(_gateEnabled),@"reject":@(_rejectEnabled),@"rollbacks":@(_selectionRollbacks),@"rejected":@(_rejected),@"writesDuringTouch":@(_writesDuringTouch),@"maxMainTickMs":@(_maxTick),@"events":_events};
   NSData *data = [NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted error:nil];
   NSURL *directory = [[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
-  [data writeToURL:[directory URLByAppendingPathComponent:@"probe.json"] atomically:YES];
+  NSString *name = _pureUIKit ? @"probe-pure.json" : _gateEnabled ? @"probe-protected.json" : @"probe-baseline.json";
+  [data writeToURL:[directory URLByAppendingPathComponent:name] atomically:YES];
 }
 /* STALE_PREDICATE */
 /* VISIBILITY_METHOD */
@@ -89,9 +99,10 @@
   _bottomAccessoryHidden = selected == 0;
   [self applyBottomAccessoryVisibility];
   [self report:@"accessory-update"];
-  // Give an earlier JS response time to arrive after a subsequent native input.
-  double delay = selected == 1 ? 0.8 : 0.05;
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+  if (_pureUIKit) return;
+  // Hold an earlier JS response until the next native input. This establishes
+  // the race deterministically without depending on XCTest's idle-wait duration.
+  void (^applyJS)(void) = ^{
     RNSTabsNavigationStateUpdateRequest *request = [RNSTabsNavigationStateUpdateRequest new];
     request.baseProvenance = base;
     if (self->_rejectEnabled && [self isNavigationStateUpdateStale:request]) {
@@ -105,7 +116,14 @@
       ++self->_navigationState.provenance;
       [self report:@"accepted-stale-js"];
     }
-  });
+  };
+  if (selected == 1) {
+    _heldJSRequest = applyJS;
+  } else if (_heldJSRequest != nil) {
+    void (^olderRequest)(void) = _heldJSRequest;
+    _heldJSRequest = nil;
+    dispatch_async(dispatch_get_main_queue(), olderRequest);
+  }
 }
 @end
 
@@ -128,6 +146,11 @@
       return page;
     }];
     [items addObject:tab];
+    UITabBarAppearance *appearance = [UITabBarAppearance new];
+    appearance.backgroundColor = UIColor.clearColor;
+    appearance.shadowColor = UIColor.clearColor;
+    tab.viewController.tabBarItem.standardAppearance = appearance;
+    tab.viewController.tabBarItem.scrollEdgeAppearance = appearance;
   }
   tabs.tabs = items;
   self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
