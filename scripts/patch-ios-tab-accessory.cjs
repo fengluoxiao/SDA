@@ -1,16 +1,20 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const POLICY = 'SDA_TAB_ACCESSORY_ASYNC_LAYOUT_V1';
+const SIZE_POLICY = 'SDA_TAB_ACCESSORY_LAYOUT_SIZE_GUARD_V1';
 const files = {
   state: 'ios/tabs/bottom-accessory/RNSTabsBottomAccessoryShadowStateProxy.mm',
   host: 'ios/tabs/host/RNSTabsHostComponentView.mm',
+  shadow: 'common/cpp/react/renderer/components/rnscreens/RNSTabsBottomAccessoryShadowNode.h',
+  descriptor: 'common/cpp/react/renderer/components/rnscreens/RNSTabsBottomAccessoryComponentDescriptor.h',
 };
+const markers = { state: POLICY, host: POLICY, shadow: SIZE_POLICY, descriptor: SIZE_POLICY };
 function replaceOnce(source, from, to) {
   if (source.split(from).length !== 2) throw Error('Unsupported react-native-screens tab accessory source');
   return source.replace(from, to);
 }
 function patchSource(source, kind) {
-  if (source.includes(POLICY)) return source;
+  if (source.includes(markers[kind])) return source;
   let text = source.replace(/\r\n/g, '\n');
   if (kind === 'state') {
     text = replaceOnce(text, '#import "RNSTabsBottomAccessoryShadowStateProxy.h"', '#import "RNSTabsBottomAccessoryShadowStateProxy.h"\n#include <cmath>');
@@ -89,6 +93,24 @@ function patchSource(source, kind) {
   [_controller setBottomAccessory:nextAccessory animated:YES];
 }
 ` + text.slice(end);
+  } else if (kind === 'shadow') {
+    text = replaceOnce(text, '#include "RNSTabsBottomAccessoryState.h"', '#include "RNSTabsBottomAccessoryState.h"\n#include <yoga/style/Style.h>');
+    text = replaceOnce(text, '#pragma mark - Custom interface', `#pragma mark - Custom interface
+  // ${SIZE_POLICY}: adopt runs on every clone, including scroll and playback updates.
+  // React Native's setSize dirties Yoga unconditionally. Compare the Yoga style
+  // (not the last layout result) so unchanged state cannot dirty the whole root.
+  void sdaSetSizeIfChanged(Size size) const {
+    const auto &style = yogaNode_.style();
+    if (style.dimension(yoga::Dimension::Width) == yoga::StyleSizeLength::points(size.width) &&
+        style.dimension(yoga::Dimension::Height) == yoga::StyleSizeLength::points(size.height)) {
+      return;
+    }
+    setSize(size);
+  }
+`);
+  } else if (kind === 'descriptor') {
+    text = replaceOnce(text, '      tabsBottomAccessoryShadowNode.setSize(stateData.frameSize);', `      // ${SIZE_POLICY}: unchanged native size must preserve clean Yoga layout.
+      tabsBottomAccessoryShadowNode.sdaSetSizeIfChanged(stateData.frameSize);`);
   } else throw Error('Unknown tab accessory patch: ' + kind);
   return text;
 }
@@ -101,4 +123,4 @@ function patchIOSTabAccessory(projectRoot) {
     if (before !== after) fs.writeFileSync(file, after);
   }
 }
-module.exports = { patchIOSTabAccessory, patchSource, files, POLICY };
+module.exports = { patchIOSTabAccessory, patchSource, files, markers, POLICY, SIZE_POLICY };
