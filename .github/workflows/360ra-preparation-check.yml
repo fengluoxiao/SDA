@@ -8,6 +8,26 @@ on:
 permissions:
   contents: read
 jobs:
+  accessory-yoga:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref }}
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '9.15.9'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - name: Exercise accessory adoption with real Yoga
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts --config.node-linker=hoisted
+          node -e "require('./scripts/patch-ios-tab-accessory.cjs').patchIOSTabAccessory(require('path').resolve('apps/mobile'))"
+          python3 scripts/test-ios-tab-accessory-yoga.py
   swift-state:
     runs-on: macos-26
     timeout-minutes: 10
