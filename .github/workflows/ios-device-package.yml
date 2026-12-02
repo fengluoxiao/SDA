@@ -101,13 +101,17 @@ jobs:
       - name: Restore CocoaPods downloads
         uses: actions/cache@v4
         with:
-          path: |
-            ~/Library/Caches/CocoaPods
-            ~/Library/Caches/ReactNative
-          key: ios-pods-v2-${{ steps.xcode.outputs.fingerprint }}-${{ hashFiles('pnpm-lock.yaml', 'apps/mobile/modules/**/*.podspec') }}
+          path: ~/Library/Caches/CocoaPods
+          key: ios-pods-v1-${{ steps.xcode.outputs.fingerprint }}-${{ hashFiles('pnpm-lock.yaml', 'apps/mobile/modules/**/*.podspec') }}
           restore-keys: |
-            ios-pods-v2-${{ steps.xcode.outputs.fingerprint }}-
             ios-pods-v1-${{ steps.xcode.outputs.fingerprint }}-
+      - name: Restore Hermes downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/ReactNative
+          key: ios-hermes-v1-${{ steps.xcode.outputs.fingerprint }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ios-hermes-v1-${{ steps.xcode.outputs.fingerprint }}-
       - name: Generate Xcode project and install CocoaPods
         run: |
           set -o pipefail
