@@ -1,5 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
+// Investigation only. Real UIKit traces did not reproduce accessory writes
+// during a tab touch, so production prebuild does not install this observer.
 const POLICY = 'SDA_TAB_INTERACTION_ACCESSORY_GATE_V1';
 const relative = 'ios/tabs/host/RNSTabsHostComponentView.mm';
 function once(text, from, to) {
@@ -102,4 +104,20 @@ function patchIOSTabInteraction(projectRoot) {
   const after = patchSource(before);
   if (after !== before) fs.writeFileSync(file, after);
 }
-module.exports = { patchIOSTabInteraction, patchSource, observer, gate, relative, POLICY };
+function unpatchSource(source) {
+  if (!source.includes(POLICY)) return source;
+  let text = source.replace(/\r\n/g, '\n');
+  text = once(text, '#import <UIKit/UIGestureRecognizerSubclass.h>\n', '');
+  text = once(text, observer, '');
+  text = once(text, '\n  SDATabBarTouchObserver *_sdaTabBarTouchObserver;\n  BOOL _sdaAccessoryVisibilityDeferred;', '');
+  text = once(text, gate, '');
+  text = once(text, `#if RNS_TABS_BOTTOM_ACCESSORY_AVAILABLE
+      strongSelf->_sdaAccessoryVisibilityDeferred = NO;
+      strongSelf->_sdaTabBarTouchObserver.onInteractionEnd = nil;
+      [strongSelf->_sdaTabBarTouchObserver.view removeGestureRecognizer:strongSelf->_sdaTabBarTouchObserver];
+      strongSelf->_sdaTabBarTouchObserver = nil;
+#endif
+`, '');
+  return text;
+}
+module.exports = { patchIOSTabInteraction, patchSource, unpatchSource, observer, gate, relative, POLICY };

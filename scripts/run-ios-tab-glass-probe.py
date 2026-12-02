@@ -21,7 +21,7 @@ def method(text,anchor):
     return text[start:end]
 visibility=method(native['host'],'- (void)applyBottomAccessoryVisibility API_AVAILABLE')
 visibility=visibility.replace('if (_sdaTabBarTouchObserver.active)', 'if (_gateEnabled && _sdaTabBarTouchObserver.active)')
-visibility=visibility.replace('if (_sdaTabBarTouchObserver == nil &&', 'if (!_pureUIKit && _sdaTabBarTouchObserver == nil &&')
+visibility=visibility.replace('if (_sdaTabBarTouchObserver == nil &&', 'if (_gateEnabled && _sdaTabBarTouchObserver == nil &&')
 visibility=visibility.replace('  [_controller setBottomAccessory:nextAccessory animated:YES];','  if (_sdaTabBarTouchObserver.active) ++_writesDuringTouch;\n  [_controller setBottomAccessory:nextAccessory animated:YES];\n  [self report:@"accessory-set"];')
 predicate=method(native['controller'],'- (BOOL)isNavigationStateUpdateStale:')
 source=(root/'scripts/ios-tab-glass-probe/Probe.mm').read_text()
@@ -65,11 +65,15 @@ runtime_data=json.loads(run('xcrun','simctl','list','runtimes','-j').stdout)
 runtimes=[x for x in runtime_data['runtimes'] if x.get('isAvailable') and 'iOS' in x['name'] and int(x['version'].split('.')[0])>=26]
 assert runtimes,'No available iOS 26+ simulator runtime'
 sdk_version=run('xcrun','--sdk','iphonesimulator','--show-sdk-version').stdout.strip()
-matching=[x for x in runtimes if x['version']==sdk_version]
 sdk_tuple=tuple(map(int,sdk_version.split('.')))
 compatible=[x for x in runtimes if int(x['version'].split('.')[0])==sdk_tuple[0] and tuple(map(int,x['version'].split('.')))<=sdk_tuple]
 assert compatible,'No available simulator runtime compatible with this Xcode SDK'
-runtime=max(matching or compatible,key=lambda x:tuple(map(int,x['version'].split('.'))))
+# The 27.1 image also includes a Duo-only runtime: that device renders a side
+# toolbar and cannot exercise the user's portrait bottom tab bar.
+portrait=[x for x in compatible if any(t['name'].startswith('iPhone') and 'Duo' not in t['name'] for t in x.get('supportedDeviceTypes',[]))]
+assert portrait,'No compatible ordinary iPhone runtime for the bottom tab probe'
+matching=[x for x in portrait if x['version']==sdk_version]
+runtime=max(matching or portrait,key=lambda x:tuple(map(int,x['version'].split('.'))))
 devices=json.loads(run('xcrun','simctl','list','devicetypes','-j').stdout)['devicetypes']
 phones=[x for x in devices if x['name'].startswith('iPhone')]
 phones.sort(key=lambda x:(x['name'] not in ['iPhone 17 Pro','iPhone 17','iPhone 17 Pro Max'],x['name']))

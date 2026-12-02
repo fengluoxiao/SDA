@@ -65,7 +65,7 @@
     _status = [UILabel new];_status.numberOfLines = 0;_status.font = [UIFont systemFontOfSize:13];
     _status.accessibilityIdentifier = @"probe-status";
     _status.frame = CGRectMake(20, 150, 350, 200);
-    [_controller.view addSubview:_status];
+    [_controller.view.window addSubview:_status];
     _displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
     [_displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     [self applyBottomAccessoryVisibility];[self report:@"launch"];
@@ -79,11 +79,11 @@
 - (void)report:(NSString *)event {
   [_events addObject:@{@"event":event,@"time":@(CACurrentMediaTime()),@"selected":@(_controller.selectedIndex),@"active":@(_sdaTabBarTouchObserver.active),@"width":@(_controller.tabBar.bounds.size.width),@"accessory":@(_controller.bottomAccessory != nil)}];
   _status.text = [NSString stringWithFormat:@"selected=%lu;rollbacks=%ld;rejected=%ld;touchWrites=%ld;gestures=%ld", (unsigned long)_controller.selectedIndex, (long)_selectionRollbacks, (long)_rejected, (long)_writesDuringTouch,(long)_gestures];
-  [_controller.view bringSubviewToFront:_status];
+  [_controller.view.window bringSubviewToFront:_status];
   NSDictionary *report = @{@"gate":@(_gateEnabled),@"reject":@(_rejectEnabled),@"rollbacks":@(_selectionRollbacks),@"rejected":@(_rejected),@"writesDuringTouch":@(_writesDuringTouch),@"maxMainTickMs":@(_maxTick),@"events":_events};
   NSData *data = [NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted error:nil];
   NSURL *directory = [[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
-  NSString *name = _pureUIKit ? @"probe-pure.json" : _gateEnabled ? @"probe-protected.json" : @"probe-baseline.json";
+  NSString *name = _pureUIKit ? @"probe-pure.json" : _rejectEnabled ? @"probe-protected.json" : @"probe-baseline.json";
   [data writeToURL:[directory URLByAppendingPathComponent:name] atomically:YES];
 }
 /* STALE_PREDICATE */

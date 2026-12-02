@@ -23,11 +23,11 @@ final class ProbeTests: XCTestCase {
     a.press(forDuration: 0.1, thenDragTo: b, withVelocity: .slow, thenHoldForDuration: 0.1)
     expectation(for:NSPredicate(format:"label BEGINSWITH %@","selected=1;"),evaluatedWith:status)
     waitForExpectations(timeout:6)
-    snapshot(app, gate ? "gated-native-drag" : "baseline-native-drag")
+    snapshot(app, reject ? "protected-native-drag" : "baseline-native-drag")
     XCTAssertTrue(library.isHittable);XCTAssertTrue(space.isHittable)
   }
   func testBaseline() {runCase(reject: false,gate: false)}
-  func testProtected() {runCase(reject: true,gate: true)}
+  func testProtected() {runCase(reject: true,gate: false)}
   func testPureUIKit() {
     let app = XCUIApplication();app.launchArguments = ["--pure"];app.launch()
     let library = app.tabBars.buttons["资料库"], space = app.tabBars.buttons["空间"]
