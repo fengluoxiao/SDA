@@ -141,3 +141,21 @@ with tempfile.TemporaryDirectory(prefix='sda-tab-accessory-') as directory:
     path.write_text(prefix+state+host_prefix+method+tests,encoding='utf-8')
     subprocess.run(['xcrun','clang++','-std=c++20','-fobjc-arc','-fblocks','-framework','Foundation','-framework','CoreGraphics',str(path),'-o',str(binary)],check=True)
     subprocess.run([str(binary)],check=True)
+    # Check the exact generated host method against real public UIKit APIs too.
+    # The Foundation stand-ins above exercise behavior without an iOS simulator.
+    sdk=subprocess.check_output(['xcrun','--sdk','iphoneos','--show-sdk-path'],text=True).strip()
+    header_check=Path(directory)/'uikit.mm'
+    header_check.write_text('''#import <UIKit/UIKit.h>
+@interface SDATestTabsHost:NSObject {
+ UIView *_bottomAccessoryWrapperView;
+ BOOL _bottomAccessoryHidden;
+ UITabAccessory *_sdaReusableBottomAccessory API_AVAILABLE(ios(26.0));
+ UITabBarController *_controller;
+}
+- (void)applyBottomAccessoryVisibility API_AVAILABLE(ios(26.0));
+@end
+@implementation SDATestTabsHost
+'''+method+'\n@end\n',encoding='utf-8')
+    subprocess.run(['xcrun','--sdk','iphoneos','clang++','-std=c++20','-target','arm64-apple-ios16.4',
+                    '-isysroot',sdk,'-fobjc-arc','-Werror=unguarded-availability-new','-fsyntax-only',str(header_check)],check=True)
+    print('PASS generated accessory host method against the iPhoneOS UIKit SDK')
