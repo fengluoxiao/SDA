@@ -43,8 +43,12 @@ export function useSharedMiniPlayerTransition({ enabled, page, layoutKey, mediaK
       if (read !== readGeneration.current || current.current.target !== 0 || current.current.layoutKey !== layoutKey || moving.current ||
           !validMotionRect(root ?? null) || !validMotionRect(artwork ?? null) || !validMotionRect(progress ?? null) || !validMotionRect(time ?? null) || !validMotionRect(mini ?? null)) return;
       const frames = { artwork: relativeMotionRect(artwork!, root!), progress: relativeMotionRect(progress!, root!), time: relativeMotionRect(time!, root!), mini: relativeMotionRect(mini!, root!) };
-      cached.current = { key: layoutKey, frames };
-      setPrepared(old => JSON.stringify(old) === JSON.stringify(frames) ? old : frames);
+      // The prepared overlay and active transfer must share object identity,
+      // including after duplicate layout callbacks, or every graph is rebuilt.
+      const previous = cached.current;
+      const stableFrames = previous?.key === layoutKey && JSON.stringify(previous.frames) === JSON.stringify(frames) ? previous.frames : frames;
+      cached.current = { key: layoutKey, frames: stableFrames };
+      setPrepared(stableFrames);
     });
   }, [layoutKey, rootRef]);
   useEffect(() => {

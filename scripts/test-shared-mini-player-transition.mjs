@@ -75,7 +75,10 @@ await measure();assert(result.frames);assert.equal(result.mainOpacity,1);assert.
 // A missing image must never hide the original player or leave a blank transfer.
 props={...props,page:1};render();runFrames();assert.equal(result.active,false);assert.equal(result.miniOpacity,1);assert.equal(animations.length,0);
 props={...props,page:0};render();await measure();result.onArtworkReady(props.artworkUri);render();
+const preparedFrames=result.frames;
+for(let repeat=0;repeat<10;++repeat){result.capture();await Promise.resolve();await Promise.resolve();render();assert.equal(result.frames,preparedFrames,'equal layout captures keep the prepared graph identity');}
 props={...props,page:1};render();assert.equal(result.active,true);assert.equal(result.mainOpacity,0,'a single opaque moving image prevents double-alpha dimming');assert.equal(result.miniOpacity,0);assert.equal(animations.length,0,'wait for committed overlay before starting');runFrames();assert.equal(animations.at(-1).config.toValue,1);assert.equal(animations.at(-1).config.useNativeDriver,true);
+assert.equal(result.frames,preparedFrames,'activation must use the exact prewarmed frame object after repeated layout notifications');
 const frozen=result.frames,oldAnimation=animations.at(-1),count=animations.length;
 result.travel.native=.37;result.travel.v=0;
 props={...props,page:2};render();runFrames();assert.equal(animations.length,count,'secondary pages keep the same transfer');assert.equal(result.frames,frozen);
