@@ -5,7 +5,7 @@ uses production interaction code and the installed screens stale-state predicate
 Its main-thread timing is diagnostic data, not installed-device FPS validation.
 """
 from pathlib import Path
-import json,plistlib,subprocess,sys,time,xml.etree.ElementTree as ET
+import json,plistlib,subprocess,sys,time,signal,xml.etree.ElementTree as ET
 
 root=Path(__file__).resolve().parents[1]
 out=root/'probe-artifacts';out.mkdir(exist_ok=True)
@@ -66,7 +66,10 @@ runtimes=[x for x in runtime_data['runtimes'] if x.get('isAvailable') and 'iOS' 
 assert runtimes,'No available iOS 26+ simulator runtime'
 sdk_version=run('xcrun','--sdk','iphonesimulator','--show-sdk-version').stdout.strip()
 matching=[x for x in runtimes if x['version']==sdk_version]
-runtime=max(matching or runtimes,key=lambda x:tuple(map(int,x['version'].split('.'))))
+sdk_tuple=tuple(map(int,sdk_version.split('.')))
+compatible=[x for x in runtimes if int(x['version'].split('.')[0])==sdk_tuple[0] and tuple(map(int,x['version'].split('.')))<=sdk_tuple]
+assert compatible,'No available simulator runtime compatible with this Xcode SDK'
+runtime=max(matching or compatible,key=lambda x:tuple(map(int,x['version'].split('.'))))
 devices=json.loads(run('xcrun','simctl','list','devicetypes','-j').stdout)['devicetypes']
 phones=[x for x in devices if x['name'].startswith('iPhone')]
 phones.sort(key=lambda x:(x['name'] not in ['iPhone 17 Pro','iPhone 17','iPhone 17 Pro Max'],x['name']))
@@ -88,8 +91,16 @@ try:
     with (out/'simulator-boot.log').open('w') as f:
         subprocess.run(['xcrun','simctl','bootstatus',udid,'-b'],stdout=f,stderr=subprocess.STDOUT,check=True,timeout=360)
     log=out/'xcode-probe.log'
-    with log.open('w') as f:
-        result=subprocess.run([*common,'test-without-building','-destination','id='+udid,'-resultBundlePath',str(out/'results.xcresult')],stdout=f,stderr=subprocess.STDOUT,timeout=900)
+    with (out/'video-capture.log').open('w') as capture_log:
+        recording=subprocess.Popen(['xcrun','simctl','io',udid,'recordVideo','--codec=h264',str(out/'native-tab-interactions.mp4')],stdout=capture_log,stderr=subprocess.STDOUT)
+        try:
+            with log.open('w') as f:
+                result=subprocess.run([*common,'test-without-building','-parallel-testing-enabled','NO','-destination','id='+udid,'-resultBundlePath',str(out/'results.xcresult')],stdout=f,stderr=subprocess.STDOUT,timeout=900)
+        finally:
+            if recording.poll() is None:
+                recording.send_signal(signal.SIGINT)
+                try:recording.wait(timeout=20)
+                except subprocess.TimeoutExpired:recording.kill();recording.wait()
     print('\n'.join(log.read_text().splitlines()[-45:]))
     subprocess.run(['xcrun','xcresulttool','export','attachments','--path',str(out/'results.xcresult'),'--output-path',str(out/'screenshots')],capture_output=True,text=True)
     try:

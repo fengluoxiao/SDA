@@ -5,18 +5,26 @@ on:
       source_ref:
         type: string
         required: true
+      ios_major:
+        type: choice
+        default: '27'
+        options: ['27', '26']
 permissions:
   contents: read
 jobs:
   native-ui:
-    runs-on: xcode-27
+    runs-on: ${{ inputs.ios_major == '26' && 'macos-26' || 'xcode-27' }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.source_ref }}
       - name: Select the same Xcode as the device package
+        if: inputs.ios_major != '26'
         run: python3 scripts/select-apple-toolchain.py --xcode-version '27.1' --ios-sdk-version '27.1' --host-major 27 --record-dir probe-artifacts
+      - name: Select iOS 26 for the independent system-version comparison
+        if: inputs.ios_major == '26'
+        run: python3 scripts/select-ios-sdk.py 26
       - uses: pnpm/action-setup@v4
         with:
           version: '9.15.9'
@@ -36,6 +44,7 @@ jobs:
           path: |
             probe-artifacts/*.json
             probe-artifacts/*.log
+            probe-artifacts/*.mp4
             probe-artifacts/screenshots/
             probe-artifacts/project/
           retention-days: 7
