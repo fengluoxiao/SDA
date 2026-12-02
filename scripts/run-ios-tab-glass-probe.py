@@ -41,7 +41,7 @@ test_product=obj('PBXFileReference',explicitFileType='wrapper.cfbundle',path='Ta
 products=obj('PBXGroup',children=[app_product,test_product],name='Products',sourceTree='<group>')
 group=obj('PBXGroup',children=[main,test,products],sourceTree='<group>')
 def configs(settings):
-    base={'SDKROOT':'iphonesimulator','IPHONEOS_DEPLOYMENT_TARGET':'26.0','CLANG_ENABLE_MODULES':'YES','CLANG_ENABLE_OBJC_ARC':'YES','CLANG_CXX_LANGUAGE_STANDARD':'c++20','SWIFT_VERSION':'5.0','SWIFT_OPTIMIZATION_LEVEL':'-O','TARGETED_DEVICE_FAMILY':'1','CODE_SIGNING_ALLOWED':'NO','ENABLE_USER_SCRIPT_SANDBOXING':'NO'}
+    base={'SDKROOT':'iphonesimulator','IPHONEOS_DEPLOYMENT_TARGET':'26.0','CLANG_ENABLE_MODULES':'YES','CLANG_ENABLE_OBJC_ARC':'YES','CLANG_CXX_LANGUAGE_STANDARD':'c++20','SWIFT_VERSION':'5.0','SWIFT_OPTIMIZATION_LEVEL':'-O','TARGETED_DEVICE_FAMILY':'1','CODE_SIGNING_ALLOWED':'NO','ENABLE_USER_SCRIPT_SANDBOXING':'NO','OTHER_LDFLAGS':['$(inherited)','-framework','UIKit','-framework','Foundation','-framework','QuartzCore']}
     entries=[obj('XCBuildConfiguration',buildSettings={**base,**settings},name=n) for n in ['Debug','Release']]
     return obj('XCConfigurationList',buildConfigurations=entries,defaultConfigurationIsVisible=0,defaultConfigurationName='Release')
 def phases(file):
