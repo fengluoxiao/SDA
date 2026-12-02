@@ -45,7 +45,7 @@ jobs:
   package:
     needs: source
     if: needs.source.outputs.commit != ''
-    uses: fengluoxiao/SDA/.github/workflows/ios-device-package.yml@37a377ad50f508f0373600e44756ea98259cdd7b
+    uses: fengluoxiao/SDA/.github/workflows/ios-device-package.yml@6d4612986b0302426a7a7d6192116e7c53405a86
     with:
       source_ref: ${{ needs.source.outputs.commit }}
       scope: package-only
