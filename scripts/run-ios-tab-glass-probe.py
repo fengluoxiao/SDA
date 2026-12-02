@@ -1,7 +1,8 @@
 """Run UIKit tab taps/drags independently of the player and React renderer.
 
 This is a separate investigation, never part of device IPA packaging. The probe
-uses production interaction code and the installed screens stale-state predicate.
+uses the production accessory preparation and visibility methods. Every measured
+exit starts on playback with no mini player, then shows it on library or space.
 Its main-thread timing is diagnostic data, not installed-device FPS validation.
 """
 from pathlib import Path
