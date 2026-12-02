@@ -3,6 +3,7 @@ module.exports=function(config){
  config=withDangerousMod(config,['ios',async mod=>{
   require('../../../scripts/patch-ios-scene-frame-rate.cjs').patchIOSSceneFrameRates(mod.modRequest.projectRoot);
   require('../../../scripts/patch-ios-tab-accessory.cjs').patchIOSTabAccessory(mod.modRequest.projectRoot);
+  require('../../../scripts/patch-ios-tab-accessory-selection.cjs').patchIOSTabAccessorySelection(mod.modRequest.projectRoot);
   return mod;
  }]);
  config=withPodfileProperties(config,mod=>{

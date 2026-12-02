@@ -40,3 +40,4 @@ jobs:
           python3 scripts/test-ios-360ra-startup.py
           python3 scripts/test-ios-programme-state.py
           python3 scripts/test-ios-tab-accessory-native.py
+          python3 scripts/test-ios-tab-accessory-selection-native.py
