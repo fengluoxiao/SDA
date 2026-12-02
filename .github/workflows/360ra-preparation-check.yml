@@ -1,4 +1,4 @@
-name: 360RA preparation and reference reuse
+name: 360RA direct startup
 on:
   workflow_dispatch:
     inputs:
@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.source_ref }}
-      - name: Verify persisted 360RA references and existing programme lifecycle
+      - name: Verify direct 360RA startup and existing programme lifecycle
         run: |
-          python3 scripts/test-ios-360ra-references.py
+          python3 scripts/test-ios-360ra-startup.py
           python3 scripts/test-ios-programme-state.py

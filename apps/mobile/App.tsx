@@ -491,7 +491,7 @@ export default class App extends React.Component<Record<string, never>, State> {
           if (retained) { retainedUri = retained; track.uri = retained; if (prepared) prepared.uri = retained; }
           track.playbackName = playbackName;
         }
-        if (!track.metadata.authoredPlayback) {
+        if (!track.metadata.authoredPlayback && !(prepared?.name ?? track.playbackName ?? track.name).toLowerCase().endsWith(".mhas")) {
           progress(.985, "分析整曲响度");
           await this.getEngine().prepareStereoTrack?.(prepared?.uri ?? track.uri, prepared?.name ?? track.name, contentHash);
         }
