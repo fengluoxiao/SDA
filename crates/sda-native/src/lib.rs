@@ -1160,13 +1160,18 @@ impl MobileEngine {
             let startup = self.startup.lock().expect("startup lock");
             if !startup.started {
                 let origin = pending.front().unwrap().frame.sample_pos;
+                let mpegh = pending.front().unwrap().frame.codec == "mpegh";
                 let last = &pending.back().unwrap().frame;
                 let end = last.sample_pos + last.channels[0].len() as u64;
+                let limit = if mpegh { balance::MPEGH_STARTUP_MAX_SECONDS * u64::from(self.config.sample_rate) }
+                    else { balance::AV3A_STARTUP_MAX_SECONDS * u64::from(self.config.sample_rate) };
                 if !startup.ended && !self.balance.startup_measurement_ready()
-                    && end.saturating_sub(origin) < balance::AV3A_STARTUP_MAX_SECONDS * u64::from(self.config.sample_rate) {
+                    && end.saturating_sub(origin) < limit {
                     return Ok(());
                 }
-                if let Some(command) = self.balance.prime_av3a_startup(origin, startup.ended) {
+                let gain = if mpegh { self.balance.prime_mpegh_startup(origin) }
+                    else { self.balance.prime_av3a_startup(origin, startup.ended) };
+                if let Some(command) = gain {
                     pipeline.commands.push(render_command::RenderCommand::Command(command))
                         .map_err(|_| "startup balance command queue full")?;
                 }
@@ -2123,6 +2128,8 @@ mod av3a_tests;
 #[cfg(test)]
 #[path = "av3a_startup_tests.rs"]
 mod av3a_startup_tests;
+#[cfg(test)]
+mod mpegh_startup_tests;
 
 #[cfg(test)]
 mod stereo_bass_audit;
