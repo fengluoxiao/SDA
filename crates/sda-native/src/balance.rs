@@ -6,7 +6,7 @@ use sda_native_renderer::Command;
 
 pub const MIN_BLOCKS: usize = 57;
 pub const PROGRAMME_BALANCE_POLICY: &str = "fixed-startup-reference-v1";
-pub const MPEGH_BALANCE_POLICY: &str = "fixed-360ra-source-trim-only-v1";
+pub const MPEGH_BALANCE_POLICY: &str = "native-current-quantum-360ra-v1";
 /// Shared stereo / Audio Vivid decoded preroll; silence must not hold playback forever.
 pub const AV3A_STARTUP_MAX_SECONDS: u64 = 7;
 pub use sda_core::loudness::{LoudnessMeter, ReferenceLoudness as Measurement};
@@ -117,9 +117,9 @@ impl VolumeBalance {
     }
     pub fn measure(&mut self, frame: FrameData, reference: Option<Vec<Vec<f32>>>) -> PendingFrame {
         self.mpegh_reference = frame.codec == "mpegh";
-        // MPEG-H playback already applies the same fixed -12 dB source trim
-        // as stereo, starting with the first decoded PCM. Do not meter an intro
-        // or acquire another programme attenuation later in the song.
+        // MPEG-H keeps the fixed source trim; native current-quantum DSP
+        // balances the rendered output. Never scan its intro or acquire a
+        // delayed whole-programme gain from this meter.
         if self.mpegh_reference { return PendingFrame {frame,measurement:None}; }
         if self.seek_preserved && self.settled { return PendingFrame {frame,measurement:None}; }
         let channels = if crate::alac_pcm::is_upmixed(&frame) {

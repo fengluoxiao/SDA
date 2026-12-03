@@ -647,6 +647,7 @@ fn handle_command(
             write_event(&Event::Ack { command: "setAppleLoudness", accepted: true, detail: None });
         }
         Command::SetProgramEnabled { enabled } => {
+            if state.program_enabled != enabled { state.realtime_balance.reset(); }
             state.program_enabled = if state.authored.enabled {!state.authored.programme_handled}else{enabled};
             state.set_program_target(state.program_metadata_gain, !state.output_active);
             write_event(&Event::Ack {
