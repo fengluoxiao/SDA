@@ -6,19 +6,10 @@ use sda_native_renderer::Command;
 
 pub const MIN_BLOCKS: usize = 57;
 pub const PROGRAMME_BALANCE_POLICY: &str = "fixed-startup-reference-v1";
-pub const MPEGH_STARTUP_BLOCKS: usize = 7;
-pub const MPEGH_STARTUP_MAX_SECONDS: u64 = 1;
-pub const MPEGH_STARTUP_POLICY: &str = "bounded-360ra-scene-startup-v1";
+pub const MPEGH_BALANCE_POLICY: &str = "fixed-360ra-source-trim-only-v1";
 /// Shared stereo / Audio Vivid decoded preroll; silence must not hold playback forever.
 pub const AV3A_STARTUP_MAX_SECONDS: u64 = 7;
 pub use sda_core::loudness::{LoudnessMeter, ReferenceLoudness as Measurement};
-fn louder_reference(a:Option<Measurement>,b:Option<Measurement>) -> Option<Measurement> {
-    match (a,b) {
-        (Some(a),Some(b)) => Some(if b.integrated_lufs
-            .is_some_and(|v|v > a.integrated_lufs.unwrap_or(f64::NEG_INFINITY)) {b} else {a}),
-        (a,b) => a.or(b),
-    }
-}
 pub fn master_gain(lufs: f64, peak: Option<f64>) -> f64 {
     if !lufs.is_finite() {
         return 0.0;
@@ -44,11 +35,10 @@ pub(crate) fn av3a_bed(frame: &FrameData) -> bool {
 /// Verified programme masters, including the MPEG-H pre-limiter stereo tap.
 /// Never infer a master from a subset of an object programme.
 pub(crate) fn startup_program(frame: &FrameData) -> bool {
-    // MPEG-H selects one gain from the first second before submitting PCM.
-    // Other direct-trim routes retain their existing startup policy.
-    frame.codec == "mpegh" || (!matches!(frame.codec,"av3a") && !stereo_master(frame)
+    // These programmes start with a fixed source trim. Optional programme
+    // balance measures during playback, without a scan or measurement preroll.
+    !matches!(frame.codec,"mpegh"|"av3a") && !stereo_master(frame)
         && !crate::alac_pcm::is_upmixed(frame) && frame.reference_loudness.is_some()
-    )
 }
 pub struct PendingFrame {
     pub frame: FrameData,
@@ -74,9 +64,6 @@ pub struct VolumeBalance {
     seek_preserved: bool,
     early_alac_balance: bool,
     mpegh_reference: bool,
-    mpegh_scene: Option<sda_core::scene_reference::SceneMeter>,
-    mpegh_startup_origin: Option<u64>,
-    mpegh_startup_complete: bool,
 }
 impl VolumeBalance {
     /// Only the Apple-decoded ALAC route opts in. Other codec scheduling and
@@ -108,8 +95,8 @@ impl VolumeBalance {
         self.settled = false;
     }
     pub fn reference_policy(&self) -> &'static str {
-        if self.fresh_complete { crate::stereo_reference::POLICY }
-        else if self.mpegh_reference { MPEGH_STARTUP_POLICY } else { PROGRAMME_BALANCE_POLICY }
+        if self.mpegh_reference { MPEGH_BALANCE_POLICY }
+        else if self.fresh_complete { crate::stereo_reference::POLICY } else { PROGRAMME_BALANCE_POLICY }
     }
     pub fn set_fresh_complete(&mut self, measurement: Measurement) -> Result<(), String> {
         if self.settled || self.meter.is_some() || self.decoded_reference.is_some() {
@@ -128,22 +115,14 @@ impl VolumeBalance {
         let rendered=self.rendered_reference.as_ref().and_then(|m|m.integrated_lufs.filter(|v|v.is_finite()).map(|v|master_gain(v,m.true_peak_dbtp)));
         match(source,rendered){(Some(a),Some(b))=>Some(a.min(b)),(a,b)=>a.or(b)}
     }
-    fn mpegh_measurement(&self) -> Option<Measurement> {
-        let reference=self.meter.as_ref().map(LoudnessMeter::integrated);
-        let scene=self.mpegh_scene.as_ref().map(|meter|meter.measurement());
-        louder_reference(reference,scene)
-    }
     pub fn measure(&mut self, frame: FrameData, reference: Option<Vec<Vec<f32>>>) -> PendingFrame {
         self.mpegh_reference = frame.codec == "mpegh";
+        // MPEG-H playback already applies the same fixed -12 dB source trim
+        // as stereo, starting with the first decoded PCM. Do not meter an intro
+        // or acquire another programme attenuation later in the song.
+        if self.mpegh_reference { return PendingFrame {frame,measurement:None}; }
         if self.seek_preserved && self.settled { return PendingFrame {frame,measurement:None}; }
-        // Measure the authored scene, never the unweighted object slots. The
-        // upstream downmix may contain DRC absent from captured source PCM.
-        // Both meters stop once this source's startup gain has been selected.
-        if self.mpegh_reference && (self.settled || self.mpegh_startup_complete) { return PendingFrame {frame,measurement:None}; }
-        if self.mpegh_reference {
-            self.mpegh_scene.get_or_insert_with(||sda_core::scene_reference::SceneMeter::with_sample_rate(frame.sample_rate).without_true_peak()).push(&frame);
-        }
-        let channels = if frame.codec == "mpegh" || crate::alac_pcm::is_upmixed(&frame) {
+        let channels = if crate::alac_pcm::is_upmixed(&frame) {
             reference.as_deref()
         } else if stereo_master(&frame) || av3a_bed(&frame) {
             Some(frame.channels.as_slice())
@@ -164,53 +143,33 @@ impl VolumeBalance {
         }
         if let Some(channels) = channels.filter(|_| measurement.is_none()) {
             self.meter
-                .get_or_insert_with(|| if av3a_bed(&frame) { LoudnessMeter::speakers_7_1_4() }
-                    else if self.mpegh_reference { LoudnessMeter::new(frame.sample_rate).without_true_peak() }
-                    else { LoudnessMeter::new(frame.sample_rate) })
+                .get_or_insert_with(|| if av3a_bed(&frame) { LoudnessMeter::speakers_7_1_4() } else { LoudnessMeter::new(frame.sample_rate) })
                 .push(channels);
             self.post_counter += 1;
             if self.post_counter % 8 == 0 {
                 measurement = self.meter.as_ref().map(LoudnessMeter::integrated);
             }
         }
-        if self.mpegh_reference { measurement=louder_reference(measurement,self.mpegh_measurement()); }
         if self.startup_reference.is_none() {
-            let required = if self.mpegh_reference { MPEGH_STARTUP_BLOCKS }
-                else if self.early_alac_balance && frame.codec == "alac" { 7 } else { MIN_BLOCKS };
+            let required = if self.early_alac_balance && frame.codec == "alac" { 7 } else { MIN_BLOCKS };
             self.startup_reference = measurement.as_ref().filter(|m| m.blocks >= required
                 && m.integrated_lufs.is_some_and(|v| v.is_finite())).cloned();
-        }
-        if self.mpegh_reference {
-            let origin=*self.mpegh_startup_origin.get_or_insert(frame.sample_pos);
-            let end=frame.sample_pos+frame.channels.first().map_or(0,|pcm|pcm.len()) as u64;
-            self.mpegh_startup_complete=self.startup_reference.is_some()
-                || end.saturating_sub(origin)>=MPEGH_STARTUP_MAX_SECONDS*u64::from(frame.sample_rate);
         }
         PendingFrame { frame, measurement }
     }
     pub fn startup_measurement_ready(&self) -> bool {
-        if self.mpegh_reference { return self.settled || self.mpegh_startup_complete; }
+        if self.mpegh_reference { return false; }
         self.cached.is_some() || self.startup_reference.is_some() || self.decoded_reference.as_ref().is_some_and(|m|m.blocks>=MIN_BLOCKS) || self.meter.as_ref().is_some_and(|meter| meter.integrated().blocks >= MIN_BLOCKS)
-    }
-    /// Called at the bounded native startup boundary, including silent/short
-    /// sources. Freeze unity if no gated loudness exists; never acquire a cut later.
-    pub fn prime_mpegh_startup(&mut self, origin:u64) -> Option<Command> {
-        if !self.enabled || self.settled { return None; }
-        let measurement=self.startup_reference.clone().or_else(||self.mpegh_measurement());
-        self.gain_db=measurement.as_ref().and_then(|m|self.selected_gain(m,None)).unwrap_or(0.);
-        self.settled=true;
-        self.meter=None;self.mpegh_scene=None;
-        Some(Command::SetProgramGain {gain:10_f64.powf(self.gain_db/20.) as f32,at:Some(origin)})
     }
     /// Use the normal measurement/target before any PCM is made audible. This
     /// consumes the existing decode preroll, never a second pass or cache.
     pub fn prime_av3a_startup(&mut self, origin: u64, ended: bool) -> Option<Command> {
-        if !self.enabled || self.settled { return None; }
+        if self.mpegh_reference || !self.enabled || self.settled { return None; }
         let m = self.cached.clone().or_else(|| self.startup_reference.clone()).or_else(|| self.decoded_reference.clone()).or_else(|| self.meter.as_ref().map(LoudnessMeter::integrated))?;
         // A frozen reference has already passed its route-specific threshold,
         // including the existing Apple ALAC early-start opt-in.
         if !ended && m.blocks < MIN_BLOCKS && self.startup_reference.is_none() && !self.fresh_complete { return None; }
-        self.gain_db = self.selected_gain(&m,if self.mpegh_reference{None}else{m.true_peak_dbtp})?;
+        self.gain_db = self.selected_gain(&m,m.true_peak_dbtp)?;
         self.settled = true;
         Some(Command::SetProgramGain { gain: 10_f64.powf(self.gain_db / 20.0) as f32, at: Some(origin) })
     }
@@ -232,12 +191,23 @@ impl VolumeBalance {
         if !eligible {
             return commands;
         }
+        if f.codec == "mpegh" {
+            self.mpegh_reference=true;
+            if !self.settled {
+                self.gain_db=0.;
+                self.settled=true;
+                // Establish unity programme gain before this source's first
+                // PCM. Its fixed attenuation lives in the decoder, once only.
+                commands.push(Command::SetProgramGain {gain:1.,at:Some(f.sample_pos)});
+            }
+            return commands;
+        }
         // A louder later section, late cache delivery, bypass or upmix toggle
         // must not acquire a second normalization envelope for this source.
         // Metering continues in measure() so a complete decode can be cached.
         if self.settled { return commands; }
         let early = self.early_alac_balance && f.codec == "alac";
-        let required_blocks = if f.codec == "mpegh" {MPEGH_STARTUP_BLOCKS} else if early { 7 } else { MIN_BLOCKS };
+        let required_blocks = if early { 7 } else { MIN_BLOCKS };
         let measurement = self.cached.as_ref()
             .or(self.startup_reference.as_ref())
             .or(frame.measurement.as_ref());
@@ -277,73 +247,23 @@ mod tests {
         f.raw_bed_labels = f.labels.clone(); f.channels = vec![vec![0.0;1024];12]; f
     }
     #[test]
-    fn mpegh_startup_gain_does_not_ride_later_sections() {
+    fn mpegh_optional_reference_does_not_gate_startup_or_ride_later_sections() {
         let mut balance=VolumeBalance::default();balance.enabled=true;
         let mut f=frame("mpegh",0);f.labels=vec!["Obj_0".into()];f.channels=vec![vec![0.;1024]];
         f.object_channels=vec![sda_core::ObjectChannelDecl{id:0,channel:0}];
-        assert!(startup_program(&f));
+        assert!(!startup_program(&f));
         let pending=balance.measure(f,None);
         balance.set_cached(Measurement{integrated_lufs:Some(-2.),blocks:100,true_peak_dbtp:Some(25.)});
-        let Command::SetProgramGain{gain,at}=balance.prime_av3a_startup(0,false).unwrap() else {panic!()};
-        assert_eq!(at,Some(0));assert!((20.*f64::from(gain).log10()+16.).abs()<1e-5);
+        assert!(balance.prime_av3a_startup(0,false).is_none());
+        assert!(balance.route(&pending).iter().any(|c|matches!(c,Command::SetProgramGain{gain:1.0,at:Some(0)})));
+        assert!(balance.meter.is_none());
         balance.cached=None;
         for (n,lufs) in [(150,-1.),(200,-20.),(1000,-5.)] {
             let later=PendingFrame{frame:frame("mpegh",n as u64*4800),measurement:Some(Measurement{integrated_lufs:Some(lufs),blocks:n,true_peak_dbtp:Some(30.)})};
             assert!(!balance.route(&later).iter().any(|c|matches!(c,Command::SetProgramGain{..})),"steady playback must not acquire a new automatic envelope");
-            assert_eq!(balance.gain_db,-16.);
+            assert_eq!(balance.gain_db,0.);
         }
         drop(pending);
-    }
-    #[test]
-    fn mpegh_bounded_startup_does_not_acquire_a_late_gain_drop() {
-        let mut balance=VolumeBalance {enabled:true,..Default::default()};
-        let mut queued=Vec::new();let mut started=false;
-        for at in (0..48000*9).step_by(1024) {
-            let mut f=frame("mpegh",at as u64);
-            let pcm:Vec<f32>=(at..at+1024).map(|i|0.4*(std::f32::consts::TAU*1000.*i as f32/48000.).sin()).collect();
-            f.channels=vec![pcm.clone()];f.labels=vec!["Obj_0".into()];
-            let pending=balance.measure(f,Some(vec![pcm.clone(),pcm]));
-            queued.push(pending);
-            let mut commands=Vec::new();
-            if !started {
-                if at+1024 < 48000 {continue;}
-                commands.extend(balance.prime_mpegh_startup(0));started=true;
-            }
-            for pending in queued.drain(..) {commands.extend(balance.route(&pending));}
-            for command in commands {
-                if let Command::SetProgramGain {gain,at:Some(position)}=command {
-                    let db=20.*f64::from(gain).log10();
-                    eprintln!("MPEGH_GAIN_TIMELINE sample={position} seconds={:.3} gainDb={db:.3}",position as f64/48000.);
-                    assert!(position==0 || db.abs()<1e-5,"a track that already started must not acquire a delayed programme cut");
-                }
-            }
-        }
-        assert!(started && balance.gain_db < -8.);
-    }
-    #[test]
-    fn mpegh_playback_reference_cannot_hide_a_loud_captured_scene() {
-        let mut decoder=crate::mpegh::MpeghDecoder::new().unwrap();
-        decoder.push(include_bytes!("../../../packages/core/mpegh/fixtures/motion.mhas")).unwrap();
-        let mut balance=VolumeBalance {enabled:true,..Default::default()};
-        let mut scene=sda_core::scene_reference::SceneMeter::new().without_true_peak();
-        let mut upstream=LoudnessMeter::new(48000).without_true_peak();
-        let mut frames=0;let mut expected=None;
-        while let Some((mut frame,mut reference))=decoder.next_frame_with_reference() {
-            // Captured objects precede the upstream renderer's loudness/DRC.
-            // The playback meter must not mistake its quiet downmix for quiet sources.
-            for channel in &mut frame.channels {for sample in channel {*sample*=128.;}}
-            for channel in &mut reference {for sample in channel {*sample*=0.001;}}
-            scene.push(&frame);upstream.push(&reference);
-            let m=scene.measurement();
-            if expected.is_none() && m.blocks>=MPEGH_STARTUP_BLOCKS {expected=m.integrated_lufs;}
-            balance.measure(frame,Some(reference));frames+=1;
-        }
-        let expected=expected.unwrap();
-        assert!(expected > -18. && upstream.integrated().integrated_lufs.unwrap_or(-100.) < -18.);
-        let selected=balance.startup_reference.as_ref().and_then(|m|m.integrated_lufs)
-            .or_else(||balance.meter.as_ref().and_then(|m|m.integrated().integrated_lufs));
-        eprintln!("MPEGH_REFERENCE frames={frames} sourceSceneLufs={expected:.3} selectedLufs={selected:?}");
-        assert!(selected.is_some_and(|v|v >= expected-0.1),"playback normalization ignored the actual captured scene");
     }
     #[test]
     fn object_reference_is_eligible_without_treating_objects_as_speakers() {
@@ -451,11 +371,10 @@ mod tests {
     }
     #[test]
     fn startup_and_live_toggle_use_the_same_first_ready_programme_reference() {
-        for codec in ["eac3", "av3a", "mpegh"] {
+        for codec in ["eac3", "av3a"] {
             let mut startup = VolumeBalance { enabled: true, ..Default::default() };
             let mut live = VolumeBalance::default();
-            let required=if codec=="mpegh" {MPEGH_STARTUP_BLOCKS} else {MIN_BLOCKS};
-            for (blocks, lufs) in [(required-1, -15.0), (required, -14.75), (required+4, -14.5)] {
+            for (blocks, lufs) in [(56, -15.0), (57, -14.75), (61, -14.5)] {
                 let mut f = frame(codec, blocks as u64 * 4800);
                 f.reference_loudness = Some(Measurement { integrated_lufs: Some(lufs), blocks, true_peak_dbtp: Some(-1.5) });
                 let mut startup_frame = frame(codec, blocks as u64 * 4800);
@@ -483,7 +402,7 @@ mod tests {
         assert_eq!(b.gain_db, -3.25);
     }
     #[test]
-    fn mpegh_reference_peak_policy_is_identical_before_and_during_playback() {
+    fn mpegh_reference_cannot_replace_the_fixed_source_trim_with_another_cut() {
         let mut startup = VolumeBalance { enabled: true, ..Default::default() };
         let mut live = VolumeBalance::default();
         let mut f = frame("mpegh", 0);
@@ -491,10 +410,12 @@ mod tests {
         let mut startup_frame = frame("mpegh", 0);
         startup_frame.reference_loudness = f.reference_loudness.clone();
         startup.measure(startup_frame, None);
-        startup.prime_av3a_startup(0, false).unwrap();
+        assert!(startup.prime_av3a_startup(0, false).is_none());
         let pending = live.measure(f, None); live.route(&pending);
-        assert_eq!(startup.gain_db, -3.25);
-        assert_eq!(live.gain_db, startup.gain_db, "the float programme tap is not a final-output peak measurement");
+        assert_eq!(startup.gain_db, 0.);
+        assert_eq!(live.gain_db, 0.);
+        assert!(startup.meter.is_none() && live.meter.is_none());
+        assert!(live.decoded_reference.is_none());
     }
 
     pub(super) fn frame(codec: &'static str, at: u64) -> FrameData {
@@ -653,7 +574,7 @@ mod tests {
             frame: frame("mpegh", 0),
             measurement: None,
         });
-        assert_eq!(b.gain_db, -8.0);
+        assert_eq!(b.gain_db, 0.0);
     }
     #[test]
     fn only_complete_eligible_decodes_can_be_persisted_and_measurement_is_independent_of_toggle() {
@@ -720,12 +641,13 @@ mod fixed_programme_tests {
             if codec=="alac" {b.enable_alac_startup();}
             let blocks=if codec=="alac" {7} else {MIN_BLOCKS};
             let first=b.route(&pending(codec,0,blocks,-10.));
-            assert_eq!(b.gain_db,-8.);
+            let expected=if codec=="mpegh" {0.} else {-8.};
+            assert_eq!(b.gain_db,expected);
             assert_eq!(gain_commands(&first),1,"startup must schedule one calibration, not a future staircase");
             for (i,lufs) in [-5.,-30.,-4.,-22.].into_iter().enumerate() {
                 let commands=b.route(&pending(codec,(i as u64+1)*240000,blocks+(i+1)*60,lufs));
                 assert_eq!(gain_commands(&commands),0,"{codec}: playback acquired an automatic gain update");
-                assert_eq!(b.gain_db,-8.,"{codec}: selected programme gain drifted");
+                assert_eq!(b.gain_db,expected,"{codec}: selected programme gain drifted");
             }
         }
     }
