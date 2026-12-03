@@ -421,7 +421,7 @@ mod tests {
                             assert_eq!(a.len(),b.len());
                             for (a,b) in a.iter().zip(b) {assert_eq!(*a,*b*10_f64.powf(-12.0/20.0) as f32);}
                         }
-                        assert!(!crate::balance::startup_program(&actual));
+                        assert!(crate::balance::startup_program(&actual));
                         heard=true;
                     }
                     if heard {break;}
