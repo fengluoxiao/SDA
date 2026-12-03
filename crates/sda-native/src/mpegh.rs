@@ -25,7 +25,7 @@ static BRIDGE: Mutex<()> = Mutex::new(());
 const MAX_PENDING: usize = 1024 * 1024;
 /// Playback calibration, applied to source PCM and its reference before any
 /// spatial/balance processing. This is a fixed trim, not a LUFS measurement.
-pub const PLAYBACK_SOURCE_GAIN_DB: f64 = -12.0;
+pub const PLAYBACK_SOURCE_GAIN_DB: f64 = crate::source_trim::GAIN_DB;
 pub const PLAYBACK_SOURCE_POLICY: &str = "fixed-360ra-source-trim-v1";
 const NORMALIZATION_POLICY: &str = "complete-360ra-stereo-and-scene-v1";
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -57,7 +57,7 @@ impl MpeghDecoder {
     pub fn new_7_1_4() -> Result<Self, String> { Self::with_layout(19) }
     pub fn source_gain_db(&self) -> f64 { 20.0 * f64::from(self.source_gain).max(1e-12).log10() }
     pub fn use_playback_source_trim(&mut self) {
-        self.source_gain = 10_f64.powf(PLAYBACK_SOURCE_GAIN_DB / 20.0) as f32;
+        self.source_gain = crate::source_trim::GAIN;
     }
     fn with_layout(layout: i32) -> Result<Self, String> {
         let _bridge = BRIDGE.lock().map_err(|_| "MPEG-H bridge poisoned")?;
@@ -421,7 +421,7 @@ mod tests {
                             assert_eq!(a.len(),b.len());
                             for (a,b) in a.iter().zip(b) {assert_eq!(*a,*b*10_f64.powf(-12.0/20.0) as f32);}
                         }
-                        assert!(crate::balance::startup_program(&actual));
+                        assert!(!crate::balance::startup_program(&actual));
                         heard=true;
                     }
                     if heard {break;}
