@@ -496,11 +496,12 @@ export default class App extends React.Component<Record<string, never>, State> {
         }
         progress(.99, "完成准备");
         await new Promise<void>((resolve, reject) => this.setState(state => {
+          const selected = state.queue[state.queueIndex]?.contentHash;
           const queue = state.queue.filter(item => item.contentHash === pendingId || item.contentHash !== contentHash || !item.preparation)
             .map(item => item.contentHash === pendingId ? track : item);
           if (state.queueIndex < 0) return { queue, queueIndex: queue.findIndex(item => item.contentHash === contentHash),
             selectedUri: track.uri, fileName: track.name, metadata: track.metadata, durationMs: track.metadata.durationMs ?? 0 };
-          return { queue, queueIndex: state.queueIndex, selectedUri: state.selectedUri, fileName: state.fileName,
+          return { queue, queueIndex: selected ? queue.findIndex(item => item.contentHash === selected) : state.queueIndex, selectedUri: state.selectedUri, fileName: state.fileName,
             metadata: state.metadata, durationMs: state.durationMs };
         }, () => { try { this.syncNativeQueue(); resolve(); } catch (error) { reject(error); } }));
         knownHashes.add(contentHash);
