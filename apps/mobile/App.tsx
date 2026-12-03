@@ -109,6 +109,7 @@ interface State {
   queue: QueueTrack[];
   queueIndex: number;
   busy: boolean;
+  importing: boolean;
   preparingAudio: boolean;
   playbackPageRequest: number;
   playing: boolean;
@@ -163,6 +164,7 @@ export default class App extends React.Component<Record<string, never>, State> {
     rooms: [], roomId: "", roomBusy: false,
     nearField: false, metresPerUnit: 1, nearFieldBusy: false,
     busy: false,
+    importing: false,
     preparingAudio: false,
     playbackPageRequest: 0,
     playing: false,
@@ -190,6 +192,7 @@ export default class App extends React.Component<Record<string, never>, State> {
   private artworkPreview = false;
   private previewTicker?: ReturnType<typeof setInterval>;
   private changingTrack = false;
+  private importingFiles = false;
   private lastIOSPlaybackGeneration = -1;
   private poller?: ReturnType<typeof setInterval>;
 
@@ -419,10 +422,10 @@ export default class App extends React.Component<Record<string, never>, State> {
   }
 
   private chooseFile = async () => {
-    if (this.changingTrack || this.state.busy) return;
+    if (this.importingFiles || this.changingTrack || this.state.busy) return;
     const lyricPreparation = this.getFileOpenLyrics();
-    this.changingTrack = true;
-    this.setState({ busy: true, error: null });
+    this.importingFiles = true;
+    this.setState({ importing: true, error: null });
     try {
       const result = await DocumentPicker.getDocumentAsync({
         type: "*/*",
@@ -561,8 +564,8 @@ export default class App extends React.Component<Record<string, never>, State> {
     } catch (error) {
       this.setState({ error: error instanceof Error ? error.message : String(error) });
     } finally {
-      this.changingTrack = false;
-      this.setState({ busy: false });
+      this.importingFiles = false;
+      this.setState({ importing: false });
     }
   };
 

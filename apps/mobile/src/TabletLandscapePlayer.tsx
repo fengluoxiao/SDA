@@ -16,7 +16,7 @@ export function TabletLandscapePlayer({ player, visible, children, columnRef, on
         The flexible cover area leaves the transport anchored in the lower half. */}
     <View ref={columnRef} collapsable={false} onLayout={onGeometryChange} testID="tablet-landscape-album" style={[styles.column, { width: albumWidth, flexShrink: 0 }]}>
       <Pressable testID="tablet-landscape-cover" accessibilityRole="button" accessibilityLabel={coverLabel}
-        onPress={player.chooseFile} disabled={player.busy} style={styles.coverSpace}>{coverPlaceholder}</Pressable>
+        onPress={player.chooseFile} disabled={player.busy || player.importing === true} style={styles.coverSpace}>{coverPlaceholder}</Pressable>
       <View testID="tablet-landscape-transport" style={{ width: controlsWidth, alignSelf: "center", flexShrink: 0, paddingBottom: verticalPadding }}>
         {children}
       </View>

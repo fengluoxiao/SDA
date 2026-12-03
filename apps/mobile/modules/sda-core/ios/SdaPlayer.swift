@@ -56,7 +56,6 @@ final class SdaPlayer {
  var compressedInputDiagnostic: [String:Any] = [:]
  var hrtfState = "空间渲染 · 等待播放加载"
  var layout = "7.1.4"
- var imports: [String: Mp4ImportSession] = [:]
  var observers: [NSObjectProtocol] = []
  var remoteTargets: [(MPRemoteCommand, Any)] = []
  var title = "SDA"

@@ -51,6 +51,7 @@ for (const name of ['qrc-des.js','LICENSE.txt','NOTICE.md','FFLATE-LICENSE.txt']
 paths.push('apps/mobile/src/lyric-identity.ts','scripts/lyric-identity-entry.mjs','scripts/build-lyric-identity.mjs');
 for (const name of ['index.js','index.d.ts','opencc.js','wanakana.js','pinyin.js','provenance.json','NOTICE.md','WANAKANA-LICENSE.txt','OPENCC-LICENSE.txt','OPENCC-DATA-LICENSE.txt','PINYIN-LICENSE.txt','THIRD_PARTY_LICENSES.md']) paths.push('apps/mobile/src/vendor/lyric-identity/'+name);
 for (const name of ['index.js','provenance.json','LICENSE.txt','NOTICE.md']) paths.push('apps/mobile/src/vendor/accompanist-lyrics-core/'+name);
+paths.push('apps/mobile/modules/sda-core/ios/TrackImportQueue.swift');
 paths.push('crates/sda-native/src/source_trim.rs');
 paths.push('scripts/patch-ios-tab-accessory.cjs');
 paths.push('scripts/patch-ios-tab-accessory-selection.cjs');
