@@ -130,6 +130,18 @@ test('attaching lyrics preserves the existing native queue and playback state',(
  app.attachLyrics('file:///song',{text:'[0:1]一',source:'external'});assert.equal(app.state.playing,true);assert.equal(app.state.queue[0].metadata.lyrics[0].text,'[0:1]一');assert.equal(calls.plays.length,0);assert.equal(calls.analyses.length,0);
 });
 
+for(const os of ['ios','android'])test(os+': retrying a failed row preserves the song already playing during import',async()=>{
+ const {app,calls}=fixture(os);
+ app.state.queue=[{contentHash:a,uri:'file:///failed',name:'failed.mp3',metadata:{},preparation:{state:'failed',progress:0,stage:'failed'}},
+  {contentHash:b,uri:'file:///playing',name:'playing.mp3',metadata:{title:'Playing'}}];
+ app.state.queueIndex=1;app.state.selectedUri='file:///playing';app.state.fileName='playing.mp3';app.state.metadata={title:'Playing'};app.state.playing=true;
+ await app.chooseFile();
+ assert.equal(app.state.queue.length,2);
+ assert.equal(app.state.queue[app.state.queueIndex].contentHash,b,'removing a failed duplicate cannot move selection to another song');
+ assert.equal(app.state.selectedUri,'file:///playing');assert.equal(app.state.metadata.title,'Playing');assert.equal(app.state.playing,true);
+ assert.equal(calls.plays.length,0,'remaining imports cannot restart playback');
+});
+
 for(const os of ['ios','android'])test(os+': ready tracks remain playable while the rest of a five-song import is blocked',async()=>{
  const {app,engine,calls,assets}=fixture(os);
  assets.splice(0,assets.length,...Array.from({length:5},(_,i)=>({uri:`file:///picker/${i}.mp3`,name:`${i}.mp3`})));
