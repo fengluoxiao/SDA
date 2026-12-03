@@ -6,8 +6,10 @@ import CryptoKit
 
 public final class SdaModule: Module {
  private let player = SdaPlayer()
+ private let imports = TrackImportQueue()
  public func definition() -> ModuleDefinition {
   let player = self.player
+  let imports = self.imports
   Name("SdaEngine")
   Function("sceneDisplayCapabilities") { SceneDisplayPolicy.capabilities() }
   Function("configureSceneDisplay") { (active:Bool,fps:Int,_:Bool) in SceneDisplayPolicy.configure(active:active,fps:fps) }
@@ -41,7 +43,7 @@ public final class SdaModule: Module {
    }
    #endif
   }
-  OnDestroy { SceneDisplayPolicy.configure(active:false,fps:60); player.locked { player.diagnostics.configure(enabled:false) { [:] }; player.stopNative(); for o in player.observers { NotificationCenter.default.removeObserver(o) }; for (c,t) in player.remoteTargets { c.removeTarget(t) }; for session in player.imports.values { session.discard() }; player.imports.removeAll() } }
+  OnDestroy { SceneDisplayPolicy.configure(active:false,fps:60); player.locked { player.diagnostics.configure(enabled:false) { [:] }; player.stopNative(); for o in player.observers { NotificationCenter.default.removeObserver(o) }; for (c,t) in player.remoteTargets { c.removeTarget(t) } }; imports.close() }
   Function("setAlacStereoUpmix") { (enabled: Bool) in player.locked { player.setAlacStereoUpmix(enabled); return true } }
   Function("setStereoSystemSpatialAudio") { (enabled: Bool) in player.locked { player.prefs.set(enabled,forKey:"sda.systemSpatialStereo"); return true } }
   Function("set360RaSystemSpatialAudio") { (enabled: Bool) in player.locked { player.prefs.set(enabled,forKey:"sda.systemSpatial360RA"); return true } }
@@ -97,8 +99,8 @@ public final class SdaModule: Module {
   AsyncFunction("retainQueueTrack") { (uri:String,name:String,hash:String) in
    guard let source=URL(string:uri) else { throw SdaError.message("文件地址无效") }
    return try PlaybackStorage.retain(source,name:name,hash:hash,didCreate:{ url in _ = player.locked { player.uncommittedRetained.insert(url.absoluteString) } }).absoluteString
-  }
-  AsyncFunction("discardPickerCopy") { (uri:String) in if let url=URL(string:uri) { PlaybackStorage.discardPicker(url) } }
+  }.runOnQueue(imports.queue)
+  AsyncFunction("discardPickerCopy") { (uri:String) in if let url=URL(string:uri) { PlaybackStorage.discardPicker(url) } }.runOnQueue(imports.queue)
   AsyncFunction("discardUnqueuedTrack") { (uri:String) in player.locked {
    guard let url=URL(string:uri),url.isFileURL else { return }
    let actual=url.resolvingSymlinksInPath().standardizedFileURL
@@ -106,11 +108,11 @@ public final class SdaModule: Module {
     actual.lastPathComponent != "queue.json",player.uncommittedRetained.contains(uri), !player.playbackQueue.contains(where: { $0["uri"] as? String == uri }) else { return }
    try? FileManager.default.removeItem(at:actual)
    player.uncommittedRetained.remove(uri)
-  } }
+  } }.runOnQueue(imports.queue)
   Function("currentTrackHash") { player.locked { player.trackHash } }
   AsyncFunction("playUri") { (uri:String,name:String,yaw:Double,hash:String) in try player.play(uri,name,yaw,hash) }
   AsyncFunction("seekTo") { (positionMs:Double,hash:String) in try player.requestSeek(positionMs,expectedHash:hash) }
-  AsyncFunction("durationMs") { (uri:String) in guard let u = URL(string:uri) else { return 0.0 }; return player.mediaDuration(u) }
+  AsyncFunction("durationMs") { (uri:String) in guard let u = URL(string:uri) else { return 0.0 }; return player.mediaDuration(u) }.runOnQueue(imports.queue)
   AsyncFunction("metadata") { (uri:String) in
    guard let u = URL(string:uri) else { throw SdaError.message("文件地址无效") }
    let scoped=u.startAccessingSecurityScopedResource();defer {if scoped {u.stopAccessingSecurityScopedResource()}}
@@ -121,36 +123,33 @@ public final class SdaModule: Module {
    let asset = AVURLAsset(url:u); var result: [String:Any] = ["durationMs":player.mediaDuration(u)]
    for item in asset.commonMetadata { if item.commonKey == .commonKeyTitle { result["title"] = item.stringValue }; if item.commonKey == .commonKeyArtist { result["artist"] = item.stringValue }; if item.commonKey == .commonKeyAlbumName { result["album"] = item.stringValue }; if item.commonKey == .commonKeyArtwork, let data = item.dataValue { result["coverUri"] = "data:image/jpeg;base64,"+data.base64EncodedString(); if let color = ArtworkColor.bottomBand(data) { result["artworkColor"] = color } } }
    return try player.json(result)
-  }
+  }.runOnQueue(imports.queue)
   AsyncFunction("prepareStereoTrack") { (uri:String,name:String,hash:String) in
    try player.prepareStereoTrack(uri,name,hash)
    return true
-  }
+  }.runOnQueue(imports.queue)
   AsyncFunction("contentHash") { (uri:String) in
    guard let u = URL(string:uri) else { throw SdaError.message("文件地址无效") }; let scoped=u.startAccessingSecurityScopedResource();defer { if scoped { u.stopAccessingSecurityScopedResource() } }
    let file=try FileHandle(forReadingFrom:u);defer { try? file.close() };var hash=SHA256()
    while let data=try file.read(upToCount:256*1024), !data.isEmpty { hash.update(data:data) }
    return hash.finalize().map { String(format:"%02x",$0) }.joined()
-  }
+  }.runOnQueue(imports.queue)
   Function("mp4ImportChunkBytes") { 1024*1024 }
-  AsyncFunction("beginMp4Import") { (uri:String) in try player.locked {
-   guard let u=URL(string:uri),u.isFileURL else { throw SdaError.message("文件地址无效") }
-   let token=UUID().uuidString;let out=FileManager.default.temporaryDirectory.appendingPathComponent("sda-import-"+token+".mhas")
-   let session=try Mp4ImportSession(source:u,output:out);player.imports[token]=session
-   return try player.json(["token":token,"size":session.size])
-  } }
-  AsyncFunction("extractMp4ImportNative") { (token:String) in try player.locked {
-   guard let session=player.imports[token] else {throw SdaError.message("导入任务不存在")}
-   return try session.extractNative(player.decodeReply)
-  } }
-  AsyncFunction("readMp4Import") { (token:String,offset:Double,count:Int) in try player.locked {
-   guard let session=player.imports[token] else {throw SdaError.message("导入任务不存在")}
-   return try session.read(offset:offset,count:count)
-  } }
-  AsyncFunction("appendMp4Import") { (token:String,bytes:String) in try player.locked {
-   guard let session=player.imports[token] else {throw SdaError.message("导入任务不存在")};try session.append(bytes)
-  } }
-  AsyncFunction("finishMp4Import") { (token:String) in try player.locked {guard let session=player.imports[token] else {throw SdaError.message("导入任务不存在")};return try session.finish()} }
-  AsyncFunction("discardMp4Import") { (token:String) in player.locked {player.imports.removeValue(forKey:token)?.discard()} }
+  AsyncFunction("beginMp4Import") { (uri:String) in
+   guard let source=URL(string:uri),source.isFileURL else {throw SdaError.message("文件地址无效")}
+   let job=try imports.begin(source)
+   return try player.json(["token":job.token,"size":job.size])
+  }.runOnQueue(imports.queue)
+  AsyncFunction("extractMp4ImportNative") { (token:String) in
+   try imports.session(token).extractNative(player.decodeReply)
+  }.runOnQueue(imports.queue)
+  AsyncFunction("readMp4Import") { (token:String,offset:Double,count:Int) in
+   try imports.session(token).read(offset:offset,count:count)
+  }.runOnQueue(imports.queue)
+  AsyncFunction("appendMp4Import") { (token:String,bytes:String) in
+   try imports.session(token).append(bytes)
+  }.runOnQueue(imports.queue)
+  AsyncFunction("finishMp4Import") { (token:String) in try imports.session(token).finish() }.runOnQueue(imports.queue)
+  AsyncFunction("discardMp4Import") { (token:String) in imports.discard(token) }.runOnQueue(imports.queue)
  }
 }

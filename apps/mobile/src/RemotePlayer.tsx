@@ -46,6 +46,7 @@ export interface PlayerProps {
   queue: QueueTrack[]; queueIndex: number;
   selectTrack(index: number): void; previous(): void; next(): void;
   metadata: TrackMetadata;
+  importing?: boolean;
   busy: boolean; playing: boolean; paused: boolean; ended: boolean; selectedUri: string;
   fileName: string; positionMs: number; decodedMs: number; durationMs: number; objects: MobileObjectPoint[];
   headYaw: number; error: string | null; directObjects: boolean; directionalObjects: boolean;
@@ -195,7 +196,7 @@ function LegacyRemotePlayer(p: PlayerProps) {
     </View>}
     <StatusBar barStyle={isLight ? "dark-content" : "light-content"} />
     <View style={s.header}>
-      {button("＋", "打开本机媒体", p.chooseFile, p.busy)}
+      {button("＋", "打开本机媒体", p.chooseFile, p.busy || p.importing === true)}
       <View style={{ flex: 1, alignItems: "center" }}>{label(page === 0 ? (p.busy || p.preparingAudio ? "正在准备音频…" : "正在播放") : page === 1 ? "音乐资料库" : "空间音频", true, s.eyebrow)}
         <Text numberOfLines={1} style={{ color: c.ink, fontSize: 12, marginTop: 5 }}>{p.metadata.album || "SDA · 本地音乐"}</Text>
       </View>
@@ -282,7 +283,7 @@ function LegacyRemotePlayer(p: PlayerProps) {
           </Pressable>)}
           </>}
           {!p.queue.length && label("还没有添加歌曲。", true, { marginVertical: 28 })}
-          {hasNativeIOSChrome ? <IOSAction symbol="folder.badge.plus" title="打开本机媒体" onPress={p.chooseFile} disabled={p.busy} style={{ marginTop: 20 }} /> : (          <Pressable accessibilityRole="button" onPress={p.chooseFile} disabled={p.busy} style={[s.choose, { borderColor: c.line }]}>{label("＋  打开本机媒体", false, { color: c.accent })}</Pressable>) }
+          {hasNativeIOSChrome ? <IOSAction symbol="folder.badge.plus" title="打开本机媒体" onPress={p.chooseFile} disabled={p.busy || p.importing === true} style={{ marginTop: 20 }} /> : (          <Pressable accessibilityRole="button" onPress={p.chooseFile} disabled={p.busy || p.importing === true} style={[s.choose, { borderColor: c.line }]}>{label("＋  打开本机媒体", false, { color: c.accent })}</Pressable>) }
           {label(`可多选文件加入列表。当前：${PLAYBACK_MODE_LABELS[p.playbackMode]}。`, true, s.help)}
         </View>
       </ScrollView>
@@ -318,7 +319,7 @@ function LegacyRemotePlayer(p: PlayerProps) {
               hasNativeIOSChrome ? <IOSAction key={action.name} symbol={action.name === "重新播放" ? "arrow.counterclockwise" : "stop.fill"} title={action.name} disabled={action.disabled} onPress={() => { setSettings(false); action.action(); }} style={{ flex: 1 }} /> : <Pressable key={action.name} accessibilityRole="button" disabled={action.disabled} onPress={() => { setSettings(false); action.action(); }}
                 style={({ pressed }) => [s.quickAction, { backgroundColor: c.panel, opacity: action.disabled ? .35 : pressed ? .65 : 1 }]}>{label(action.name, false, s.settingTitle)}</Pressable>)}
           </View>
-          {hasNativeIOSChrome ? <IOSAction symbol="folder.badge.plus" title="打开本机媒体" subtitle="添加歌曲到播放列表" disabled={p.busy} onPress={() => { setSettings(false); p.chooseFile(); }} /> : (<Pressable accessibilityRole="button" disabled={p.busy} onPress={() => { setSettings(false); p.chooseFile(); }} style={[s.settingsCard, s.settingRow, { backgroundColor: c.panel }]}>
+          {hasNativeIOSChrome ? <IOSAction symbol="folder.badge.plus" title="打开本机媒体" subtitle="添加歌曲到播放列表" disabled={p.busy || p.importing === true} onPress={() => { setSettings(false); p.chooseFile(); }} /> : (<Pressable accessibilityRole="button" disabled={p.busy || p.importing === true} onPress={() => { setSettings(false); p.chooseFile(); }} style={[s.settingsCard, s.settingRow, { backgroundColor: c.panel }]}>
             <View style={s.settingCopy}>{label("打开本机媒体", false, s.settingTitle)}{label("添加歌曲到播放列表", true, s.settingDescription)}</View>{label("›", true, { fontSize: 26 })}
           </Pressable>)}
           {label("音量", true, s.groupTitle)}

@@ -35,6 +35,7 @@ paths.push('apps/mobile/src/retired-ai-cleanup.ts','apps/mobile/src/scene-frame-
 // Keep test provenance separate from package creation; no regression runs here.
 if(existsSync(join(root,'crates/sda-native/src/ios_stack_tests.rs')))paths.push('crates/sda-native/src/ios_stack_tests.rs');
 paths.push('apps/native-renderer/src/near_field.rs','apps/native-renderer/src/authored.rs');
+paths.push('apps/mobile/modules/sda-core/ios/TrackImportQueue.swift');
 paths.push('crates/sda-native/src/source_trim.rs');
 paths.push('scripts/patch-ios-tab-accessory.cjs');
 paths.push('scripts/patch-ios-tab-accessory-selection.cjs');
