@@ -6,7 +6,12 @@ export const iosTabAppearance = {
 };
 
 const playbackItemState = { tabBarItemTitleFontColor: "#FFFFFF", tabBarItemIconColor: "#FFFFFF" };
-const playbackItems = { normal: playbackItemState, selected: playbackItemState, focused: playbackItemState, disabled: playbackItemState };
+const playbackItems = {
+  normal: playbackItemState,
+  selected: { tabBarItemTitleFontColor: "#FFFFFF" },
+  focused: { tabBarItemTitleFontColor: "#FFFFFF" },
+  disabled: playbackItemState,
+};
 export const iosPlaybackTabAppearance = {
   ...iosTabAppearance,
   stacked: playbackItems,
