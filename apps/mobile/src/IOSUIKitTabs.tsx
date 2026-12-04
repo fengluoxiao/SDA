@@ -83,6 +83,7 @@ export function IOSUIKitTabs({ spaceFullscreen = false, selected, onChange, page
   // behind the TabView cannot override its opaque native bar appearance.
   // Keep the system glass effect; remove only the explicit fill and divider.
   const appearance = iosTabAppearance;
+  const playbackAppearance = iosPlaybackTabAppearance(accent);
   return <View style={{ flex: 1, marginHorizontal: spaceFullscreen ? 0 : -18, backgroundColor }}>
     <Tabs.Host
       tabBarHidden={spaceFullscreen || !!sideBar}
@@ -108,7 +109,7 @@ export function IOSUIKitTabs({ spaceFullscreen = false, selected, onChange, page
           // Playback owns its control-page inset; lyrics continue beneath the glass.
           overrideScrollViewContentInsetAdjustmentBehavior: index !== 0,
           icon: { type: "sfSymbol", name: symbols[index]! },
-          standardAppearance: index === 0 ? iosPlaybackTabAppearance : appearance, scrollEdgeAppearance: index === 0 ? iosPlaybackTabAppearance : appearance,
+          standardAppearance: index === 0 ? playbackAppearance : appearance, scrollEdgeAppearance: index === 0 ? playbackAppearance : appearance,
         }}>
         {renderPage(index)}
       </Tabs.Screen>)}

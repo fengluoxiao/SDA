@@ -91,7 +91,7 @@ assert.match(tabs, /if \(hasUIKitIOSTabs\) return <IOSUIKitTabs/);
 assert.match(uiKitTabs, /UIManager.hasViewManagerConfig\(name\)/);
 assert.match(readFileSync("apps/mobile/src/ios-tab-appearance.ts","utf8"), /tabBarBackgroundColor: "transparent"/);
 assert.match(readFileSync("apps/mobile/src/ios-tab-appearance.ts","utf8"), /tabBarBlurEffect: "systemDefault"/);
-assert.match(uiKitTabs, /standardAppearance: index === 0 \? iosPlaybackTabAppearance : appearance, scrollEdgeAppearance: index === 0 \? iosPlaybackTabAppearance : appearance/);
+assert.match(uiKitTabs, /standardAppearance: index === 0 \? playbackAppearance : appearance, scrollEdgeAppearance: index === 0 \? playbackAppearance : appearance/);
 assert.match(uiKitTabs, /nativeContainerStyle=\{\{ backgroundColor \}\}/);
 assert.match(uiKitTabs, /navStateRequest=\{\{ selectedScreenKey: String\(selected\), baseProvenance: provenance \}\}/);
 assert.match(uiKitTabs, /edges=\{spaceFullscreen \? \[\] : index === 1 \?/);
@@ -137,6 +137,21 @@ function pageViewport(screen) {
   return provider.props.children[0].props.children[1];
 }
 const nativeAdapter = loadNativeTabs('ios', true);
+for (const accent of ['#7799CC', '#EE5577']) for (const theme of ['light', 'dark']) {
+  const configured = nativeAdapter.api.IOSUIKitTabs({
+    selected: 0, onChange() {}, pages: ['player', 'library', 'scene'],
+    accent, theme, backgroundColor: '#ffc121',
+  }).props.children[0];
+  const playback = configured.props.children[0][0].props.ios;
+  assert.equal(configured.props.ios.tabBarTintColor, accent);
+  assert.equal(playback.experimental_userInterfaceStyle, theme);
+  for (const layout of ['stacked', 'inline', 'compactInline']) {
+    const state = playback.standardAppearance[layout];
+    assert.equal(state.selected.tabBarItemIconColor, accent, 'active icon must receive the theme color explicitly');
+    assert.equal(state.selected.tabBarItemTitleFontColor, accent, 'active label must receive the theme color explicitly');
+    assert.equal(state.normal.tabBarItemTitleFontColor, '#FFFFFF');
+  }
+}
 const selections = [];
 const tree = nativeAdapter.api.IOSUIKitTabs({ selected: 0, onChange: index => selections.push(index), pages: ['player', 'library', 'scene'], accent: '#28754a', theme: 'light', backgroundColor: '#f0f3f0' });
 const tabHost = tree.props.children[0];

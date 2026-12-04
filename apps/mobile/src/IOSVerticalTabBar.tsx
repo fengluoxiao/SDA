@@ -42,6 +42,7 @@ export function IOSVerticalTabBar({ selected, onChange, accent, dark }: {
   const nativeFrame = nativeSideTabFrame(screenInsets, length);
   if (!screens) return null;
   const { Tabs } = screens;
+  const playbackAppearance = iosPlaybackTabAppearance(accent);
   return <View testID="native-vertical-tab-bar" collapsable={false}
     style={{ width: 48, height: visibleLength, overflow: "visible", backgroundColor: "transparent" }}>
     <View testID="vertical-tab-touch-layer" style={{ position: "absolute", width: length, height: 48, left: (48 - length) / 2, top: (visibleLength - 48) / 2,
@@ -63,7 +64,7 @@ export function IOSVerticalTabBar({ selected, onChange, accent, dark }: {
           tabBarItemAccessibilityLabel={label} style={{ backgroundColor: "transparent" }} ios={{
             experimental_userInterfaceStyle: dark ? "dark" : "light",
             icon: { type: "templateSource", templateSource: icons[index]! },
-            standardAppearance: index === 0 ? iosPlaybackTabAppearance : iosTabAppearance, scrollEdgeAppearance: index === 0 ? iosPlaybackTabAppearance : iosTabAppearance,
+            standardAppearance: index === 0 ? playbackAppearance : iosTabAppearance, scrollEdgeAppearance: index === 0 ? playbackAppearance : iosTabAppearance,
           }}><View pointerEvents="none" style={{ flex: 1, backgroundColor: "transparent" }} /></Tabs.Screen>)}
       </Tabs.Host>
       </View>
