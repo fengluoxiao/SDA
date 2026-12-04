@@ -1,6 +1,6 @@
 import { supportsIOSGlass } from "./ios-platform-version";
 import { resolveNativeTabSelection } from "./native-tab-selection";
-import { iosTabAppearance } from "./ios-tab-appearance";
+import { iosTabAppearance, iosPlaybackTabAppearance } from "./ios-tab-appearance";
 import { IOSNativePage, hasNativePageHeader } from "./IOSNativePage";
 import React, { useRef, useState } from "react";
 import type { NativeSyntheticEvent, ScrollViewProps } from "react-native";
@@ -88,7 +88,7 @@ export function IOSUIKitTabs({ spaceFullscreen = false, selected, onChange, page
       tabBarHidden={spaceFullscreen || !!sideBar}
       navStateRequest={{ selectedScreenKey: String(selected), baseProvenance: provenance }}
       nativeContainerStyle={{ backgroundColor }} colorScheme={theme}
-      ios={{ tabBarHiddenAnimationEnabled: false, tabBarTintColor: accent, tabBarControllerMode: "tabBar", tabBarMinimizeBehavior: "never",
+      ios={{ tabBarHiddenAnimationEnabled: false, tabBarTintColor: selected === 0 ? "#FFFFFF" : accent, tabBarControllerMode: "tabBar", tabBarMinimizeBehavior: "never",
         // The factory is mounted twice by screens. Its content has no local
         // playback state/effects; both variants act on the same parent engine.
         bottomAccessory: !sideBar && hasUIKitTabAccessory && nativeAccessory ? nativeAccessory : undefined,
@@ -104,11 +104,11 @@ export function IOSUIKitTabs({ spaceFullscreen = false, selected, onChange, page
       {IOS_TABS.map((label, index) => <Tabs.Screen key={label} screenKey={String(index)} title={label}
         style={{ backgroundColor: pageBackgroundColors?.[index] ?? backgroundColor }} tabBarItemAccessibilityLabel={label}
         ios={{
-          experimental_userInterfaceStyle: theme,
+          experimental_userInterfaceStyle: index === 0 ? "dark" : theme,
           // Playback owns its control-page inset; lyrics continue beneath the glass.
           overrideScrollViewContentInsetAdjustmentBehavior: index !== 0,
           icon: { type: "sfSymbol", name: symbols[index]! },
-          standardAppearance: appearance, scrollEdgeAppearance: appearance,
+          standardAppearance: index === 0 ? iosPlaybackTabAppearance : appearance, scrollEdgeAppearance: index === 0 ? iosPlaybackTabAppearance : appearance,
         }}>
         {renderPage(index)}
       </Tabs.Screen>)}

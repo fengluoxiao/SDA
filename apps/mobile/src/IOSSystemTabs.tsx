@@ -43,10 +43,10 @@ export function IOSSystemTabs({ spaceFullscreen = false, selected, onChange, chi
   </View>;
   if (!swiftUI) return <><View style={{ flex: 1 }}>{pages}{pageBackgrounds?.[selected]}</View>{selected !== 0 && !spaceFullscreen && accessory}{!spaceFullscreen && fallback}</>;
   const { Host, TabView, RNHostView, VStack } = swiftUI;
-  const { tabViewStyle, background } = require("@expo/ui/swift-ui/modifiers") as typeof import("@expo/ui/swift-ui/modifiers");
+  const { tabViewStyle, background, tint } = require("@expo/ui/swift-ui/modifiers") as typeof import("@expo/ui/swift-ui/modifiers");
   const symbols = ["play.circle.fill", "music.note.list", "cube.transparent"] as const;
-  return <Host style={{ flex: 1, marginHorizontal: spaceFullscreen ? 0 : -18, backgroundColor }} colorScheme={theme} seedColor={accent}>
-    <TabView modifiers={[spaceFullscreen ? tabViewStyle({ type: "page", indexDisplayMode: "never" }) : tabViewStyle({ type: "automatic" }), background(backgroundColor, { ignoresSafeAreaEdges: "all" })]} selection={String(selected)} onSelectionChange={value => {
+  return <Host style={{ flex: 1, marginHorizontal: spaceFullscreen ? 0 : -18, backgroundColor }} colorScheme={selected === 0 ? "dark" : theme} seedColor={selected === 0 ? "#FFFFFF" : accent}>
+    <TabView modifiers={[spaceFullscreen ? tabViewStyle({ type: "page", indexDisplayMode: "never" }) : tabViewStyle({ type: "automatic" }), tint(selected === 0 ? "#FFFFFF" : accent), background(backgroundColor, { ignoresSafeAreaEdges: "all" })]} selection={String(selected)} onSelectionChange={value => {
       const index = Number(value);
       if (Number.isInteger(index) && index >= 0 && index < IOS_TABS.length) onChange(index);
     }}>

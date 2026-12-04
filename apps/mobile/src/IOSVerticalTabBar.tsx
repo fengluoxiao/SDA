@@ -7,7 +7,7 @@ import { IOS_TABS } from "./ios-ui-model";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { nativeSideTabFrame, NATIVE_SIDE_TAB_LENGTH, NATIVE_TABLET_SIDE_TAB_LENGTH, NATIVE_TABLET_SIDE_TAB_VISIBLE_LENGTH } from "./native-side-tab-layout";
 import { iosTabletTabIcons } from "./ios-tablet-tab-icons";
-import { iosTabAppearance } from "./ios-tab-appearance";
+import { iosTabAppearance, iosPlaybackTabAppearance } from "./ios-tab-appearance";
 
 function supportsNativeTabBar() {
   if (!supportsIOSGlass(Platform.OS, Platform.Version)) return false;
@@ -61,9 +61,9 @@ export function IOSVerticalTabBar({ selected, onChange, accent, dark }: {
             which becomes a vertical icon offset after rotating the bar. */}
         {IOS_TABS.map((label, index) => <Tabs.Screen key={label} screenKey={String(index)}
           tabBarItemAccessibilityLabel={label} style={{ backgroundColor: "transparent" }} ios={{
-            experimental_userInterfaceStyle: dark ? "dark" : "light",
+            experimental_userInterfaceStyle: index === 0 || dark ? "dark" : "light",
             icon: { type: "templateSource", templateSource: icons[index]! },
-            standardAppearance: iosTabAppearance, scrollEdgeAppearance: iosTabAppearance,
+            standardAppearance: index === 0 ? iosPlaybackTabAppearance : iosTabAppearance, scrollEdgeAppearance: index === 0 ? iosPlaybackTabAppearance : iosTabAppearance,
           }}><View pointerEvents="none" style={{ flex: 1, backgroundColor: "transparent" }} /></Tabs.Screen>)}
       </Tabs.Host>
       </View>
