@@ -46,6 +46,25 @@ const drcMember='&str_drc_payload.str_loud_info,';
 if(mhas.split(drcLocal).length!==2 || mhas.split(drcMember).length!==2)throw Error('MHAS stack patch anchor changed');
 mhas=mhas.replace(drcLocal,'      ia_drc_loudness_info_set_struct str_loud_info;')
   .replace(drcMember,'&str_loud_info,');
+// Preserve a bounded source programme-loudness snapshot for native playback.
+// The existing parser remains authoritative; PCM/OAM/decoder DRC are unchanged.
+mhas='void sda_capture_programme_loudness(float);\n'+mhas;
+const loudnessCall='      err_code = impd_drc_mpegh3da_parse_loudness_info_set(&str_loud_info,\n                                                           pstr_bit_buf);';
+if(mhas.split(loudnessCall).length!==2)throw Error('MHAS programme loudness anchor changed');
+mhas=mhas.replace(loudnessCall,'      WORD32 sda_loudness_start_bits=pstr_bit_buf->cnt_bits;\n'+loudnessCall+`
+      if (!err_code) {
+        WORD32 used=sda_loudness_start_bits-pstr_bit_buf->cnt_bits;
+        if(used<0 || used>(pkt_len<<3))return IA_MPEGH_DEC_EXE_NONFATAL_INSUFFICIENT_METADATA_BYTES;
+        ia_core_coder_skip_bits_buf(pstr_bit_buf,(pkt_len<<3)-used);
+      }
+      if (!err_code) for (int i=0;i<str_loud_info.loudness_info_count && i<LOUDNESS_INFO_COUNT_MAX;i++) {
+        ia_drc_loudness_info_struct *entry=&str_loud_info.loudness_info[i];
+        if(entry->loudness_info_type!=0 || entry->drc_set_id!=0 || entry->downmix_id!=0)continue;
+        for(int j=0;j<entry->measurement_count && j<MEASUREMENT_COUNT_MAX;j++) {
+          ia_drc_loudness_measure_struct *measurement=&entry->loudness_measure[j];
+          if(measurement->method_def==1) {sda_capture_programme_loudness(measurement->method_value);break;}
+        }
+      }`);
 writeFileSync(join(dec,'impeghd_mhas_parse.c'),mhas);
 
 let source=readFileSync(join(upstream,'decoder/ia_core_coder_decode_main.c'),'utf8').replaceAll('\r\n','\n');

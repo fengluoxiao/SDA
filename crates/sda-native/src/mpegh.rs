@@ -18,6 +18,8 @@ extern "C" {
     fn sda_rendered() -> *const u8;
     fn sda_reference() -> *const f32;
     fn sda_bed(ch: i32) -> i32;
+    fn sda_has_programme_loudness() -> i32;
+    fn sda_programme_loudness() -> f32;
 }
 // Selecting a bridge context and accessing its decoder/capture buffers is one
 // control-thread transaction. Playback and import own independent histories.
@@ -48,6 +50,9 @@ pub struct MpeghDecoder {
     analysis_meter: Option<crate::balance::LoudnessMeter>,
     analysis_scene: Option<sda_core::scene_reference::SceneMeter>,
     normalization: Option<SourceNormalization>,
+    programme_loudness_lufs: Option<f64>,
+    loudness_locked: bool,
+    playback_balance: bool,
 }
 // The context is uniquely owned, and all C accesses are serialized by BRIDGE.
 unsafe impl Send for MpeghDecoder {}
@@ -56,8 +61,19 @@ impl MpeghDecoder {
     /// Upstream MPEG-H object/HOA renderer, CICP 19 (7.1.4). No KU100 processing.
     pub fn new_7_1_4() -> Result<Self, String> { Self::with_layout(19) }
     pub fn source_gain_db(&self) -> f64 { 20.0 * f64::from(self.source_gain).max(1e-12).log10() }
+    pub fn programme_loudness_lufs(&self) -> Option<f64> { self.programme_loudness_lufs }
     pub fn use_playback_source_trim(&mut self) {
         self.source_gain = crate::source_trim::GAIN;
+    }
+    pub fn set_playback_balance(&mut self, enabled: bool) {
+        self.playback_balance = enabled;
+        // Metadata describes the source programme. Keep the renderer's fixed
+        // headroom separate. Half a LU covers tag rounding near the reference.
+        let correction = self.programme_loudness_lufs.filter(|_| enabled)
+            .map(|lufs| -14.0 - lufs)
+            .filter(|gain| gain.abs() > 0.5)
+            .unwrap_or(0.0).clamp(-24.0, 6.0);
+        self.source_gain = crate::source_trim::GAIN * 10.0_f32.powf(correction as f32 / 20.0);
     }
     fn with_layout(layout: i32) -> Result<Self, String> {
         let _bridge = BRIDGE.lock().map_err(|_| "MPEG-H bridge poisoned")?;
@@ -70,7 +86,8 @@ impl MpeghDecoder {
             return Err(format!("MPEG-H create: 0x{:x}", error as u32));
         }
         Ok(Self { context, pending: Vec::new(), frames: VecDeque::new(), sample_pos: 0, speaker_output: layout == 19,
-            source_gain: 1.0, analysis_meter: None, analysis_scene: None, normalization: None })
+            source_gain: 1.0, analysis_meter: None, analysis_scene: None, normalization: None,
+            programme_loudness_lufs:None, loudness_locked:false, playback_balance:false })
     }
     pub fn begin_normalization(&mut self) -> Result<(), String> {
         if self.sample_pos != 0 || !self.pending.is_empty() || !self.frames.is_empty() || self.speaker_output || self.analysis_meter.is_some() {
@@ -146,7 +163,17 @@ impl MpeghDecoder {
             }
             if error != 0 { return Err(format!("MPEG-H decode: 0x{:x}", error as u32)); }
             if used < 0 || used as usize > n { return Err("MPEG-H invalid consumption".into()); }
+            // Read source metadata while this native decoder owns the bridge.
+            // Freeze it before the first PCM; later packets cannot retune playback.
+            if !self.loudness_locked && self.programme_loudness_lufs.is_none() && unsafe{sda_has_programme_loudness()}!=0 {
+                let lufs=f64::from(unsafe{sda_programme_loudness()});
+                if lufs.is_finite() && (-70.0..=10.0).contains(&lufs) {
+                    self.programme_loudness_lufs=Some(lufs);
+                    if self.playback_balance { self.set_playback_balance(true); }
+                }
+            }
             let next = if let Some(frame) = self.take_frame()? {
+                self.loudness_locked = true;
                 // bridge output is overwritten by the next access unit. Capture
                 // the matching reference here, not after an entire input chunk.
                 let reference = if self.speaker_output { Vec::new() } else { self.normalization_reference()? };

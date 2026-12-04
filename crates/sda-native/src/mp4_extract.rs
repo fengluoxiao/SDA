@@ -1,6 +1,8 @@
 //! Bounded native MPEG-H and Audio Vivid extraction. Only compressed access units are copied;
 //! no PCM, analysis results, or persistent content cache is created here.
 use serde::Serialize;
+#[path = "source_loudness.rs"]
+pub(crate) mod source_loudness;
 use std::{
     fs::File,
     io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write},
@@ -70,6 +72,7 @@ struct Index {
     chunks: Vec<u64>,
     runs: Vec<(usize, usize)>,
     duration_ms: f64,
+    programme_loudness_lufs: Option<f64>,
 }
 fn table(b: &[u8], start: usize, stride: usize) -> Result<usize, String> {
     let count = uint(b, 4, 4)? as usize;
@@ -247,6 +250,7 @@ fn parse_index(moov: &[u8]) -> Result<Option<Index>, String> {
                 chunks,
                 runs,
                 duration_ms: duration as f64 / rate as f64 * 1000.,
+                programme_loudness_lufs: source_loudness::from_moov(moov),
             }));
         }
     }
@@ -260,7 +264,8 @@ fn mhas_header(kind: u8, len: usize) -> Vec<u8> {
             bits.push((v >> i) & 1 != 0);
         }
     }
-    put(&mut bits, kind.into(), 3);
+    if kind < 7 { put(&mut bits, kind.into(), 3); }
+    else { put(&mut bits, 7, 3); put(&mut bits, u64::from(kind-7), 8); }
     put(&mut bits, 1, 2);
     if len < 2047 {
         put(&mut bits, len as u64, 11);
@@ -281,6 +286,19 @@ fn mhas_header(kind: u8, len: usize) -> Vec<u8> {
         }
     }
     bytes
+}
+/// Preserve the existing source ProgramLoudness as a standard MHAS loudness
+/// packet. This copies metadata; it neither measures nor decodes the audio.
+fn programme_loudness_packet(lufs:f64)->Option<Vec<u8>> {
+    let code=((lufs+57.75)*4.).round();
+    if !lufs.is_finite() || !(0.0..=255.0).contains(&code) {return None;}
+    let mut bits=Vec::new();
+    for (value,width) in [(1_u64,6),(0,2),(0,6),(0,7),(0,1),(0,1),(1,4),(1,4),(code as u64,8),(0,4),(0,2),(0,1),(0,1)] {
+        for bit in (0..width).rev() {bits.push(value>>bit&1!=0);}
+    }
+    let mut payload=vec![0_u8;bits.len().div_ceil(8)];
+    for (i,bit) in bits.into_iter().enumerate() {if bit {payload[i/8]|=1<<(7-i%8);}}
+    let mut packet=mhas_header(22,payload.len());packet.extend(payload);Some(packet)
 }
 /// Returns None before opening `output` for unsupported container variants.
 fn open_index(source: &Path) -> Result<Option<(BufReader<File>, Index)>, String> {
@@ -397,6 +415,12 @@ pub fn extract(
     let result = (|| {
         let raw = index.codec == "mha1";
         let mut written = 0u64;
+        if matches!(index.codec.as_str(),"mha1"|"mhm1") {
+            if let Some(packet)=index.programme_loudness_lufs.and_then(programme_loudness_packet) {
+                writer.write_all(&packet).map_err(|e|e.to_string())?;
+                written+=packet.len() as u64;
+            }
+        }
         if raw {
             let head = mhas_header(1, index.config.len());
             writer
@@ -530,6 +554,80 @@ mod tests {
         let data = std::fs::read(&output).unwrap_or_default();
         std::fs::remove_dir_all(dir).unwrap();
         (result, data)
+    }
+    #[test]
+    fn source_loudness_survives_audio_extraction_without_rewriting_audio_packets() {
+        let original=fixture(true,false,true,false);
+        let mut namespace=vec![0;4];namespace.extend(b"com.apple.iTunes");
+        let mut name=vec![0;4];name.extend(b"REPLAYGAIN_REFERENCE_LOUDNESS");
+        let mut value=vec![0,0,0,1,0,0,0,0];value.extend(b"-13.7 LUFS");
+        let mut tag=atom(b"mean",namespace);tag.extend(atom(b"name",name));tag.extend(atom(b"data",value));
+        let mut meta=vec![0;4];meta.extend(atom(b"ilst",atom(b"----",tag)));
+        let extra=atom(b"udta",atom(b"meta",meta));
+        let mut tagged=Vec::new();
+        for node in atoms(&original).unwrap() {
+            let mut body=node.body.to_vec();if node.kind==*b"moov" {body.extend_from_slice(&extra);}
+            tagged.extend(atom(&node.kind,body));
+        }
+        let (_,bare_audio)=run(&original);let (result,with_metadata)=run(&tagged);
+        assert_eq!(result.unwrap().unwrap().packet_count,3);
+        let prefix=programme_loudness_packet(-13.7).unwrap();
+        assert!(with_metadata.starts_with(&prefix));
+        assert_eq!(&with_metadata[prefix.len()..],bare_audio,"source audio and configuration must remain byte-exact");
+    }
+    #[test]
+    fn native_loudness_packet_roundtrip_keeps_pcm_oam_and_references_identical() {
+        let fixture=include_bytes!("../../../packages/core/mpegh/fixtures/motion.mhas");
+        let mut bare=crate::mpegh::MpeghDecoder::new().unwrap();bare.push(fixture).unwrap();
+        let mut tagged=crate::mpegh::MpeghDecoder::new().unwrap();
+        let mut input=programme_loudness_packet(-13.7).unwrap();input.extend_from_slice(fixture);tagged.push(&input).unwrap();
+        assert_eq!(bare.programme_loudness_lufs(),None);
+        assert_eq!(tagged.programme_loudness_lufs(),Some(-13.75));
+        let mut count=0;
+        while let Some((original,reference))=bare.next_frame_with_reference() {
+            let (actual,actual_reference)=tagged.next_frame_with_reference().unwrap();
+            assert_eq!(actual.sample_pos,original.sample_pos);assert_eq!(actual.channels,original.channels);
+            assert_eq!(actual_reference,reference);assert_eq!(actual.labels,original.labels);
+            assert_eq!(serde_json::to_string(&actual.events).unwrap(),serde_json::to_string(&original.events).unwrap());count+=1;
+        }
+        assert!(count>0);assert!(tagged.next_frame_with_reference().is_none());
+        let fresh=crate::mpegh::MpeghDecoder::new().unwrap();assert_eq!(fresh.programme_loudness_lufs(),None,"a new source must not reuse an earlier source's loudness");
+    }
+    #[test]
+    fn tagged_playback_gain_is_fixed_from_first_frame_and_through_seek() {
+        let input = include_bytes!("../../../packages/core/mpegh/fixtures/motion.mhas");
+        let decode = |tag: Option<f64>, enabled: bool| {
+            let mut decoder = crate::mpegh::MpeghDecoder::new().unwrap();
+            decoder.set_playback_balance(enabled);
+            let mut data = tag.and_then(programme_loudness_packet).unwrap_or_default();
+            data.extend_from_slice(input);
+            decoder.push(&data).unwrap();
+            decoder
+        };
+        for (tag, enabled, gain_db) in [(Some(-10.),true,-16.),(Some(-13.75),true,-12.),
+            (None,true,-12.),(Some(-10.),false,-12.),(Some(-20.),true,-6.)] {
+            let mut reference = decode(None, false);
+            let mut actual = decode(tag, enabled);
+            let ratio = 10_f32.powf((gain_db + 12.) / 20.);
+            let mut count = 0;
+            while let Some(baseline) = reference.next_frame() {
+                let frame = actual.next_frame().unwrap();
+                assert_eq!(frame.sample_pos, baseline.sample_pos);
+                for (a,b) in frame.channels.iter().flatten().zip(baseline.channels.iter().flatten()) {
+                    assert!((a-b*ratio).abs()<1e-5);
+                }
+                count+=1;
+            }
+            assert!(count>1);
+            assert!((actual.source_gain_db()-f64::from(gain_db)).abs()<1e-4);
+            actual.reset().unwrap();
+            let mut late = programme_loudness_packet(-30.).unwrap();
+            late.extend_from_slice(input);
+            actual.push(&late).unwrap();
+            assert!((actual.source_gain_db()-f64::from(gain_db)).abs()<1e-4);
+            actual.set_playback_balance(false);
+            assert!((actual.source_gain_db()+12.).abs()<1e-4);
+        }
     }
     #[test]
     fn byte_exact_mhm1_front_tail_stco_co64() {
@@ -714,6 +812,7 @@ impl MhasFile {
   let Some((input,index))=open_index(path)?else{return Ok(None)};
   if if av3a {index.codec!="av3a"} else {!matches!(index.codec.as_str(),"mha1"|"mhm1")} {return Ok(None);}
   let raw=index.codec=="mha1";let mut view=Self{input,spans:Vec::new(),length:0,position:0};
+  if !av3a {if let Some(packet)=index.programme_loudness_lufs.and_then(programme_loudness_packet) {view.push(Span::Memory(packet))?;}}
   if raw {let mut config=mhas_header(1,index.config.len());config.extend_from_slice(&index.config);view.push(Span::Memory(config))?;}
   let(mut sample,mut run)=(0,0);
   for(chunk,&offset)in index.chunks.iter().enumerate(){
