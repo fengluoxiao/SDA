@@ -115,7 +115,7 @@ const hostProps={selected:2,onChange(){},children:pages,pages,accessory:{type:"t
 test("iOS hides native tabs and mini-player in fullscreen and restores them on exit with the same page slot",()=>{
  const{IOSUIKitTabs}=hostModule("apps/mobile/src/IOSUIKitTabs.tsx",{
   react:hostReact,"react-native":{Platform:{OS:"ios",Version:26},UIManager:{hasViewManagerConfig:()=>true}},
-  "./ios-platform-version":{supportsIOSGlass:()=>true},"./native-tab-selection":{},"./ios-tab-appearance":{},"./IOSNativePage":{hasNativePageHeader:false},
+  "./ios-platform-version":{supportsIOSGlass:()=>true},"./native-tab-selection":{},"./ios-tab-appearance":hostModule("apps/mobile/src/ios-tab-appearance.ts",{}),"./IOSNativePage":{hasNativePageHeader:false},
   "react-native-safe-area-context":{useSafeAreaInsets:()=>insets,SafeAreaProvider:"SafeAreaProvider",SafeAreaView:"SafeAreaView"},
   "./ios-ui-model":{IOS_TABS:["播放","资料库","空间"]},"react-native-screens":{Tabs:{Host:"TabsHost",Screen:"TabsScreen"}},
  });

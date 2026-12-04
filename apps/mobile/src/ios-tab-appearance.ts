@@ -6,13 +6,18 @@ export const iosTabAppearance = {
 };
 
 const playbackItemState = { tabBarItemTitleFontColor: "#FFFFFF", tabBarItemIconColor: "#FFFFFF" };
-const playbackItems = {
-  normal: playbackItemState,
-  disabled: playbackItemState,
-};
-export const iosPlaybackTabAppearance = {
-  ...iosTabAppearance,
-  stacked: playbackItems,
-  inline: playbackItems,
-  compactInline: playbackItems,
-};
+export function iosPlaybackTabAppearance(accent: string) {
+  const selected = { tabBarItemTitleFontColor: accent, tabBarItemIconColor: accent };
+  const items = {
+    normal: playbackItemState,
+    selected,
+    focused: selected,
+    disabled: playbackItemState,
+  };
+  return {
+    ...iosTabAppearance,
+    stacked: items,
+    inline: items,
+    compactInline: items,
+  };
+}
