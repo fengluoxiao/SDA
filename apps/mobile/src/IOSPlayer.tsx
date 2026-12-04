@@ -298,14 +298,14 @@ function ThemedPlayer(p: PlayerProps) {
     </Pressable>
   </View>;
   const sideNavigationBackground = immersiveHome ? (!sideNavigationRight && !hasArtwork ? "#303034" : fadeColor) : c.bg;
-  const headActiveColor = immersiveHome ? pc.ink : Platform.OS === "ios"
+  const headActiveColor = Platform.OS === "ios"
     ? sideNavigationAppearance(c.accent, !isLight, sideNavigationBackground).selectedIcon : c.accent;
   const headIndicator = spatialHeadIndicator(p.binauralEnabled !== false, p.headTrackingEnabled, p.headYaw, headActiveColor, immersiveHome ? pc.ink : c.ink);
   const collapsedMiniSpace = CIRCULAR_MINI_PLAYER_LAYOUT.height + sideActionMetrics.gap;
   const sideActionsTravel = React.useMemo(() => sharedMini.travel.interpolate({ inputRange: [0, 1], outputRange: [-collapsedMiniSpace, 0] }), [sharedMini.travel, collapsedMiniSpace]);
   const sideActions = <>
         {Platform.OS === "ios" && hasNativeIOSSettings ? <IOSHeadTrackingButton enabled={p.headTrackingEnabled} spatialEnabled={p.binauralEnabled !== false} headYaw={p.headYaw} activeIconColor={headActiveColor} inactiveColor={immersiveHome ? pc.ink : c.ink} sideDock={sideNavigationActive}
-          disabled={p.busy || p.systemSpatial360RAActive} accent={immersiveHome ? pc.ink : c.accent}
+          disabled={p.busy || p.systemSpatial360RAActive} accent={c.accent}
           onDisable={() => p.setBinauralEnabled?.(false)}
           onSelect={tracking => { p.setBinauralEnabled?.(true); p.setHeadTracking(tracking); }} /> : Platform.OS === "android" ? <AndroidGlassSettingsButton compact={androidPhone} spatial spatialEnabled={p.binauralEnabled !== false} trackingEnabled={p.headTrackingEnabled} headYaw={p.headYaw} accent={c.accent} sideDock={sideNavigationActive} disabled={p.busy || p.systemSpatial360RAActive}
           accessibilityLabel={headIndicator.label}
@@ -321,7 +321,7 @@ function ThemedPlayer(p: PlayerProps) {
           style={({ pressed }) => ({ width: 44, height: 44, marginRight: sideNavigationActive ? 0 : 8, alignItems: "center", justifyContent: "center", opacity: p.busy || p.systemSpatial360RAActive ? .3 : pressed ? .55 : 1 })}>
           <View style={{ transform: [{ perspective: 400 }, { rotateY: `${headIndicator.poseDegrees}deg` }] }}><Symbol name={headIndicator.symbol} fallback="HT" size={24} color={headIndicator.color} /></View>
         </Pressable>}
-        {Platform.OS === "android" ? <AndroidGlassSettingsButton compact={androidPhone} onPress={() => setSettings(true)} /> : hasNativeIOSSettings ? <IOSSettingsButton sideDock={sideNavigationActive} color={immersiveHome ? pc.ink : undefined} onPress={() => setSettings(true)} /> : icon("gearshape", "更多设置", () => setSettings(true), false, 44, "⚙")}
+        {Platform.OS === "android" ? <AndroidGlassSettingsButton compact={androidPhone} onPress={() => setSettings(true)} /> : hasNativeIOSSettings ? <IOSSettingsButton sideDock={sideNavigationActive} onPress={() => setSettings(true)} /> : icon("gearshape", "更多设置", () => setSettings(true), false, 44, "⚙")}
   </>;
   const headerActions = <>
         {showSystemClock && <SystemClock color={immersiveHome ? pc.ink : c.ink} sideDock={sideNavigationActive} />}
@@ -554,7 +554,7 @@ function ThemedPlayer(p: PlayerProps) {
     {headerActions}
   </SideNavigationDock>}
   {!fullscreenSpace && sideNavigationActive && !settings && <SideNavigationDock testID="landscape-side-tab-dock" side={navigationPreferences.sideTabPosition} placement="bottom" tablet={tabletPlayer} cutoutSide={cutoutSide}>
-    {Platform.OS === "android" ? <AndroidSideTabs selected={page} onChange={navigate} accent={c.accent} dark={!isLight} /> : <SideNavigationRail selected={page} onChange={navigate} accent={immersiveHome ? pc.ink : c.accent} dark={immersiveHome || !isLight} backgroundColor={sideNavigationBackground}
+    {Platform.OS === "android" ? <AndroidSideTabs selected={page} onChange={navigate} accent={c.accent} dark={!isLight} /> : <SideNavigationRail selected={page} onChange={navigate} accent={immersiveHome ? pc.ink : c.accent} dark={!isLight} backgroundColor={sideNavigationBackground}
         renderIcon={(index, color) => <Symbol name={["play.circle.fill", "music.note.list", "cube.transparent"][index]!} fallback={["▶", "≡", "◇"][index]!} color={color} theme={isLight ? "light" : "dark"} size={20} />} />}
   </SideNavigationDock>}
   {!fullscreenSpace && circularMiniPlayerActive && sharedMini.frames && <SharedMiniPlayerTransition stationaryProgress={landscapePlayer && lyricsPageSelected} frames={sharedMini.frames} value={sharedMini.travel} active={sharedMini.active} motionId={sharedMini.motionId}

@@ -42,8 +42,8 @@ assert.doesNotMatch(settings, /<ToolbarItem/);
 assert.match(settings, /headerConfig=\{\{ hidden: true, title \}\}/);
 assert.match(ui, /<View style=\{\[s.header, compactLandscape && np\.compactHeader, iosLandscape && np\.iosLandscapeHeader/);
 assert.doesNotMatch(ui, /hasNativeIOSNavigation/);
-assert.match(settings, /IOSGlassIconButton\(\{ onPress, symbol: "gearshape", label: "更多设置", color \}\)/);
-assert.match(settings, /systemName=\{symbol\} size=\{playerActionIconSize\} color=\{color\}/);
+assert.match(settings, /IOSGlassIconButton\(\{ onPress, symbol: "gearshape", label: "更多设置" \}\)/);
+assert.match(settings, /systemName=\{symbol\} size=\{playerActionIconSize\}/);
 assert.match(settings, /<Form modifiers=\{\[[\s\S]*?tint\(appTheme.accent\)/);
 for (const callback of ['setVolumeBalance', 'setPlaybackMode', 'setSystemSpatial360RA', 'setRenderingPreset', 'setRendering']) assert.ok(settings.includes('p.' + callback));
 assert.match(ui, /settings && !hasNativeIOSSettings/);
@@ -505,7 +505,8 @@ assert.match(homePages, /size=\{22\} theme=\{selected \? "dark" : isLight \? "li
 assert.doesNotMatch(ui, /color.startsWith/);
 
 
-assert.match(uiKitTabs, /experimental_userInterfaceStyle: index === 0 \? "dark" : theme/);
+assert.match(uiKitTabs, /experimental_userInterfaceStyle: theme,/);
+assert.doesNotMatch(uiKitTabs, /index === 0 \? "dark"/);
 
 assert.match(homePages, /color=\{selected \? "#ffffff" : c.ink\}/);
 
