@@ -104,7 +104,7 @@ export function IOSUIKitTabs({ spaceFullscreen = false, selected, onChange, page
       {IOS_TABS.map((label, index) => <Tabs.Screen key={label} screenKey={String(index)} title={label}
         style={{ backgroundColor: pageBackgroundColors?.[index] ?? backgroundColor }} tabBarItemAccessibilityLabel={label}
         ios={{
-          experimental_userInterfaceStyle: index === 0 ? "dark" : theme,
+          experimental_userInterfaceStyle: theme,
           // Playback owns its control-page inset; lyrics continue beneath the glass.
           overrideScrollViewContentInsetAdjustmentBehavior: index !== 0,
           icon: { type: "sfSymbol", name: symbols[index]! },

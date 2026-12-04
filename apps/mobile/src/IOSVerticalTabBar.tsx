@@ -61,7 +61,7 @@ export function IOSVerticalTabBar({ selected, onChange, accent, dark }: {
             which becomes a vertical icon offset after rotating the bar. */}
         {IOS_TABS.map((label, index) => <Tabs.Screen key={label} screenKey={String(index)}
           tabBarItemAccessibilityLabel={label} style={{ backgroundColor: "transparent" }} ios={{
-            experimental_userInterfaceStyle: index === 0 || dark ? "dark" : "light",
+            experimental_userInterfaceStyle: dark ? "dark" : "light",
             icon: { type: "templateSource", templateSource: icons[index]! },
             standardAppearance: index === 0 ? iosPlaybackTabAppearance : iosTabAppearance, scrollEdgeAppearance: index === 0 ? iosPlaybackTabAppearance : iosTabAppearance,
           }}><View pointerEvents="none" style={{ flex: 1, backgroundColor: "transparent" }} /></Tabs.Screen>)}
