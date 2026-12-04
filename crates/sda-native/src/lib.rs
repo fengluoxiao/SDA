@@ -629,7 +629,7 @@ impl MobileEngine {
             return Err("engine already has an active media source".into());
         }
         let mut decoder = mpegh::MpeghDecoder::new()?;
-        decoder.use_playback_source_trim();
+        decoder.set_playback_balance(self.balance.enabled);
         // Windows auto-layout selects its authored below-ear speaker layer.
         self.config.layout = "360RA-13".into();
         if let Some(pipeline) = &self.pipeline {
@@ -879,6 +879,7 @@ impl MobileEngine {
             )).map_err(|_| "volume balance command queue full")?;
         }
         self.balance.enabled=enabled;
+        if let Some(decoder) = &mut self.mpegh_decoder { decoder.set_playback_balance(enabled); }
         self.drain_pending_into_pipeline()?;
         Ok(())
     }

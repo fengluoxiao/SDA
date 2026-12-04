@@ -6,7 +6,7 @@ use sda_native_renderer::Command;
 
 pub const MIN_BLOCKS: usize = 57;
 pub const PROGRAMME_BALANCE_POLICY: &str = "fixed-startup-reference-v1";
-pub const MPEGH_BALANCE_POLICY: &str = "fixed-360ra-source-trim-only-v1";
+pub const MPEGH_BALANCE_POLICY: &str = "source-tag-or-fixed-360ra-v1";
 /// Shared stereo / Audio Vivid decoded preroll; silence must not hold playback forever.
 pub const AV3A_STARTUP_MAX_SECONDS: u64 = 7;
 pub use sda_core::loudness::{LoudnessMeter, ReferenceLoudness as Measurement};
