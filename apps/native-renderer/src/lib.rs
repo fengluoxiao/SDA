@@ -94,7 +94,6 @@ mod front_common;
 mod spatial_balance;
 mod master_preamp;
 mod output_dynamics;
-mod realtime_balance;
 mod auxiliary_balance;
 mod temporal_detail;
 mod directional_detail;
@@ -1289,7 +1288,6 @@ pub struct Engine {
     auxiliary_balance: auxiliary_balance::AuxiliaryBalance,
     auxiliary_reference: Box<[auxiliary_balance::Reference]>,
     output_dynamics: output_dynamics::FinalMixAttenuator,
-    realtime_balance: realtime_balance::RealtimeBalance,
     peak_guard: true_peak_guard::TruePeakGuard,
     binaural_eq: StereoEq,
     output_clarity: [dsp::Biquad; 2],
@@ -1443,7 +1441,6 @@ impl Engine {
             auxiliary_balance: auxiliary_balance::AuxiliaryBalance::directional_detail(sample_rate),
             auxiliary_reference: vec![auxiliary_balance::Reference::default(); convolution::DEFAULT_PARTITION].into_boxed_slice(),
             output_dynamics: output_dynamics::FinalMixAttenuator::new(sample_rate, output_dynamics::Policy::default()).expect("valid spatial output policy"),
-            realtime_balance: realtime_balance::RealtimeBalance::new(sample_rate),
             peak_guard: true_peak_guard::TruePeakGuard::new(sample_rate),
             binaural_eq: StereoEq::new(sample_rate, [0.0; 3], false)
                 .expect("48 kHz must support final binaural EQ"),
@@ -1573,10 +1570,7 @@ impl Engine {
     }
 
     fn set_program_codec(&mut self, codec: String) {
-        if self.program_codec.as_ref() != Some(&codec) {
-            self.dolby_spatial_programme_seen = false;
-            self.realtime_balance.reset();
-        }
+        if self.program_codec.as_ref() != Some(&codec) { self.dolby_spatial_programme_seen = false; }
         self.program_codec = Some(codec);
         self.refresh_stereo_bass();
         self.refresh_directional_hrtf();
@@ -2125,32 +2119,23 @@ impl Engine {
     // Programme normalization is applied once. Source-group balance fixes the
     // foreground/auxiliary ratio; the linked final-output guard handles excess
     // processed-output loudness, then true-peak protection handles intersample peaks.
-    fn final_output_gains(&self) -> [f32; 5] {
-        [self.comparison_gain * self.cinema.monitor.master_gain() * self.master_preamp.gain(),
-            self.program_gain, self.programme_output_makeup.gain(), self.output_gain,
-            self.final_output_trim.gain()]
-    }
-
     fn process_final_output(&mut self, mix: [f32; 2]) -> [f32; 2] {
-        self.process_final_output_with_gains(mix, self.final_output_gains())
-    }
-
-    fn process_final_output_with_gains(&mut self, mix: [f32; 2], gains: [f32; 5]) -> [f32; 2] {
-        self.process_final_output_with_reference(mix, mix, gains)
-    }
-
-    fn process_final_output_with_reference(&mut self, mix: [f32; 2], reference: [f32; 2], gains: [f32; 5]) -> [f32; 2] {
-        let [manual, programme, makeup, volume, trim] = gains;
+        // Keep format calibration and the optional +1.5 dB balance offset outside
+        // programme measurement, and include both in the final guard policy.
+        let gain = self.comparison_gain
+            * self.cinema.monitor.master_gain() * self.master_preamp.gain();
         let enabled = self.binaural_enabled && !self.cinema.monitor.hardware.enabled;
         self.output_dynamics.set_enabled(enabled, false);
-        let controlled = self.output_dynamics.process_balanced_reference(reference.map(f64::from), mix.map(f64::from),
-            f64::from(manual), f64::from(programme), f64::from(makeup));
-        let budget_gain = f64::from(manual * programme * makeup);
-        self.auxiliary_balance.observe_detail_output(reference.map(|v| f64::from(v) * budget_gain));
-        // Manual controls are downstream of realtime balancing. Turning them
-        // down must never invite compensating gain from the detector.
-        self.peak_guard.process(controlled[0] as f32 * volume, controlled[1] as f32 * volume)
-            .map(|v| v * trim)
+        let controlled = self.output_dynamics.process_programme_reference(mix.map(f64::from),
+            f64::from(gain), f64::from(self.program_gain), f64::from(self.programme_output_makeup.gain()));
+        // Budget against the unattenuated, programme-scaled mix. Common
+        // limiting and the listener slider must never finance extra detail.
+        let budget_gain = f64::from(gain * self.program_gain * self.programme_output_makeup.gain());
+        self.auxiliary_balance.observe_detail_output(mix.map(|v| f64::from(v) * budget_gain));
+        // The slider remains a final attenuation, so turning it down cannot
+        // invite more auxiliary lift or cancel the user's intended volume.
+        self.peak_guard.process(controlled[0] as f32 * self.output_gain, controlled[1] as f32 * self.output_gain)
+            .map(|v| v * self.final_output_trim.gain())
     }
 
     fn advance_output_envelopes(&mut self) {
@@ -2310,7 +2295,6 @@ impl Engine {
         self.auxiliary_balance.reset();
         self.auxiliary_reference.fill(Default::default());
         self.output_dynamics.reset();
-        self.realtime_balance.reset();
         self.peak_guard.reset();
         self.headphone.reset();
         for filter in &mut self.output_clarity { filter.reset(); }
@@ -2944,15 +2928,7 @@ impl Engine {
         let mut directional_micros = 0;
         let mut direct_micros = 0;
         let mut bus_micros = 0;
-        let realtime_balance = self.program_codec.as_deref() == Some("mpegh")
-            && self.program_enabled && !self.authored.enabled && !self.cinema.monitor.hardware.enabled;
-        if !realtime_balance { self.realtime_balance.reset(); }
-        // Current-quantum working space only. No extra render quantum, queue,
-        // file scan or PCM retention is introduced. Preserve each sample's
-        // downstream control envelopes while rendering the current quantum.
-        let mut balance_pcm = [[0_f32; 2]; convolution::DEFAULT_PARTITION];
-        let mut balance_gains = [[0_f32; 5]; convolution::DEFAULT_PARTITION];
-        for (frame_index, frame) in output.chunks_exact_mut(channels).enumerate() {
+        for frame in output.chunks_exact_mut(channels) {
             let at = self.sample_pos;
             let block_index = self.block_offset;
             let bass_target = if self.cinema.monitor.enabled
@@ -3563,11 +3539,7 @@ impl Engine {
             self.auxiliary_balance.observe_at(self.auxiliary_reference[block_index],
                 self.program_gain * self.spatial_preamp.gain(),at);
             self.auxiliary_reference[block_index] = Default::default();
-            let guarded = if realtime_balance {
-                balance_pcm[frame_index] = equalized;
-                balance_gains[frame_index] = self.final_output_gains();
-                [0.; 2]
-            } else { self.process_final_output(equalized) };
+            let guarded = self.process_final_output(equalized);
             if channels >= 2 {
                 frame[0] = guarded[0];
                 frame[1] = guarded[1];
@@ -3576,12 +3548,10 @@ impl Engine {
             }
             self.advance_output_envelopes();
             if block_index + 1 == convolution::DEFAULT_PARTITION {
-                if !realtime_balance {
-                    let room = if self.peak_guard.is_limiting() { None }
-                        else { self.output_dynamics.available_headroom_db() };
-                    self.auxiliary_balance.set_output_headroom(room);
-                    self.auxiliary_balance.finish_block();
-                }
+                let room = if self.peak_guard.is_limiting() { None }
+                    else { self.output_dynamics.available_headroom_db() };
+                self.auxiliary_balance.set_output_headroom(room);
+                self.auxiliary_balance.finish_block();
                 sample_micros = stage_started.elapsed().as_micros() as u64;
                 if let Some(set) = &mut self.active_hrtf_set {
                     self.spatial_balance.prepare(
@@ -3655,24 +3625,6 @@ impl Engine {
             self.sample_pos += 1;
             self.queue_object_activity_snapshot(self.sample_pos);
             self.block_offset = (self.block_offset + 1) % convolution::DEFAULT_PARTITION;
-        }
-        if realtime_balance {
-            let balance_started = Instant::now();
-            let frames = output.len() / channels;
-            let reference = balance_pcm;
-            self.realtime_balance.process(&mut balance_pcm[..frames]);
-            for (i, frame) in output.chunks_exact_mut(channels).enumerate() {
-                let guarded = self.process_final_output_with_reference(balance_pcm[i], reference[i], balance_gains[i]);
-                if channels >= 2 { frame[0] = guarded[0]; frame[1] = guarded[1]; }
-                else { frame[0] = 0.5 * (guarded[0] + guarded[1]); }
-            }
-            if self.block_offset == 0 {
-                let room = if self.peak_guard.is_limiting() { None }
-                    else { self.output_dynamics.available_headroom_db() };
-                self.auxiliary_balance.set_output_headroom(room);
-                self.auxiliary_balance.finish_block();
-            }
-            if sample_micros != 0 { sample_micros += balance_started.elapsed().as_micros() as u64; }
         }
         self.underrun_samples += underruns;
         self.sources.retain(|_, source| {
@@ -4348,53 +4300,40 @@ mod tests {
 
 
     #[test]
-    fn realtime_balance_render_path_preserves_manual_controls_and_apple_offset() {
-        let render = |codec: &str, balance: bool, volume: f32, preamp: f32, apple: bool| {
-            let mut e = calibrated_engine();
-            e.set_layout(vbap::LayoutId::Stereo2_0).unwrap();
-            e.stereo_mode = StereoMode::Original;
-            e.set_program_codec(codec.into());
-            e.program_enabled = balance;
-            e.apple_loudness = apple;
-            e.set_program_target(1., true);
-            e.set_output_volume(volume, true);
-            e.master_preamp.set(preamp, 48000, true).unwrap();
-            e.paused = false;
-            for (ear, label) in ["FrontLeft", "FrontRight"].iter().enumerate() {
-                let mut source = Source {
-                    kind: SourceKind::Bed, bed_label: Some((*label).into()),
-                    gain: 1., target_gain: 1., availability: 1., availability_target: 1.,
-                    ..Default::default()
-                };
-                Engine::set_source_route(&mut source, bed_route(label, &e.vbap), 0);
-                let pcm: Vec<_> = (0..16384).map(|i| {
-                    0.5 * (1. - ear as f32 * 0.3) * (i as f32 * 0.13).sin()
-                }).collect();
-                source.samples.write(0, 0, &pcm);
-                e.sources.insert((*label).into(), source);
-            }
-            let mut output = vec![0.; 32768];
-            e.render_into(&mut output, 2);
-            output
-        };
-        let reference = render("mpegh", true, 1., 0., false);
-        let quiet = render("mpegh", true, 0.5, -6., false);
-        let apple = render("mpegh", true, 1., 0., true);
-        let manual_ratio = 0.25 * 10_f32.powf(-6. / 20.);
-        let apple_ratio = 10_f32.powf(1.5 / 20.);
-        assert!(reference[8192..].iter().any(|v| v.abs() > 0.01));
-        for i in 8192..reference.len() {
-            assert!((quiet[i] - reference[i] * manual_ratio).abs() < 2e-6);
-            assert!((apple[i] - reference[i] * apple_ratio).abs() < 2e-6);
+    fn mpegh_balance_preserves_level_changes_inside_a_song() {
+        let mut e = calibrated_engine();
+        e.set_layout(vbap::LayoutId::Stereo2_0).unwrap();
+        e.stereo_mode = StereoMode::Original;
+        e.set_program_codec("mpegh".into());
+        e.program_enabled = true;
+        e.apple_loudness = true;
+        e.set_program_target(1., true);
+        e.paused = false;
+        let section = 12288;
+        for (ear, label) in ["FrontLeft", "FrontRight"].iter().enumerate() {
+            let mut source = Source {
+                kind: SourceKind::Bed, bed_label: Some((*label).into()), gain: 1., target_gain: 1.,
+                availability: 1., availability_target: 1., ..Default::default()
+            };
+            Engine::set_source_route(&mut source, bed_route(label, &e.vbap), 0);
+            let pcm: Vec<_> = (0..section*3).map(|i| {
+                let amplitude = if i / section == 1 {0.2} else {0.04};
+                amplitude * (1. - ear as f32*0.3)
+                    * (i as f64 * 2000. * std::f64::consts::PI / 48000.).sin() as f32
+            }).collect();
+            source.samples.write(0, 0, &pcm);
+            e.sources.insert((*label).into(), source);
         }
-        // The new dynamics policy is opt-in for MPEG-H; ordinary stereo stays
-        // byte-identical through the existing render and output-control path.
-        let stereo_on = render("alac", true, 1., 0., false);
-        let stereo_off = render("alac", false, 1., 0., false);
-        assert_eq!(stereo_on, stereo_off);
-        let bypass = render("mpegh", false, 1., 0., false);
-        let energy = |v: &[f32]| v[8192..].iter().map(|x| f64::from(*x).powi(2)).sum::<f64>();
-        assert!(energy(&reference) < energy(&bypass) * 0.5);
+        let mut output = vec![0.; section*3*2];
+        e.render_into(&mut output, 2);
+        let energy = |part: usize| output[(part*section+8192)*2..(part*section+10240)*2]
+            .iter().map(|v| f64::from(*v).powi(2)).sum::<f64>();
+        let quiet = energy(0);
+        assert!(quiet > 0.1);
+        let contrast = (energy(1)/quiet).sqrt();
+        let recovered = (energy(2)/quiet).sqrt();
+        assert!((contrast-5.).abs()<0.01, "track dynamics changed: {contrast}");
+        assert!((recovered-1.).abs()<0.002, "returning quiet passage was ducked: {recovered}");
     }
 
     fn calibrated_engine() -> Engine {

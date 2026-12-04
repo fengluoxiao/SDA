@@ -354,15 +354,6 @@ impl FinalMixAttenuator {
         self.step = 1.;
         self.process_programme_scaled(frame, manual, programme, makeup)
     }
-    /// Observe the unbalanced output for auxiliary headroom, while emitting
-    /// the common realtime-balanced mix. Common attenuation must not finance
-    /// additional auxiliary gain and change the original source balance.
-    pub fn process_balanced_reference(&mut self, reference: [f64; 2], output: [f64; 2],
-        manual: f64, programme: f64, makeup: f64) -> [f64; 2] {
-        self.process_programme_reference(reference, manual, programme, makeup);
-        output.map(|v| if v.is_finite() { v * self.reference_gain } else { 0. })
-    }
-
     pub fn process_programme_scaled(
         &mut self,
         frame: [f64; 2],
@@ -734,23 +725,5 @@ mod reference_only_tests {
             }
             assert!(d.available_headroom_db().unwrap()<0.,"meter must still reject new broadband lift");
         }
-    }
-}
-
-#[cfg(test)]
-mod realtime_reference_tests {
-    use super::*;
-    #[test]
-    fn common_realtime_gain_cannot_finance_auxiliary_lift() {
-        let mut original = FinalMixAttenuator::new(48000, Policy::default()).unwrap();
-        let mut balanced = FinalMixAttenuator::new(48000, Policy::default()).unwrap();
-        for i in 0..48000 {
-            let x = (i as f64 * 0.13).sin() * 0.3;
-            let reference = [x, -0.7*x];
-            let a = original.process_programme_reference(reference, 0.8, 1., 1.2);
-            let b = balanced.process_balanced_reference(reference, reference.map(|v| v*0.2), 0.8, 1., 1.2);
-            for ear in 0..2 { assert!((a[ear]*0.2-b[ear]).abs()<1e-12); }
-        }
-        assert_eq!(original.available_headroom_db(), balanced.available_headroom_db());
     }
 }
