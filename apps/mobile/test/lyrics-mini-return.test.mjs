@@ -28,6 +28,6 @@ test('returning progress uses the real slider alpha over artwork instead of an o
   const travel=new Value(.5),tree=mod.exports.SharedMiniPlayerTransition({...props,value:travel,backgroundColor,stationaryProgress:false});
   const layer=tree.props.children[0],paint=layer.props.children[0],track=paint.props.children[0],fill=layer.props.children[1];
   assert.equal(paint.props.needsOffscreenAlphaCompositing,true,'segment joins must be composited as one translucent track');assert.equal(paint.props.shouldRasterizeIOS,true,'the iOS Fabric path must rasterize the opaque children before applying group alpha');assert.equal(paint.props.collapsable,false);
-  assert.equal(paint.props.style.at(-1).opacity,.24);assert.equal(track.props.color,'#ffffff');assert.equal(fill.props.color,'#c9c9ce');
+  assert.equal(paint.props.style.at(-1).opacity,.24);assert.equal(track.props.color,'#FFFFFF');assert.equal(fill.props.color,'#FFFFFF');
  }
 });

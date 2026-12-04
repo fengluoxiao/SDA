@@ -32,15 +32,15 @@ const settingsButtonStyle = supportsIOSGlass(Platform.OS, Platform.Version) ? "g
 
 const playerActionIconSize = 22;
 
-export function IOSSettingsButton({ onPress, sideDock = false }: { onPress(): void; sideDock?: boolean }) {
-  return IOSGlassIconButton({ onPress, symbol: "gearshape", label: "更多设置" });
+export function IOSSettingsButton({ onPress, sideDock = false, color }: { onPress(): void; sideDock?: boolean; color?: string }) {
+  return IOSGlassIconButton({ onPress, symbol: "gearshape", label: "更多设置", color });
 }
 
-export function IOSGlassIconButton({ onPress, symbol, label }: { onPress(): void; symbol: "gearshape" | "arrow.down.right.and.arrow.up.left" | "arrow.up.left.and.arrow.down.right"; label: string }) {
+export function IOSGlassIconButton({ onPress, symbol, label, color }: { onPress(): void; symbol: "gearshape" | "arrow.down.right.and.arrow.up.left" | "arrow.up.left.and.arrow.down.right"; label: string; color?: string }) {
   if (!swiftUI || !hasView("Button")) return null;
   const { Host, Button } = swiftUI;
   const { accessibilityLabel, labelStyle, buttonStyle, buttonBorderShape, font } = require("@expo/ui/swift-ui/modifiers") as typeof import("@expo/ui/swift-ui/modifiers");
-  const image = hasView("ImageView") ? <swiftUI.Image systemName={symbol} size={playerActionIconSize} /> : undefined;
+  const image = hasView("ImageView") ? <swiftUI.Image systemName={symbol} size={playerActionIconSize} color={color} /> : undefined;
   return <Host ignoreSafeArea="container" alignment="center" style={{ width: 44, height: 44 }}>
     <Button label={image ? undefined : label} systemImage={image ? undefined : symbol} onPress={onPress}
       modifiers={[labelStyle("iconOnly"), ...(!image ? [font({ size: playerActionIconSize })] : []), buttonStyle(settingsButtonStyle), buttonBorderShape("circle"), accessibilityLabel(label)]}>{image}</Button>
@@ -103,7 +103,7 @@ export function IOSSettingsNavigation({ children, settings, onSettingsChange, ti
     return <ScreenStack style={{ flex: 1 }}>
       {/* NativeStack forbids decreasing activityState; UIKit owns push/pop visibility.
           Stack screens overlap at full size; flex siblings would split the viewport. */}
-      <ScreenStackItem screenId="sda-home" activityState={2} freezeOnBlur={false} testID="space-fullscreen-controller" statusBarHidden={fullscreen} homeIndicatorHidden={fullscreen} unstable_safeAreaEdges={fullscreen ? { top: false, right: false, bottom: false, left: false } : undefined}
+      <ScreenStackItem screenId="sda-home" activityState={2} freezeOnBlur={false} testID="space-fullscreen-controller" statusBarStyle={immersive ? "light" : "auto"} statusBarHidden={fullscreen} homeIndicatorHidden={fullscreen} unstable_safeAreaEdges={fullscreen ? { top: false, right: false, bottom: false, left: false } : undefined}
         headerConfig={{ hidden: true, title }} contentStyle={{ flex: 1, backgroundColor: immersive ? "transparent" : PlatformColor("systemGroupedBackground") }} style={StyleSheet.absoluteFill}>
         {children}
       </ScreenStackItem>

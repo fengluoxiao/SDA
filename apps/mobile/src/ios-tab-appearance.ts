@@ -4,3 +4,12 @@ export const iosTabAppearance = {
   tabBarShadowColor: "transparent",
   tabBarBlurEffect: "systemDefault" as const,
 };
+
+const playbackItemState = { tabBarItemTitleFontColor: "#FFFFFF", tabBarItemIconColor: "#FFFFFF" };
+const playbackItems = { normal: playbackItemState, selected: playbackItemState, focused: playbackItemState, disabled: playbackItemState };
+export const iosPlaybackTabAppearance = {
+  ...iosTabAppearance,
+  stacked: playbackItems,
+  inline: playbackItems,
+  compactInline: playbackItems,
+};

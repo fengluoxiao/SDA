@@ -42,8 +42,8 @@ assert.doesNotMatch(settings, /<ToolbarItem/);
 assert.match(settings, /headerConfig=\{\{ hidden: true, title \}\}/);
 assert.match(ui, /<View style=\{\[s.header, compactLandscape && np\.compactHeader, iosLandscape && np\.iosLandscapeHeader/);
 assert.doesNotMatch(ui, /hasNativeIOSNavigation/);
-assert.match(settings, /IOSGlassIconButton\(\{ onPress, symbol: "gearshape", label: "更多设置" \}\)/);
-assert.match(settings, /systemName=\{symbol\} size=\{playerActionIconSize\}/);
+assert.match(settings, /IOSGlassIconButton\(\{ onPress, symbol: "gearshape", label: "更多设置", color \}\)/);
+assert.match(settings, /systemName=\{symbol\} size=\{playerActionIconSize\} color=\{color\}/);
 assert.match(settings, /<Form modifiers=\{\[[\s\S]*?tint\(appTheme.accent\)/);
 for (const callback of ['setVolumeBalance', 'setPlaybackMode', 'setSystemSpatial360RA', 'setRenderingPreset', 'setRendering']) assert.ok(settings.includes('p.' + callback));
 assert.match(ui, /settings && !hasNativeIOSSettings/);
@@ -91,7 +91,7 @@ assert.match(tabs, /if \(hasUIKitIOSTabs\) return <IOSUIKitTabs/);
 assert.match(uiKitTabs, /UIManager.hasViewManagerConfig\(name\)/);
 assert.match(readFileSync("apps/mobile/src/ios-tab-appearance.ts","utf8"), /tabBarBackgroundColor: "transparent"/);
 assert.match(readFileSync("apps/mobile/src/ios-tab-appearance.ts","utf8"), /tabBarBlurEffect: "systemDefault"/);
-assert.match(uiKitTabs, /standardAppearance: appearance, scrollEdgeAppearance: appearance/);
+assert.match(uiKitTabs, /standardAppearance: index === 0 \? iosPlaybackTabAppearance : appearance, scrollEdgeAppearance: index === 0 \? iosPlaybackTabAppearance : appearance/);
 assert.match(uiKitTabs, /nativeContainerStyle=\{\{ backgroundColor \}\}/);
 assert.match(uiKitTabs, /navStateRequest=\{\{ selectedScreenKey: String\(selected\), baseProvenance: provenance \}\}/);
 assert.match(uiKitTabs, /edges=\{spaceFullscreen \? \[\] : index === 1 \?/);
@@ -290,7 +290,7 @@ assert.equal(iosPlayerLayout(430, 900, 237).coverSize, 340);
 // Standalone-only SDA managers may supply audio, never a different home design.
 const sharedTransport = ui.slice(ui.indexOf('  const icon ='), ui.indexOf('  const divider ='));
 assert.doesNotMatch(sharedTransport, /hasNativeIOSChrome|IOSIconButton/);
-const sharedVolume = ui.slice(ui.indexOf('<LyricsGestureBoundary style={[np.volume, np.controlsDown,'), ui.indexOf('<LyricsGestureBoundary style={[np.volume, np.controlsDown,') + 1800);
+const sharedVolume = ui.slice(ui.indexOf('<LyricsGestureBoundary style={[np.volume, np.controlsDown,'), ui.indexOf('</LyricsGestureBoundary>', ui.indexOf('<LyricsGestureBoundary style={[np.volume, np.controlsDown,')));
 assert.doesNotMatch(sharedVolume, /hasNativeIOSChrome|IOSVolumeSlider/);
 assert.match(sharedVolume, /accessibilityRole="adjustable"/);
 assert.match(sharedVolume, /accessibilityLabel="音量滑块"/);
@@ -499,13 +499,13 @@ assert.match(ui, /animated=\{false\} barStyle=\{settings \?/);
 assert.match(metadataSheet, /buttonStyle\(supportsIOSGlass\(Platform.OS, Platform.Version\) \? "glass"/);
 assert.match(readFileSync('apps/mobile/src/IOSUIKitTabs.tsx','utf8'), /pageBackgroundColors\?\.\[index\] \?\? backgroundColor/);
 
-assert.doesNotMatch(readFileSync("apps/mobile/src/IOSNativeSettings.tsx", "utf8"), /statusBarStyle=|statusBarAnimation=/);
+assert.match(readFileSync("apps/mobile/src/IOSNativeSettings.tsx", "utf8"), /statusBarStyle=\{immersive \? "light" : "auto"\}/);
 
 assert.match(homePages, /size=\{22\} theme=\{selected \? "dark" : isLight \? "light" : "dark"\}/);
 assert.doesNotMatch(ui, /color.startsWith/);
 
-assert.match(uiKitTabs, /experimental_userInterfaceStyle: theme,/);
-assert.doesNotMatch(uiKitTabs, /index === 0 \? "dark"/);
+
+assert.match(uiKitTabs, /experimental_userInterfaceStyle: index === 0 \? "dark" : theme/);
 
 assert.match(homePages, /color=\{selected \? "#ffffff" : c.ink\}/);
 
@@ -714,7 +714,7 @@ console.log('Immersive tablet clipping: full native playback viewport, stable li
 {
  const api=loadNativeTabs('ios',true).api,events=[];
  const root=api.IOSUIKitTabs({...accessoryProps,selected:0,onChange:index=>events.push(index)}),host=root.props.children[0];
- assert.equal(host.props.tabBarHidden,false);assert.equal(host.props.ios.tabBarHiddenAnimationEnabled,false);assert.equal(host.props.ios.tabBarTintColor,accessoryProps.accent);
+ assert.equal(host.props.tabBarHidden,false);assert.equal(host.props.ios.tabBarHiddenAnimationEnabled,false);assert.equal(host.props.ios.tabBarTintColor,"#FFFFFF");
  assert.deepEqual(host.props.children[0].map(item=>item.props.tabBarItemAccessibilityLabel),['播放','资料库','空间']);
  for(const item of host.props.children[0]){assert.equal(item.props.preventNativeSelection,undefined);assert.equal(item.props.ios.standardAppearance.tabBarBlurEffect,'systemDefault');}
  host.props.onTabSelected({nativeEvent:{selectedScreenKey:'1',provenance:1,actionOrigin:'user'}});
