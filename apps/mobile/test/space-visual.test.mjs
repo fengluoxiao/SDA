@@ -104,7 +104,7 @@ test("fullscreen and exit keep the same scene and expose an accessible control w
 // mobile chrome paths so fullscreen cannot leave an invisible mini-player lane.
 function hostModule(file,mocks){
  const ts=require("typescript"),fs=require("node:fs"),module={exports:{}};
- const js=ts.transpileModule(fs.readFileSync(file,"utf8"),{compilerOptions:{jsx:ts.JsxEmit.React,target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
+ const js=ts.transpileModule(fs.readFileSync(file,"utf8"),{compilerOptions:{jsx:ts.JsxEmit.React,target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,esModuleInterop:true}}).outputText;
  new Function("require","module","exports","__DEV__",js)(name=>{if(name in mocks)return mocks[name];throw Error("Missing host mock: "+name);},module,module.exports,false);
  return module.exports;
 }
@@ -148,7 +148,7 @@ test("channel speakers default hidden and reuse the original speaker/sub assets 
  const layouts=moduleFor("packages/renderer/src/layouts.ts").LAYOUTS;
  const positions=moduleFor("packages/renderer/src/scene-coordinates.ts");
  const react={createElement:(type,props,...children)=>({type,props:{...props,children}}),useMemo:fn=>fn()};
- const text=ts.transpileModule(fs.readFileSync("apps/mobile/src/ChannelSpeakers.tsx","utf8"),{compilerOptions:{jsx:ts.JsxEmit.React,target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
+ const text=ts.transpileModule(fs.readFileSync("apps/mobile/src/ChannelSpeakers.tsx","utf8"),{compilerOptions:{jsx:ts.JsxEmit.React,target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,esModuleInterop:true}}).outputText;
  const module={exports:{}};
  const mocks={react,three:THREE,"../../../packages/renderer/src/layouts":{LAYOUTS:layouts},"../../../packages/renderer/src/scene-coordinates":positions,"../../../packages/renderer/src/scene-models":{GenelecSpeaker:"original-speaker",GenelecSub:"original-sub"}};
  new Function("require","module","exports",text)(name=>mocks[name]??require(name),module,module.exports);
