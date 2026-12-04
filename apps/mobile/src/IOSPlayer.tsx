@@ -600,7 +600,7 @@ function ThemedPlayer(p: PlayerProps) {
     {headerActions}
   </SideNavigationDock>}
   {!fullscreenSpace && sideNavigationActive && !settings && <SideNavigationDock testID="landscape-side-tab-dock" side={navigationPreferences.sideTabPosition} placement="bottom" tablet={tabletPlayer} cutoutSide={cutoutSide}>
-    {Platform.OS === "android" ? <AndroidSideTabs selected={page} onChange={navigate} accent={c.accent} dark={!isLight} /> : <SideNavigationRail selected={page} onChange={navigate} accent={immersiveHome ? pc.ink : c.accent} dark={!isLight} backgroundColor={sideNavigationBackground}
+    {Platform.OS === "android" ? <AndroidSideTabs selected={page} onChange={navigate} accent={c.accent} dark={!isLight} /> : <SideNavigationRail selected={page} onChange={navigate} accent={c.accent} dark={!isLight} backgroundColor={sideNavigationBackground}
         renderIcon={(index, color) => <Symbol name={["play.circle.fill", "music.note.list", "cube.transparent"][index]!} fallback={["▶", "≡", "◇"][index]!} color={color} theme={isLight ? "light" : "dark"} size={20} />} />}
   </SideNavigationDock>}
   {!fullscreenSpace && circularMiniPlayerActive && sharedMini.frames && <SharedMiniPlayerTransition stationaryProgress={landscapePlayer && lyricsPageSelected} frames={sharedMini.frames} value={sharedMini.travel} active={sharedMini.active} motionId={sharedMini.motionId}

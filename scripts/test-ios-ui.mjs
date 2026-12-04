@@ -717,7 +717,7 @@ console.log('Immersive tablet clipping: full native playback viewport, stable li
 {
  const api=loadNativeTabs('ios',true).api,events=[];
  const root=api.IOSUIKitTabs({...accessoryProps,selected:0,onChange:index=>events.push(index)}),host=root.props.children[0];
- assert.equal(host.props.tabBarHidden,false);assert.equal(host.props.ios.tabBarHiddenAnimationEnabled,false);assert.equal(host.props.ios.tabBarTintColor,"#FFFFFF");
+ assert.equal(host.props.tabBarHidden,false);assert.equal(host.props.ios.tabBarHiddenAnimationEnabled,false);assert.equal(host.props.ios.tabBarTintColor,accessoryProps.accent);
  assert.deepEqual(host.props.children[0].map(item=>item.props.tabBarItemAccessibilityLabel),['播放','资料库','空间']);
  for(const item of host.props.children[0]){assert.equal(item.props.preventNativeSelection,undefined);assert.equal(item.props.ios.standardAppearance.tabBarBlurEffect,'systemDefault');}
  host.props.onTabSelected({nativeEvent:{selectedScreenKey:'1',provenance:1,actionOrigin:'user'}});

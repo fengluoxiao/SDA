@@ -88,7 +88,7 @@ export function IOSUIKitTabs({ spaceFullscreen = false, selected, onChange, page
       tabBarHidden={spaceFullscreen || !!sideBar}
       navStateRequest={{ selectedScreenKey: String(selected), baseProvenance: provenance }}
       nativeContainerStyle={{ backgroundColor }} colorScheme={theme}
-      ios={{ tabBarHiddenAnimationEnabled: false, tabBarTintColor: selected === 0 ? "#FFFFFF" : accent, tabBarControllerMode: "tabBar", tabBarMinimizeBehavior: "never",
+      ios={{ tabBarHiddenAnimationEnabled: false, tabBarTintColor: accent, tabBarControllerMode: "tabBar", tabBarMinimizeBehavior: "never",
         // The factory is mounted twice by screens. Its content has no local
         // playback state/effects; both variants act on the same parent engine.
         bottomAccessory: !sideBar && hasUIKitTabAccessory && nativeAccessory ? nativeAccessory : undefined,
