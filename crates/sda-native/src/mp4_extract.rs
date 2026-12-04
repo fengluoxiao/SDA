@@ -733,7 +733,13 @@ impl Read for MhasFile {
   while written<out.len()&&self.position<self.length{
    let index=self.spans.partition_point(|(at,_)|*at<=self.position).saturating_sub(1);let(start,span)=&self.spans[index];let relative=(self.position-start)as usize;
    let total=match span{Span::Memory(bytes)=>bytes.len(),Span::Source{length,..}=>*length};let count=(total-relative).min(out.len()-written);
-   match span{Span::Memory(bytes)=>out[written..written+count].copy_from_slice(&bytes[relative..relative+count]),Span::Source{offset,..}=>{self.input.seek(SeekFrom::Start(offset+relative as u64))?;self.input.read_exact(&mut out[written..written+count])?;}}
+   match span{Span::Memory(bytes)=>out[written..written+count].copy_from_slice(&bytes[relative..relative+count]),Span::Source{offset,..}=>{
+    // MHAS indexing revisits nearby packet headers. Preserve BufReader's
+    // existing window instead of discarding it on every absolute seek.
+    let target=offset+relative as u64;let current=self.input.stream_position()?;
+    if let Ok(delta)=i64::try_from(i128::from(target)-i128::from(current)){self.input.seek_relative(delta)?;}else{self.input.seek(SeekFrom::Start(target))?;}
+    self.input.read_exact(&mut out[written..written+count])?;
+   }}
    self.position+=count as u64;written+=count;
   }Ok(written)
  }

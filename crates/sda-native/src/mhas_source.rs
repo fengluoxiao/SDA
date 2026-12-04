@@ -19,7 +19,11 @@ impl MhasSource{
    file.seek(SeekFrom::Start(at)).map_err(|e|e.to_string())?;let mut header=[0u8;16];let n=file.read(&mut header).map_err(|e|e.to_string())?;
    let mut b=Bits{data:&header[..n],bit:0};let kind=b.esc(3,8,8).ok_or("truncated MHAS type")?;let label=b.esc(2,8,32).ok_or("truncated MHAS label")?;let size=b.esc(11,24,24).ok_or("truncated MHAS size")? as usize;
    if b.bit%8!=0||size>LIMIT{return Err("invalid MHAS packet boundary".into());}let head=b.bit/8;let end=at.checked_add((head+size)as u64).filter(|v|*v<=length).ok_or("truncated MHAS packet")?;
-   file.seek(SeekFrom::Start(at)).map_err(|e|e.to_string())?;let mut packet=vec![0;head+size];file.read_exact(&mut packet).map_err(|e|e.to_string())?;let payload=&packet[head..];
+   // Index only the audio frame's independent-frame bit. Reading its entire
+   // compressed payload here delays first playback and serves no seek purpose.
+   // Decoder control/configuration packets still need their complete contents.
+   let indexed_size=if kind==2 {size.min(1)} else if matches!(kind,0|7|9) {0} else {size};
+   file.seek(SeekFrom::Start(at)).map_err(|e|e.to_string())?;let mut packet=vec![0;head+indexed_size];file.read_exact(&mut packet).map_err(|e|e.to_string())?;let payload=&packet[head..];
    match kind{
     1=>{
      let mut cfg=Bits{data:payload,bit:8};let index=cfg.get(5).ok_or("truncated MPEG-H sample rate")?;
@@ -62,6 +66,32 @@ impl MhasSource{
 #[cfg(test)] mod tests {
  use super::*;
  use crate::mpegh::MpeghDecoder;
+ #[test] fn index_skips_audio_payloads_and_preserves_packets_and_restart_points(){
+  use std::{io::Cursor,sync::{Arc,atomic::{AtomicUsize,Ordering}}};
+  struct Counted{input:Cursor<Vec<u8>>,read:Arc<AtomicUsize>}
+  impl Read for Counted{fn read(&mut self,out:&mut[u8])->std::io::Result<usize>{let n=self.input.read(out)?;self.read.fetch_add(n,Ordering::Relaxed);Ok(n)}}
+  impl Seek for Counted{fn seek(&mut self,from:SeekFrom)->std::io::Result<u64>{self.input.seek(from)}}
+  // Fixture packets use the byte-aligned 3/2/11-bit MHAS header.
+  fn packet(kind:u8,payload:&[u8])->Vec<u8>{let header=(u16::from(kind)<<13)|(payload.len()as u16);let mut out=header.to_be_bytes().to_vec();out.extend_from_slice(payload);out}
+  let config=packet(1,&[0,0x19]); // 48 kHz, supported 1024-sample core.
+  let first=packet(2,&[vec![0x80],vec![0x55;1799]].concat());
+  let second=packet(2,&[vec![0],vec![0xaa;1799]].concat());
+  let third=packet(2,&[vec![0x80],vec![0x77;1799]].concat());
+  let control=packet(3,&[0x12,0x34,0x56]);
+  let bytes=[config.clone(),first.clone(),second.clone(),control.clone(),third.clone()].concat();
+  let read=Arc::new(AtomicUsize::new(0));
+  let mut indexed=MhasSource::open(Counted{input:Cursor::new(bytes.clone()),read:read.clone()}).unwrap();
+  assert!(read.load(Ordering::Relaxed)<bytes.len()/10,"index read audio payloads");
+  assert_eq!(indexed.duration,3072);
+  assert_eq!(indexed.next().unwrap().unwrap(),[config.clone(),first].concat());
+  assert_eq!(indexed.next().unwrap().unwrap(),second.clone());
+  assert_eq!(indexed.next().unwrap().unwrap(),[control.clone(),third.clone()].concat());
+  assert!(indexed.next().unwrap().is_none());
+  assert_eq!(indexed.seek(2048,0).unwrap(),2048);
+  assert_eq!(indexed.next().unwrap().unwrap(),[config.clone(),control.clone(),control,third].concat());
+  assert_eq!(indexed.seek(1024,0).unwrap(),0);
+  assert_eq!(indexed.next().unwrap().unwrap(),bytes[..config.len()+1802].to_vec());
+ }
  #[test] fn indexed_mhas_seek_preserves_source_pcm_and_clock(){
   let path=std::env::temp_dir().join(format!("sda-mhas-seek-{}.mhas",std::process::id()));
   std::fs::write(&path,include_bytes!("../../../packages/core/mpegh/fixtures/motion.mhas")).unwrap();
