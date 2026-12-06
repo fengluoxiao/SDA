@@ -17,7 +17,7 @@ export class PreparedFileLyrics {
   private listeners = new Set<() => void>();
   private snapshot: Snapshot = { document: null, complete: false };
   cancelled = false;
-  constructor(readonly track: LyricTrack, readonly onlineEnabled: boolean, sources: Promise<LyricSource[]>, lookup: Lookup) {
+  constructor(readonly track: LyricTrack, readonly onlineEnabled: boolean, private readonly sources: Promise<LyricSource[]>, private readonly lookup: Lookup) {
     void this.run(sources, lookup);
   }
   getSnapshot = () => this.snapshot;
@@ -27,6 +27,19 @@ export class PreparedFileLyrics {
       && this.track.album === track.album && Number.isFinite(track.durationMs) && (this.track.durationMs > 0) === (track.durationMs > 0) && Math.abs(this.track.durationMs - track.durationMs) <= 1500;
   }
   cancel() { this.cancelled = true; this.controller.abort(); this.listeners.clear(); this.snapshot = { document: null, complete: true }; }
+  private needsOnline(document: LyricDocument | null) {
+    return this.onlineEnabled && typeof this.track.title === "string" && !!this.track.title.trim()
+      && typeof this.track.artist === "string" && !!this.track.artist.trim() && Number.isFinite(this.track.durationMs) && this.track.durationMs > 0
+      && document?.source.source !== "external" && (!document || lyricQuality(document) < 3);
+  }
+  retry() {
+    if (this.cancelled || !this.snapshot.complete || !this.needsOnline(this.snapshot.document)) return false;
+    this.controller.abort();
+    this.controller = new AbortController();
+    this.publish(this.snapshot.document, false);
+    void this.run(this.sources, this.lookup);
+    return true;
+  }
   private publish(document: LyricDocument | null, complete: boolean) {
     if (this.cancelled) return;
     this.snapshot = { document, complete }; for (const listener of this.listeners) listener();
@@ -36,8 +49,7 @@ export class PreparedFileLyrics {
     try {
       local = chooseLyricDocument(await sources);
       if (this.cancelled) return;
-      const remote = this.onlineEnabled && this.track.title.trim() && this.track.artist.trim() && Number.isFinite(this.track.durationMs) && this.track.durationMs > 0
-        && local?.source.source !== "external" && (!local || lyricQuality(local) < 3);
+      const remote = this.needsOnline(local);
       this.publish(local, !remote);
       if (!remote) return;
       const result = await lookup(this.track, { signal: this.controller.signal, reference: local ?? undefined, onWordsReady: doc => { words = doc; this.publish(doc, false); } });

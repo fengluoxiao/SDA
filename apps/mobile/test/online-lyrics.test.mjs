@@ -87,6 +87,59 @@ const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return{p
 const turn=()=>new Promise(resolve=>setImmediate(resolve));
 const netWords={code:200,yrc:{lyric:'[1000,1000](1000,500,0)甲(1500,500,0)乙'},romalrc:{lyric:'[00:01]ka na'}};
 
+test('a cellular connection taking three seconds can still return verified lyrics', async t => {
+ t.mock.timers.enable({apis:['setTimeout']});
+ const f=fixture({mismatch:true}),requests=[];
+ const pending=fetchOnlineWordLyrics(track,{fetcher:(url,init)=>new Promise((resolve,reject)=>{
+  requests.push({url,signal:init.signal});
+  const timer=setTimeout(()=>resolve(url.includes('/lyric/')?response(netWords):f.fetcher(url,init)),3000);
+  init.signal.addEventListener('abort',()=>{clearTimeout(timer);reject(new DOMException('Aborted','AbortError'));},{once:true});
+ })});
+ t.mock.timers.tick(3000);await turn();
+ t.mock.timers.tick(3000);await turn();
+ const doc=await pending;
+ assert.equal(doc?.source.provider,'netease');
+ assert.equal(doc.lines[0].words.length,2);
+ assert(requests.length>0);
+});
+
+test('a transient mobile network failure retries without changing the song match', async t => {
+ t.mock.timers.enable({apis:['setTimeout']});
+ const f=fixture({mismatch:true}),calls=[];
+ const pending=fetchOnlineWordLyrics(track,{fetcher:async(url,init)=>{
+  calls.push(url);
+  if(url.includes('qq.com'))return response({code:0,data:{song:{list:[]}}});
+  if(url.includes('/api/search/')&&calls.filter(value=>value===url).length===1)throw new TypeError('Network request failed');
+  if(url.includes('/lyric/'))return response(netWords);
+  return f.fetcher(url,init);
+ }});
+ await turn();t.mock.timers.tick(1000);await turn();
+ const doc=await pending;
+ assert.equal(doc?.source.provider,'netease');
+ assert.equal(calls.filter(url=>url.includes('/api/search/')).length,2);
+});
+
+test('a network retry is bounded and leaving the song cancels the retry delay', async t => {
+ t.mock.timers.enable({apis:['setTimeout']});
+ for(const cancel of [false,true]){
+  const controller=new AbortController(),calls=[];
+  const pending=fetchOnlineWordLyrics(track,{signal:controller.signal,fetcher:async url=>{
+   calls.push(url);
+   if(url.includes('qq.com'))return response({code:0,data:{song:{list:[]}}});
+   throw new TypeError('Network request failed');
+  }});
+  await turn();
+  if(cancel)controller.abort();
+  else t.mock.timers.tick(500);
+  await turn();
+  assert.equal(await pending,null);
+  const count=calls.filter(url=>url.includes('/api/search/')).length;
+  assert.equal(count,cancel?1:2);
+  t.mock.timers.tick(60000);await turn();
+  assert.equal(calls.filter(url=>url.includes('/api/search/')).length,count);
+ }
+});
+
 test('both catalog searches start immediately and a slow QQ search cannot delay verified NetEase words',async()=>{
  const slow=deferred(),f=fixture(),calls=[],published=[];
  const pending=fetchOnlineWordLyrics(track,{onWordsReady:d=>published.push(d),fetcher:async(url,init)=>{

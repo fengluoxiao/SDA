@@ -26,6 +26,15 @@ test('only one unselected import is retained while a current song stays availabl
  assert.equal(store.peek('hash-b'),undefined);assert.equal(requests[1].options.signal.aborted,true);assert.equal(store.peek('hash-a'),current);
  store.select('hash-c');assert.equal(store.peek('hash-a'),undefined);assert.equal(current.cancelled,true);store.dispose();
 });
+test('a failed prepared lookup can retry once at a time and keeps usable local lyrics visible',async()=>{
+ const {store,requests}=fixture();store.open('a',track,local());store.bind('a','hash-a');await tick();
+ requests[0].resolve(null);await tick();const job=store.peek('hash-a');
+ assert.equal(job.retry(),true);assert.equal(job.getSnapshot().document.lines[0].text,'本地逐行');
+ assert.equal(job.retry(),false);await tick();assert.equal(requests.length,2);
+ requests[1].resolve(words('recovered'));await tick();
+ assert.equal(job.getSnapshot().document.lines[0].text,'recovered');
+ assert.equal(job.retry(),false);store.dispose();assert.equal(job.retry(),false);
+});
 test('saved disable and incomplete preference hydration issue no online request',async()=>{
  const requests=[],store=new FileOpenLyrics(async(...args)=>{requests.push(args);return null;});
  store.open('a',track,local());store.bind('a','a');await tick();assert.equal(store.peek('a'),undefined);assert.equal(requests.length,0);

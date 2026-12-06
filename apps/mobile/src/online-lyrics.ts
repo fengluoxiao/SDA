@@ -83,14 +83,14 @@ async function fetchOnlineWordLyricsLane(track: LyricTrack, options: Options, pr
   if (!fetcher) return null;
   const controller = new AbortController();
   const abort = () => controller.abort(); options.signal?.addEventListener("abort", abort);
-  const timer = setTimeout(abort, options.timeoutMs ?? 10000);
+  const timer = setTimeout(abort, options.timeoutMs ?? 30000);
   const query = encodeURIComponent(track.artist + " " + track.title);
-  const request = async (url: string, provider: "qq" | "netease", body?: unknown, signal?: AbortSignal) => {
+  const requestOnce = async (url: string, provider: "qq" | "netease", body?: unknown, signal?: AbortSignal) => {
     if (controller.signal.aborted || signal?.aborted) throw Error("Lyric request cancelled");
     const attempt = new AbortController(), cancel = () => attempt.abort();
     controller.signal.addEventListener("abort", cancel);
     signal?.addEventListener("abort", cancel);
-    const deadline = setTimeout(cancel, 2200);
+    const deadline = setTimeout(cancel, 8000);
     try {
       const response = await fetcher(url, { method: body ? "POST" : "GET", signal: attempt.signal,
         headers: { Referer: provider === "qq" ? "https://y.qq.com/" : "https://music.163.com/", ...(body ? { "Content-Type": "application/json" } : {}) },
@@ -102,6 +102,28 @@ async function fetchOnlineWordLyricsLane(track: LyricTrack, options: Options, pr
       if (text.length > 1024 * 1024) throw Error("Lyric response too large");
       return JSON.parse(text);
     } finally { clearTimeout(deadline); controller.signal.removeEventListener("abort", cancel); signal?.removeEventListener("abort", cancel); }
+  };
+  const request = async (url: string, provider: "qq" | "netease", body?: unknown, signal?: AbortSignal) => {
+    try { return await requestOnce(url, provider, body, signal); }
+    catch (error) {
+      const transient = error instanceof TypeError || error instanceof Error && error.name === "AbortError";
+      if (!transient || controller.signal.aborted || signal?.aborted) throw error;
+    }
+    // A cellular handover can break the first connection. Retry once within
+    // the provider deadline, with a fresh request and prompt cancellation.
+    await new Promise<void>(resolve => {
+      const finish = () => {
+        clearTimeout(delay);
+        controller.signal.removeEventListener("abort", finish);
+        signal?.removeEventListener("abort", finish);
+        resolve();
+      };
+      const delay = setTimeout(finish, 500);
+      controller.signal.addEventListener("abort", finish);
+      signal?.addEventListener("abort", finish);
+      if (controller.signal.aborted || signal?.aborted) finish();
+    });
+    return requestOnce(url, provider, body, signal);
   };
   const qqDocument = async (candidate: Candidate, proof = false, publish = true): Promise<LyricDocument | null> => {
     const response = await request("https://u.y.qq.com/cgi-bin/musicu.fcg", "qq", {

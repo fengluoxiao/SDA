@@ -13,8 +13,16 @@ export function useTrackLyrics({ uri, metadataLyrics, active, attach, onlineEnab
   const [loading, setLoading] = React.useState(false);
   const [importing, setImporting] = React.useState(false);
   const [error, setError] = React.useState("");
+  const [retryAttempt, setRetryAttempt] = React.useState(0);
+  const onlineAvailable = onlineEnabled && typeof track?.title === "string" && !!track.title.trim()
+    && typeof track.artist === "string" && !!track.artist.trim()
+    && Number.isFinite(track.durationMs) && track.durationMs > 0;
   const lookupKey = JSON.stringify([onlineEnabled, track?.title, track?.artist, track?.album, track?.durationMs]);
-  const setDocument = (document: LyricDocument | null) => setResolved(document ? { uri, lyrics: metadataLyrics, lookupKey, document } : null);
+  const latestDocument = React.useRef<LyricDocument | null>(null);
+  const setDocument = (document: LyricDocument | null) => {
+    latestDocument.current = document;
+    setResolved(document ? { uri, lyrics: metadataLyrics, lookupKey, document } : null);
+  };
   const document = resolved?.uri === uri && resolved.lyrics === metadataLyrics && resolved.lookupKey === lookupKey ? resolved.document : null;
   const generation = React.useRef(0), currentUri = React.useRef(uri), loadedKey = React.useRef<{ uri: string; lyrics: unknown; lookupKey: string; completed: boolean; preparation?: PreparedFileLyrics } | undefined>(undefined); currentUri.current = uri;
   React.useEffect(() => {
@@ -44,7 +52,7 @@ export function useTrackLyrics({ uri, metadataLyrics, active, attach, onlineEnab
         try { embedded = choose(await readFileLyrics(uri, () => cancelled || token !== generation.current)); } catch { /* Keep supplied tags and allow optional word lookup. */ }
       }
       const local = embedded && (!supplied || quality(embedded) > quality(supplied)) ? embedded : supplied;
-      const lookup = onlineEnabled && !!track?.title && !!track?.artist && Number.isFinite(track.durationMs) && track.durationMs > 0 && (!local || quality(local) < 3);
+      const lookup = onlineAvailable && (!local || quality(local) < 3);
       publish(local, !lookup);
       if (!cancelled && token === generation.current) setLoading(false);
       if (lookup && track && !cancelled) {
@@ -55,7 +63,16 @@ export function useTrackLyrics({ uri, metadataLyrics, active, attach, onlineEnab
       }
     })().catch(() => { publish(choose(lyricSources(metadataLyrics))); }).finally(() => { if (!detachPreparation && !cancelled && token === generation.current) setLoading(false); });
     return () => { cancelled = true; detachPreparation?.(); controller.abort(); };
-  }, [uri, metadataLyrics, active, lookupKey, preparation]);
+  }, [uri, metadataLyrics, active, lookupKey, preparation, retryAttempt]);
+  const retryOnline = React.useCallback(() => {
+    const loaded = loadedKey.current, ready = latestDocument.current;
+    if (!active || !uri || !onlineAvailable || !loaded?.completed || loaded.uri !== uri
+      || loaded.lyrics !== metadataLyrics || loaded.lookupKey !== lookupKey
+      || ready && (ready.source.source === "external" || quality(ready) >= 3)) return;
+    if (preparation?.matches(track, onlineEnabled)) { preparation.retry(); return; }
+    loaded.completed = false;
+    setRetryAttempt(value => value + 1);
+  }, [active, uri, onlineAvailable, lookupKey, metadataLyrics, preparation]);
   const importLyrics = React.useCallback(async () => {
     if (!uri || importing) return;
     const sourceUri = uri; setImporting(true); setError("");
@@ -71,5 +88,5 @@ export function useTrackLyrics({ uri, metadataLyrics, active, attach, onlineEnab
     finally { if (pickerUri) await releaseLyricPickerCopy(pickerUri); setImporting(false); }
   }, [uri, metadataLyrics, lookupKey, importing, attach]);
   const changed = loadedKey.current?.uri !== uri || loadedKey.current?.lyrics !== metadataLyrics || loadedKey.current?.lookupKey !== lookupKey;
-  return { document, loading: loading || (active && !!uri && changed), importing, error, importLyrics };
+  return { document, loading: loading || (active && !!uri && changed), importing, error, importLyrics, retryOnline };
 }
