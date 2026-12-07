@@ -70,6 +70,8 @@ mod front_presentation_tests;
 #[cfg(test)]
 mod spatial_contract_tests;
 #[cfg(test)]
+mod object_independence_tests;
+#[cfg(test)]
 mod spatial_literature_audit;
 mod front_ear;
 pub mod convolution;

@@ -1,0 +1,50 @@
+{
+  "baselineSourceCommit": "bd1271eba4d0b9022e8c6c3554dcfe3363f4d901",
+  "scope": "Production native object HRTF, enhanced width when extended, and shared residual buses. Three active plus five silent objects. Post-decode synthetic PCM, real measured HRTFs. Programme/common/adaptive presentation disabled to isolate linear object state; not a listening test or codec decoder test. No media saved.",
+  "measuredDirections": 542,
+  "layouts": [
+    "360RA-13",
+    "7.1.4"
+  ],
+  "sceneCount": 12,
+  "independentSumComparisons": 36,
+  "maximumAbsoluteError": 2.3283064365386963e-10,
+  "maximumRelativeRmsError": 2.2798794167751456e-07,
+  "maximumOutputPeak": 0.0007485061651095748,
+  "reference": "sum of three separate native engine renders, each with one active object",
+  "mixers": "general and source-major; different external chunk sizes",
+  "outputProtectionAssertedUnityAtEnd": true,
+  "rawSha256": "f23b89bed2154c9f88543892cd50cd9964b6cfa42fb5dc4dfe4aa4d1e4b6fe9f",
+  "testSourceSha256": "1c77952760941c03e6f7c8b5b17f366df531ca3a4c2c83e3fca74631ef7868b8",
+  "manifestSha256": "a88388c9af5c91d54c84a254904ee47722b8ca4d4176f06f1552d182eb10ba31",
+  "deviceListeningVerified": false,
+  "bitstreamDecoderCompatibilityVerified": false,
+  "userAudioReadOrPersisted": false,
+  "dryAssetCount": 542,
+  "dryAssetAggregateSha256": "94e0133c62a516e728df1767552205c2c4818de0df12cfdb57b21c18d00af728",
+  "tests": {
+    "ordinaryPassed": 3,
+    "explicitMeasuredPassed": 1,
+    "failed": 0,
+    "codecLabels": [
+      "adm",
+      "eac3",
+      "truehd",
+      "mpegh",
+      "av3a",
+      "ac4",
+      "iamf",
+      "dts",
+      "sdar"
+    ],
+    "rawCodecDecodingTested": false
+  },
+  "files": {
+    "contracts-test.log": "a31543ebe73c59585c5cb2b4ed0728c1427f765e40e4b9a4cc213511311adb1b",
+    "measured-test.log": "a14a5a7eea37c0996df291acb931cabd4cd667f7962a6e4b20bfad426adb3632",
+    "production-check.log": "525555636178fc9f31e22b86c9eed4ffb55923dfa292168f3566090fd5e027ad"
+  },
+  "testExecutableSha256": "c92454616ccdeed55272ea6f0f038f5c2147e587ea632de42b3463629889731f",
+  "summarizerSha256": "23a65beac49d02e61a0e9bccf45d9322d16c98cd227f27ecd0b2ecbdc99e1728",
+  "productionDspChanged": false
+}
