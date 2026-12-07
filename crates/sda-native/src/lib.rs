@@ -609,7 +609,9 @@ impl MobileEngine {
         self.alac_adapter = Default::default();
         self.mpegh_decoder = None;
         self.stereo_bed_mode = false;
+        let sparse_restart = self.decoder.joc_sparse_predictor_restart();
         self.decoder = StreamingDecoder::new("auto").expect("known decoder type");
+        self.decoder.set_joc_sparse_predictor_restart(sparse_restart);
         self.compressed_input_bytes = 0;
         self.pending.lock().expect("pending lock").clear();
         self.frame_router = frame_router::FrameRouter::default();
@@ -653,6 +655,7 @@ impl MobileEngine {
         }
         let mut decoder=StreamingDecoder::new(codec)?;
         decoder.set_object_rendering(self.config.object_rendering);
+        decoder.set_joc_sparse_predictor_restart(self.decoder.joc_sparse_predictor_restart());
         self.decoder=decoder;self.announced_codec=None;
         Ok(())
     }
@@ -863,6 +866,13 @@ impl MobileEngine {
             pipeline.telemetry.callback_consumed_sample_pos.store(target,std::sync::atomic::Ordering::Release);
         }
     }
+
+    pub fn set_joc_sparse_predictor_restart(&mut self, enabled: bool) -> EngineResult<()> {
+        self.decoder.set_joc_sparse_predictor_restart(enabled);
+        Ok(())
+    }
+
+    pub fn joc_sparse_predictor_restart(&self) -> bool { self.decoder.joc_sparse_predictor_restart() }
 
     pub fn set_apple_loudness(&mut self, enabled: bool) -> EngineResult<()> {
         if let Some(pipeline)=&self.pipeline {
@@ -1286,6 +1296,21 @@ pub mod jni;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn joc_sparse_preference_survives_source_selection_and_replacement() {
+        let mut engine = super::MobileEngine::new(super::EngineConfig::default(), None).unwrap();
+        assert!(!engine.joc_sparse_predictor_restart());
+        engine.set_joc_sparse_predictor_restart(true).unwrap();
+        engine.select_compressed_codec("eac3").unwrap();
+        assert!(engine.decoder.joc_sparse_predictor_restart());
+        engine.reset_source_state();
+        assert!(engine.decoder.joc_sparse_predictor_restart());
+        engine.select_compressed_codec("eac3").unwrap();
+        assert!(engine.decoder.joc_sparse_predictor_restart());
+        engine.set_joc_sparse_predictor_restart(false).unwrap();
+        engine.reset_source_state();
+        assert!(!engine.decoder.joc_sparse_predictor_restart());
+    }
     use super::*;
 
     #[test]

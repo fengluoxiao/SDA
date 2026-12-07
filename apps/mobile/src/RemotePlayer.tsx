@@ -55,6 +55,7 @@ export interface PlayerProps {
   renderingStatus: string; volume: number;
   volumeBalanceEnabled: boolean; setVolumeBalance(enabled: boolean): void;
   appleLoudnessEnabled: boolean; setAppleLoudness(enabled: boolean): void;
+  jocSparsePredictorRestart: boolean; setJocSparsePredictorRestart(enabled: boolean): void;
   spatialEnhancementEnabled: boolean; setSpatialEnhancement(enabled: boolean): void;
   seekTo?(positionMs: number): void;
   chooseFile(): void; play(): void; togglePause(): void; stop(): void;

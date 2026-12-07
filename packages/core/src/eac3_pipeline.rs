@@ -339,6 +339,10 @@ impl Eac3Pipeline {
 }
 
 impl Pipeline for Eac3Pipeline {
+    fn set_joc_sparse_predictor_restart(&mut self, enabled: bool) {
+        self.object_decoder.set_joc_sparse_predictor_restart(enabled);
+    }
+
     fn codec_name(&self) -> &'static str {
         "eac3"
     }
@@ -358,7 +362,9 @@ impl Pipeline for Eac3Pipeline {
     }
 
     fn reset(&mut self) {
+        let restart = self.object_decoder.joc_sparse_predictor_restart();
         *self = Self::new();
+        self.object_decoder.set_joc_sparse_predictor_restart(restart);
     }
 }
 
@@ -612,6 +618,17 @@ fn bed_frame(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sparse_comparison_preference_survives_pipeline_seek_reset() {
+        use crate::Pipeline;
+        let mut pipeline = super::Eac3Pipeline::new();
+        pipeline.set_joc_sparse_predictor_restart(true);
+        pipeline.reset_for_seek(4096);
+        assert!(pipeline.object_decoder.joc_sparse_predictor_restart());
+        pipeline.set_joc_sparse_predictor_restart(false);
+        pipeline.reset();
+        assert!(!pipeline.object_decoder.joc_sparse_predictor_restart());
+    }
     use super::*;
 
     #[test]

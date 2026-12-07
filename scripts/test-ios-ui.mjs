@@ -410,7 +410,8 @@ const playbackControls = ui.slice(ui.indexOf("  const playbackControls = <>"), u
 assert.match(homePages, /\{playbackControls\}/);
 assert.match(playbackControls, /onPress=\{p.previous\}/);
 assert.match(playbackControls, /onPress=\{p.next\}/);
-assert.match(playbackControls, /播放进度，点击或拖动定位/);
+assert.match(playbackControls, /accessibilityLabel="播放进度，左右滑动定位"/);
+assert.match(playbackControls, /accessibilityHint="点击只放大进度条，拖动预览时间，松手跳转"/);
 assert.match(playbackControls, /progressGesture\.panHandlers/);
 assert.match(ui, /useProgressScrubber\(/);
 assert.match(playbackControls, /onAccessibilityAction=/);

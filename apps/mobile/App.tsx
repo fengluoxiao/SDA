@@ -77,6 +77,7 @@ interface SdaEngineModule extends MpeghMp4Host {
   setVolume(volume: number): void;
   setVolumeBalance(enabled: boolean): void;
   setAppleLoudness?(enabled: boolean): void;
+  setJocSparsePredictorRestart?(enabled: boolean): void;
   setSpatialEnhancement?(enabled: boolean): void;
   setListeningProfile?(json: string): void;
   hrtfStatus(): string;
@@ -135,6 +136,7 @@ interface State {
   volume: number;
   volumeBalanceEnabled: boolean;
   appleLoudnessEnabled: boolean;
+  jocSparsePredictorRestart: boolean;
   spatialEnhancementEnabled: boolean;
   rooms: { id: string; name: string; layout: string }[];
   roomId: string;
@@ -160,6 +162,7 @@ export default class App extends React.Component<Record<string, never>, State> {
     volume: 1,
     volumeBalanceEnabled: false,
     appleLoudnessEnabled: false,
+    jocSparsePredictorRestart: false,
     spatialEnhancementEnabled: false,
     rooms: [], roomId: "", roomBusy: false,
     nearField: false, metresPerUnit: 1, nearFieldBusy: false,
@@ -258,6 +261,7 @@ export default class App extends React.Component<Record<string, never>, State> {
         hrtfWetWeight: settings.hrtfWetWeight ?? 0, directObjects: settings.direct, directionalObjects: settings.directional,
         volumeBalanceEnabled: settings.volumeBalanceEnabled === true,
         appleLoudnessEnabled: settings.appleLoudnessEnabled === true,
+        jocSparsePredictorRestart: settings.jocSparsePredictorRestart === true,
         spatialEnhancementEnabled: settings.spatialEnhancementEnabled === true,
         systemSpatial360RA: Platform.OS === "ios" && settings.systemSpatial360RA === true,
         roomId: settings.roomId || "", rooms: JSON.parse(this.getEngine().rooms()),
@@ -660,6 +664,7 @@ export default class App extends React.Component<Record<string, never>, State> {
       const settings = JSON.parse(engine.renderingSettings());
       this.setState({ volumeBalanceEnabled: settings.volumeBalanceEnabled === true,
         appleLoudnessEnabled: settings.appleLoudnessEnabled === true,
+        jocSparsePredictorRestart: settings.jocSparsePredictorRestart === true,
           roomId: settings.roomId || "", layout: settings.layout, systemSpatial360RAActive: settings.systemSpatial360RAActive === true });
       // Retain the queue-owned compressed track for repeat/next. Interruptions use resume, never reimport.
       engine.setVolume(hasSystemVolumeSlider ? 1 : this.state.volume);
@@ -841,6 +846,18 @@ export default class App extends React.Component<Record<string, never>, State> {
     } catch (error) { this.setState({ error: error instanceof Error ? error.message : String(error) }); }
   };
 
+  private setJocSparsePredictorRestart = (jocSparsePredictorRestart: boolean) => {
+    if (this.state.busy || this.state.authoredPlayback) return;
+    try {
+      if (!this.artworkPreview) {
+        const setter = this.getEngine().setJocSparsePredictorRestart;
+        if (!setter) throw new Error("请更新原生模块以使用 JOC 稀疏解码对比");
+        setter(jocSparsePredictorRestart);
+      }
+      this.setState({ jocSparsePredictorRestart, error: null });
+    } catch (error) { this.setState({ error: error instanceof Error ? error.message : String(error) }); }
+  };
+
   private setAppleLoudness = (appleLoudnessEnabled: boolean) => {
     if(this.state.authoredPlayback || !this.state.volumeBalanceEnabled || this.state.busy)return;
     try {
@@ -892,6 +909,6 @@ export default class App extends React.Component<Record<string, never>, State> {
     return <RemotePlayer {...this.state} fileOpenLyrics={this.fileOpenLyrics} onLyricPreparationPreferences={this.onLyricPreparationPreferences} attachLyrics={this.attachLyrics} setHeadTracking={this.setHeadTracking} setBinauralEnabled={this.setBinauralEnabled} setSystemSpatial360RA={this.setSystemSpatial360RA} setAlacStereoUpmix={this.setAlacStereoUpmix} setSystemSpatialStereo={this.setSystemSpatialStereo} chooseFile={this.chooseFile} play={this.playSelected}
       selectTrack={this.selectTrack} previous={() => this.skipTrack(-1)} next={() => this.skipTrack(1)} setPlaybackMode={this.setPlaybackMode}
       seekTo={this.seekTo} togglePause={this.togglePause} stop={this.stop} adjustYaw={this.adjustYaw}
-      resetYaw={this.resetYaw} setVolume={this.setVolume} setVolumeBalance={this.setVolumeBalance} setAppleLoudness={this.setAppleLoudness} listeningProfile={this.state.listeningProfile} setListeningProfile={this.setListeningProfile} setSpatialEnhancement={this.setSpatialEnhancement} setSpatialCueDb={this.setSpatialCueDb} setRenderingPreset={this.setRenderingPreset} setRendering={this.setObjectRendering} setRoom={this.setRoom} setNearField={this.setNearField} {...previewProps} />;
+      resetYaw={this.resetYaw} setVolume={this.setVolume} setVolumeBalance={this.setVolumeBalance} setAppleLoudness={this.setAppleLoudness} setJocSparsePredictorRestart={this.setJocSparsePredictorRestart} listeningProfile={this.state.listeningProfile} setListeningProfile={this.setListeningProfile} setSpatialEnhancement={this.setSpatialEnhancement} setSpatialCueDb={this.setSpatialCueDb} setRenderingPreset={this.setRenderingPreset} setRendering={this.setObjectRendering} setRoom={this.setRoom} setNearField={this.setNearField} {...previewProps} />;
   }
 }

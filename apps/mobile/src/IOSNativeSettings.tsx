@@ -11,6 +11,7 @@ import React, { useState, useEffect } from "react";
 import { Alert, Modal, Platform, PlatformColor, StyleSheet, View, useWindowDimensions } from "react-native";
 import { swiftUI } from "./IOSSystemTabs";
 import type { PlayerProps } from "./RemotePlayer";
+import { JOC_SPARSE_LABEL, JOC_SPARSE_DESCRIPTION } from "./joc-settings";
 import renderingPresets from "../rendering-presets.json";
 import sharedRenderProfile from "../ios-experiments/active.json";
 import { isPresetSelected } from "./ios-ui-model";
@@ -206,6 +207,9 @@ function NativeSettingsForm({ player: p, onClose }: { player: PlayerProps; onClo
       <Picker label="播放模式" selection={p.playbackMode} onSelectionChange={p.setPlaybackMode} modifiers={[pickerStyle("menu")]}>
         {PLAYBACK_MODES.map(mode => <Text key={mode} modifiers={[tag(mode)]}>{PLAYBACK_MODE_LABELS[mode]}</Text>)}
       </Picker>
+    </Section>
+    <Section title="杜比全景声" footer={<Text>{JOC_SPARSE_DESCRIPTION}</Text>}>
+      <Toggle label={JOC_SPARSE_LABEL} isOn={p.jocSparsePredictorRestart} onIsOnChange={p.setJocSparsePredictorRestart} modifiers={[tint(appTheme.accent), disabled(p.busy||p.authoredPlayback===true)]} />
     </Section>
     <Section title="声音增强" footer={<Text>根据位置与可用余量调整空间细节，分离直达声与反射、保留声源宽高，并增强环境包围感。开启头部追踪后补偿转头响应延迟；仅对 SDA 共享渲染生效，可配合音量平衡。</Text>}>
       <Button label="个人 HRTF · 头耳扫描" systemImage="person.crop.square" onPress={showPersonalHrtfSettings} modifiers={[disabled(audioDisabled)]} />

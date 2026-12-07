@@ -158,6 +158,7 @@ impl FrameData {
 }
 
 pub trait Pipeline {
+    fn set_joc_sparse_predictor_restart(&mut self, _enabled: bool) {}
     fn av3a_reference_is_scene(&self) -> bool { false }
     fn set_object_rendering(&mut self, _enabled: bool) {}
     fn codec_name(&self) -> &'static str;
@@ -261,6 +262,7 @@ impl DecodedFrame {
 /// Platform-neutral streaming decoder (auto-detect + pipeline dispatch). This
 /// is the shared core; the wasm `SdaDecoder` below is a thin binding over it.
 pub struct StreamingDecoder {
+    joc_sparse_predictor_restart: bool,
     object_rendering: bool,
     restore_object_mapping: bool,
     object_targets: std::collections::BTreeMap<u32, ObjectEvent>,
@@ -277,6 +279,7 @@ impl StreamingDecoder {
     pub fn new(codec: &str) -> Result<StreamingDecoder, String> {
         match codec {
             "auto" => Ok(StreamingDecoder {
+                joc_sparse_predictor_restart: false,
                 pipeline: Box::new(NoopPipeline),
                 sniff: Some(Vec::with_capacity(64 * 1024)),
                 queue: VecDeque::new(),
@@ -284,6 +287,7 @@ impl StreamingDecoder {
                 object_rendering: true, restore_object_mapping: false, object_targets: Default::default(),
             }),
             _ => Ok(StreamingDecoder {
+                joc_sparse_predictor_restart: false,
                 pipeline: build_pipeline(codec)?,
                 sniff: None,
                 queue: VecDeque::new(),
@@ -295,7 +299,7 @@ impl StreamingDecoder {
 
     /// Source-rate analysis only; never submit these frames to a device output.
     pub fn av3a_source_reference() -> Self {
-        Self {pipeline:Box::new(av3a_pipeline::Av3aPipeline::new_source_reference()),sniff:None,
+        Self {joc_sparse_predictor_restart:false,pipeline:Box::new(av3a_pipeline::Av3aPipeline::new_source_reference()),sniff:None,
             queue:VecDeque::new(),errors:Vec::new(),object_rendering:true,
             restore_object_mapping:false,object_targets:Default::default()}
     }
@@ -306,7 +310,7 @@ impl StreamingDecoder {
     /// Source-rate PCM for a bounded parallel analysis pass. Programme metering
     /// belongs to the receiver; this decoder never changes the playback path.
     pub fn av3a_pipelined_source_reference() -> Self {
-        Self {pipeline:Box::new(av3a_pipeline::Av3aPipeline::new_pipelined_source_reference()),sniff:None,
+        Self {joc_sparse_predictor_restart:false,pipeline:Box::new(av3a_pipeline::Av3aPipeline::new_pipelined_source_reference()),sniff:None,
             queue:VecDeque::new(),errors:Vec::new(),object_rendering:true,
             restore_object_mapping:false,object_targets:Default::default()}
     }
@@ -322,6 +326,7 @@ impl StreamingDecoder {
             other => return Err(format!("codec does not accept container configuration: {other}")),
         };
         Ok(StreamingDecoder {
+            joc_sparse_predictor_restart: false,
             pipeline,
             sniff: None,
             queue: VecDeque::new(),
@@ -340,6 +345,7 @@ impl StreamingDecoder {
                     let buffered = std::mem::take(sniff);
                     self.pipeline = build_pipeline(codec)?;
                     self.pipeline.set_object_rendering(self.object_rendering);
+                    self.pipeline.set_joc_sparse_predictor_restart(self.joc_sparse_predictor_restart);
                     self.sniff = None;
                     self.pipeline
                         .push(&buffered, &mut self.queue, &mut self.errors);
@@ -396,6 +402,13 @@ impl StreamingDecoder {
         if enabled && !self.object_rendering { self.restore_object_mapping = true; }
         self.object_rendering = enabled; self.pipeline.set_object_rendering(enabled);
     }
+
+    pub fn set_joc_sparse_predictor_restart(&mut self, enabled: bool) {
+        self.joc_sparse_predictor_restart = enabled;
+        self.pipeline.set_joc_sparse_predictor_restart(enabled);
+    }
+
+    pub fn joc_sparse_predictor_restart(&self) -> bool { self.joc_sparse_predictor_restart }
 
     /// Codec actually in use (meaningful after auto-detection kicked in).
     pub fn codec_name(&self) -> &'static str {

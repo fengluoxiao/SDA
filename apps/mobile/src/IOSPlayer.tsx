@@ -48,6 +48,7 @@ import { AndroidGlassSettingsButton } from "./AndroidGlassSettingsButton";
 import { AndroidSettings } from "./AndroidSettings";
 import { AndroidAudioInfo } from "./AndroidAudioInfo";
 import { IOSSettingsNavigation, IOSSettingsButton, IOSHeadTrackingButton, hasNativeIOSSettings, hasIOSControllerStatusBar } from "./IOSNativeSettings";
+import { JOC_SPARSE_LABEL, JOC_SPARSE_DESCRIPTION } from "./joc-settings";
 import { iosLeftContentOffset, iosRightSideContentGap, IOS_TABS, isPresetSelected, trackTitle, iosPlayerLayout, iosLandscapeControlLayout, landscapeArtworkLayout, iosLeftLibraryGutter, iosRightLibraryGutter, formatPlaybackTime } from "./ios-ui-model";
 
 import { IOSMetadataDoneButton, IOSMetadataSheet } from "./IOSMetadataSheet";
@@ -552,6 +553,7 @@ function ThemedPlayer(p: PlayerProps) {
           <View style={[s.group, { backgroundColor: c.panel, borderColor: c.line }]}>
             {toggle("音量平衡", "节目参考只衰减，保持声部比例；指定空间格式另含 +1.8 dB 输出校准，仍受输出保护", p.volumeBalanceEnabled, p.setVolumeBalance, p.busy)}
             {toggle("对齐 Apple 响度", "音量平衡开启时额外增加 1.5 dB，空间节目补偿为 +3.3 dB", p.volumeBalanceEnabled&&!p.authoredPlayback&&p.appleLoudnessEnabled, p.setAppleLoudness, p.busy||!p.volumeBalanceEnabled||p.authoredPlayback===true)}
+            {toggle(JOC_SPARSE_LABEL, JOC_SPARSE_DESCRIPTION, p.jocSparsePredictorRestart, p.setJocSparsePredictorRestart, p.busy||p.authoredPlayback===true)}
             {divider()}
             {actionRow("repeat", "播放模式", PLAYBACK_MODE_LABELS[p.playbackMode], () => p.setPlaybackMode(followingPlaybackMode(p.playbackMode)))}
           </View>

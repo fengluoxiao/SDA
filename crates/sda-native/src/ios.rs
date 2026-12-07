@@ -38,6 +38,37 @@ struct Host {
     engine: Mutex<MobileEngine>,
     output: Arc<PullOutput>,
 }
+
+#[cfg(test)]
+mod joc_sparse_tests {
+    use super::*;
+
+    #[test]
+    fn joc_sparse_command_validates_and_reports_native_acceptance() {
+        let host = Host {
+            compressed_codec: None, last_tracking_pose: Mutex::new(None),
+            orientation: Mutex::new(Default::default()), alac: Mutex::new(Default::default()),
+            engine: Mutex::new(MobileEngine::new(EngineConfig::default(), None).unwrap()),
+            output: Arc::new(PullOutput::default()),
+        };
+        let pointer = (&host as *const Host).cast_mut().cast();
+        let command = CString::new("jocSparsePredictorRestart").unwrap();
+        let invoke = |operation: &CStr, args: &str| {
+            let args = CString::new(args).unwrap();
+            let output = unsafe { sda_ios_command(pointer, operation.as_ptr(), args.as_ptr()) };
+            let value: Value = serde_json::from_str(unsafe { CStr::from_ptr(output) }.to_str().unwrap()).unwrap();
+            unsafe { sda_ios_string_free(output); }
+            value
+        };
+        assert_eq!(invoke(&command, "{}") ["ok"], false);
+        assert!(!host.engine.lock().unwrap().joc_sparse_predictor_restart());
+        for _ in 0..2 { assert_eq!(invoke(&command, r#"{"enabled":true}"#)["ok"], true); }
+        let status = invoke(&CString::new("status").unwrap(), "{}");
+        assert_eq!(status["value"]["jocSparsePredictorRestart"], true);
+        assert_eq!(invoke(&command, r#"{"enabled":false}"#)["ok"], true);
+        assert!(!host.engine.lock().unwrap().joc_sparse_predictor_restart());
+    }
+}
 impl Host {
     fn check_codec(&self, actual: &str) -> EngineResult<()> {
         if let Some(expected) = &self.compressed_codec {
@@ -189,6 +220,7 @@ pub unsafe extern "C" fn sda_ios_command(
                 host.check_codec(e.codec_name())?;
                 let mut status = serde_json::to_value(e.playback_status()).map_err(|e| e.to_string())?;
                 status["sourceCodec"] = json!(e.codec_name());
+                status["jocSparsePredictorRestart"] = json!(e.joc_sparse_predictor_restart());
                 status["rendererConfiguration"] = json!(e.config());
                 status["rendererRevision"] = json!(sda_native_renderer::BUILD_REVISION);
                 status["spatialBalanceAlgorithm"] = json!(sda_native_renderer::SPATIAL_BALANCE_ALGORITHM);
@@ -215,6 +247,7 @@ pub unsafe extern "C" fn sda_ios_command(
             "listeningProfile" => e.set_listening_profile(str_arg("json")?)?,
             "spatialEnhancement" => e.set_spatial_enhancement(boolean("enabled")?)?,
             "appleLoudness" => e.set_apple_loudness(boolean("enabled")?)?,
+            "jocSparsePredictorRestart" => e.set_joc_sparse_predictor_restart(boolean("enabled")?)?,
             "balance" => e.set_volume_balance(boolean("enabled")?)?,
             "measured" => e.set_measured_loudness(str_arg("json")?)?,
             "mpeghNormalizeBegin" => e.mpegh_decoder.as_mut().ok_or("MPEG-H source is not open")?.begin_normalization()?,

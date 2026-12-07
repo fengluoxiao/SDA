@@ -246,7 +246,8 @@ final class SdaPlayer {
    "binauralEnabled": prefs.object(forKey:"sda.binauralEnabled") ?? true,
    "direct": prefs.object(forKey: "sda.direct") ?? true, "directional": prefs.object(forKey: "sda.directional") ?? true,
    "nearField": false, "metresPerUnit": prefs.object(forKey: "sda.scale") ?? 1.0,
-   "roomId": savedRoom(), "volumeBalanceEnabled": prefs.bool(forKey: "sda.balance"), "appleLoudnessEnabled": prefs.bool(forKey:"sda.appleLoudness")]
+   "roomId": savedRoom(), "volumeBalanceEnabled": prefs.bool(forKey: "sda.balance"), "appleLoudnessEnabled": prefs.bool(forKey:"sda.appleLoudness"),
+   "jocSparsePredictorRestart": prefs.bool(forKey:"sda.jocSparsePredictorRestart")]
  }
  private var activeHrtfManifest: String?
  func hrtfPath(_ set: String) throws -> String {
@@ -309,6 +310,7 @@ final class SdaPlayer {
    if !sessionReady { isPaused = true; finishPreparation() }
    _ = try command("near", ["enabled":s["nearField"]!,"scale":s["metresPerUnit"]!])
    _ = try command("appleLoudness", ["enabled":s["appleLoudnessEnabled"]!])
+   _ = try command("jocSparsePredictorRestart", ["enabled":s["jocSparsePredictorRestart"]!])
    _ = try command("balance", ["enabled":s["volumeBalanceEnabled"]!])
    _ = try command("volume", ["volume":1.0])
    _ = try command("spatialEnhancement", ["enabled":s["spatialEnhancementEnabled"]!])

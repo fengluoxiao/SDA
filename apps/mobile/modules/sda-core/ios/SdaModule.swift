@@ -82,6 +82,10 @@ public final class SdaModule: Module {
   Function("setListeningProfile") { (json: String) in try player.locked { try player.saveListeningProfile(json) } }
   Function("setSpatialEnhancement") { (enabled: Bool) in try player.locked { try player.saveSpatialEnhancement(enabled) } }
   Function("setAppleLoudness") { (v: Bool) in try player.locked { if player.hasPlayback { _ = try player.command("appleLoudness",["enabled":v]) }; player.prefs.set(v,forKey:"sda.appleLoudness") } }
+  Function("setJocSparsePredictorRestart") { (enabled: Bool) in try player.locked {
+   if player.handle != nil { _ = try player.command("jocSparsePredictorRestart",["enabled":enabled]) }
+   player.prefs.set(enabled,forKey:"sda.jocSparsePredictorRestart")
+  } }
   Function("setVolumeBalance") { (v: Bool) in try player.locked { if player.hasPlayback { _ = try player.command("balance",["enabled":v]) }; player.prefs.set(v,forKey:"sda.balance") } }
   Function("setBinauralEnabled") { (enabled: Bool) in try player.locked {
    if player.handle != nil { _ = try player.command("binaural",["enabled":enabled]) }
