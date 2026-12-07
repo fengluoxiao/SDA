@@ -27,6 +27,7 @@ fn take_due<T>(events: &mut std::collections::BTreeMap<u64, T>, at: u64) -> Opti
 
 #[derive(Clone, Copy)]
 pub struct Context<'a> {
+    pub normalize_direct_routes: bool,
     pub layout: vbap::LayoutId,
     pub head: Option<[f32; 4]>,
     pub extent: source_extent::Settings,
@@ -436,10 +437,11 @@ fn mix_source(
                 depth,
                 perceptual_width: ctx.presentation,
             };
+            let gains = Engine::continuous_route_gains(source, &levels, ctx.normalize_direct_routes);
             source.continuous.as_mut().unwrap().schedule(
                 direction,
                 ctx.layout,
-                std::array::from_fn(|bus| source.bus_gains[bus] * levels[bus]),
+                gains,
                 background,
             );
         }

@@ -67,6 +67,8 @@ mod selected_base_tests;
 mod spatial_mode_transition_tests;
 #[cfg(test)]
 mod front_presentation_tests;
+#[cfg(test)]
+mod spatial_contract_tests;
 mod front_ear;
 pub mod convolution;
 pub mod reference_convolution;
@@ -879,6 +881,9 @@ pub struct Source {
     bus_gains: [f32; vbap::MAX_BUS_COUNT],
     bus_targets: [f32; vbap::MAX_BUS_COUNT],
     bus_steps: [f32; vbap::MAX_BUS_COUNT],
+    // Scalar route envelope, independent of virtual-speaker geometry.
+    bus_level: f32,
+    bus_level_step: f32,
     lfe_gain: f32,
     lfe_target: f32,
     lfe_step: f32,
@@ -962,6 +967,8 @@ impl Default for Source {
             bus_gains: [0.0; vbap::MAX_BUS_COUNT],
             bus_targets: [0.0; vbap::MAX_BUS_COUNT],
             bus_steps: [0.0; vbap::MAX_BUS_COUNT],
+            bus_level: 0.0,
+            bus_level_step: 0.0,
             lfe_gain: 0.0,
             lfe_target: 0.0,
             lfe_step: 0.0,
@@ -1217,6 +1224,8 @@ pub struct Engine {
     #[cfg(any(test, feature = "pcm-diagnostic"))]
     disable_fast_objects: bool,
     #[cfg(any(test, feature = "pcm-diagnostic"))]
+    legacy_direct_route_level: bool,
+    #[cfg(any(test, feature = "pcm-diagnostic"))]
     fast_object_blocks: u64,
     #[cfg(test)]
     profile_ms: [f64; 7],
@@ -1379,6 +1388,8 @@ impl Engine {
             last_render_stages: RenderStageMicros::default(),
             #[cfg(any(test, feature = "pcm-diagnostic"))]
             disable_fast_objects: false,
+            #[cfg(any(test, feature = "pcm-diagnostic"))]
+            legacy_direct_route_level: false,
             #[cfg(any(test, feature = "pcm-diagnostic"))]
             fast_object_blocks: 0,
             sample_pos: 0,
@@ -1760,17 +1771,51 @@ impl Engine {
         Ok(())
     }
 
+    fn direct_route_normalization(&self) -> bool {
+        #[cfg(any(test, feature = "pcm-diagnostic"))]
+        { !self.legacy_direct_route_level }
+        #[cfg(not(any(test, feature = "pcm-diagnostic")))]
+        { true }
+    }
+
+    fn continuous_route_gains(
+        source: &Source,
+        levels: &[f32; vbap::MAX_BUS_COUNT],
+        normalize: bool,
+    ) -> [f32; vbap::MAX_BUS_COUNT] {
+        // A physical object's one HRIR must not get quieter because its
+        // virtual speaker route is halfway through a geometric crossfade.
+        // The independent scalar envelope keeps fades, including simultaneous
+        // level/geometry changes and interrupted ramps. No content measurement.
+        // Speaker mute/focus levels are applied after this reference, so they
+        // cannot be normalized away.
+        let scale = if normalize && source.bus_ramp_remaining > 0 {
+            let power = source.bus_gains.iter().map(|v| v * v).sum::<f32>();
+            if power > 1e-12 { source.bus_level.max(0.0) / power.sqrt() } else { 1.0 }
+        } else {
+            1.0
+        };
+        std::array::from_fn(|i| source.bus_gains[i] * scale * levels[i])
+    }
+
     fn set_source_route(source: &mut Source, route: RouteGains, ramp: u32) {
+        let target_level = route.buses.iter().map(|v| v * v).sum::<f32>().sqrt();
         if ramp == 0 {
             source.bus_gains = route.buses;
             source.bus_targets = route.buses;
             source.bus_steps = [0.0; vbap::MAX_BUS_COUNT];
+            source.bus_level = target_level;
+            source.bus_level_step = 0.0;
             source.lfe_gain = route.lfe;
             source.lfe_target = route.lfe;
             source.lfe_step = 0.0;
             source.bus_ramp_remaining = 0;
             return;
         }
+        if source.bus_ramp_remaining == 0 {
+            source.bus_level = source.bus_gains.iter().map(|v| v * v).sum::<f32>().sqrt();
+        }
+        source.bus_level_step = (target_level - source.bus_level) / ramp as f32;
         source.bus_targets = route.buses;
         source.lfe_target = route.lfe;
         source.bus_ramp_remaining = ramp;
@@ -1815,10 +1860,12 @@ impl Engine {
             for bus in 0..vbap::MAX_BUS_COUNT {
                 source.bus_gains[bus] += source.bus_steps[bus] * route as f32;
             }
+            source.bus_level += source.bus_level_step * route as f32;
             source.lfe_gain += source.lfe_step * route as f32;
             source.bus_ramp_remaining -= route;
             if source.bus_ramp_remaining == 0 {
                 source.bus_gains = source.bus_targets;
+                source.bus_level = source.bus_targets.iter().map(|v| v * v).sum::<f32>().sqrt();
                 source.lfe_gain = source.lfe_target;
             }
         }
@@ -2721,6 +2768,7 @@ impl Engine {
             controls.push((levels, background, mix, bass_mix));
         }
         let ctx = object_mixer::Context {
+            normalize_direct_routes: self.direct_route_normalization(),
             layout: self.layout,
             head: self.head_pose,
             extent: self.source_extent,
@@ -2909,6 +2957,7 @@ impl Engine {
         let stage_started = Instant::now();
         let vbap = self.vbap.clone();
         let head_pose = self.head_pose;
+        let normalize_direct_routes = self.direct_route_normalization();
         let presentation_active=self.spatial_presentation_active();
         if let Some(bus)=&mut self.bus_renderer {bus.set_presentation(presentation_active,self.authored.enabled||self.cinema.monitor.hardware.enabled);}
         let speaker_targets: [f32; vbap::MAX_BUS_COUNT] = std::array::from_fn(|bus| {
@@ -3408,6 +3457,7 @@ impl Engine {
                         (target - source.continuous_mix).clamp(-1.0 / 9600.0, 1.0 / 9600.0);
                     if block_index == 0 {
                         // Exclusion zones retain their authored speaker routing.
+                        let gains = Self::continuous_route_gains(source, &self.speaker_levels, normalize_direct_routes);
                         if let Some(continuous) = &mut source.continuous {
                             let direction = {
                                 let mut position = [source.position[0],source.position[1]*source.dolby_y_scale,source.position[2]];
@@ -3434,9 +3484,7 @@ impl Engine {
                             continuous.schedule(
                                 direction,
                                 self.layout,
-                                std::array::from_fn(|bus| {
-                                    source.bus_gains[bus] * self.speaker_levels[bus]
-                                }),
+                                gains,
                                 self.speaker_background,
                             );
                         }

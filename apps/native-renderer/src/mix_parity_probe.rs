@@ -130,6 +130,7 @@ pub fn run_joc_scene_stage_ablation() {
     assert!(!report.exists());
     let head_turns=std::env::var("SDA_SCENE_HEAD_TURNS").as_deref()==Ok("1");
     let route_only=std::env::var("SDA_SCENE_ROUTE_ONLY").as_deref()==Ok("1");
+    let direct_level_only=std::env::var("SDA_SCENE_DIRECT_LEVEL_ONLY").as_deref()==Ok("1");
     let original = hrtf::NativeHrtfSet::load_calibrated(&manifest).unwrap();
     assert_eq!(original.subject_id.as_deref(),Some("apple-public-hrtfhq"));
     let mut records=Vec::new();
@@ -171,8 +172,9 @@ pub fn run_joc_scene_stage_ablation() {
         let mut baseline=None;
         let mut default=None;
         let mut variants=Vec::new();
-        for mode in ["baseline","default","default-slow","legacy-routes","legacy-reference","legacy-order","legacy-pipeline","without-front-common","without-detail","without-field","without-residual"]
-            .into_iter().filter(|mode|!route_only||matches!(*mode,"baseline"|"default"|"default-slow"|"legacy-routes")) {
+        for mode in ["baseline","default","default-slow","legacy-direct-level","legacy-routes","legacy-reference","legacy-order","legacy-pipeline","without-front-common","without-detail","without-field","without-residual"]
+            .into_iter().filter(|mode|if direct_level_only {matches!(*mode,"baseline"|"default"|"default-slow"|"legacy-direct-level")}
+                else {!route_only||matches!(*mode,"baseline"|"default"|"default-slow"|"legacy-routes")}) {
             let mut set=original.clone();
             if mode=="without-residual" {set=set.diagnostic_without_spatial_residual();}
             let mut e=Engine::new(48000,2);
@@ -182,6 +184,7 @@ pub fn run_joc_scene_stage_ablation() {
             e.set_program_codec("eac3".into());
             e.program_enabled=true;e.apple_loudness=true;
             e.disable_fast_objects=mode=="default-slow";
+            e.legacy_direct_route_level=mode=="legacy-direct-level";
             if mode=="legacy-reference" || mode=="legacy-pipeline" {e.front_common.use_legacy_reference_for_diagnostics();}
             if mode=="legacy-routes" || mode=="legacy-pipeline" {e.front_common.use_legacy_reflection_routes_for_diagnostics();}
             if mode=="legacy-order" || mode=="legacy-pipeline" {e.bus_renderer.as_mut().unwrap().use_legacy_presentation_order_for_diagnostics();}
