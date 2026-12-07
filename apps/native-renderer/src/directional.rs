@@ -1244,6 +1244,10 @@ impl Grid {
         self.triangle_support=Some(crate::triangle_support::TriangleSupport::load(path,irs)?);
         Ok(self)
     }
+    #[cfg(any(test,feature="pcm-diagnostic"))]
+    pub(crate) fn with_linear_triangle_control(mut self)->Self {
+        self.triangle_support=self.triangle_support.as_ref().map(|support|support.linear_control());self
+    }
     pub fn new(irs: &[StereoIr]) -> Self {
         Self::new_with_notch_guard(irs, false)
     }
@@ -1454,6 +1458,10 @@ impl Grid {
             .sum()
     }
 
+    #[cfg(test)]
+    pub(crate) fn weights_for_audit(&self, az: f64, el: f64) -> Vec<(usize, f64)> {
+        self.weights(az, el)
+    }
     fn weights(&self, az: f64, el: f64) -> Vec<(usize, f64)> {
         let u = unit(az, el);
         if let Some(support) = &self.triangle_support {
@@ -1719,6 +1727,14 @@ impl Grid {
             return self.interpolate_historical(irs, az, el);
         }
         let weights = self.weights(az, el);
+        self.interpolate_waveform_weights(irs, weights)
+    }
+    #[cfg(test)]
+    pub(crate) fn interpolate_weights_for_audit(&self, irs: &[StereoIr], weights: Vec<(usize, f64)>) -> (Vec<f32>, Vec<f32>) {
+        assert!(self.consistent_waveform && self.historical_arrivals.is_none());
+        self.interpolate_waveform_weights(irs, weights)
+    }
+    fn interpolate_waveform_weights(&self, irs: &[StereoIr], weights: Vec<(usize, f64)>) -> (Vec<f32>, Vec<f32>) {
         let n = irs.iter().map(|ir| ir.dry.len() / 2).max().unwrap_or(0);
         let mut output = [vec![0.0; n + INTERPOLATION_TAIL], vec![0.0; n + INTERPOLATION_TAIL]];
         // The dominant measurement anchors the output position (its ITD and

@@ -932,6 +932,11 @@ impl NativeHrtfSet {
         set.prepared.clear();
         set
     }
+    #[cfg(any(test,feature="pcm-diagnostic"))]
+    pub(crate) fn diagnostic_linear_triangle_search(&self)->Self {
+        let mut set=self.clone();set.directional_grid=set.directional_grid.with_linear_triangle_control();
+        set.preparation_id=Self::next_preparation_id();set.speaker_prepared.clear();set.prepared.clear();set
+    }
 
 
     pub(crate) fn attenuate_moving_spatial_cues(&self) -> bool {

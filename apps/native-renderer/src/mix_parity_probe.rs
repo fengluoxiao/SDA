@@ -131,6 +131,7 @@ pub fn run_joc_scene_stage_ablation() {
     let head_turns=std::env::var("SDA_SCENE_HEAD_TURNS").as_deref()==Ok("1");
     let route_only=std::env::var("SDA_SCENE_ROUTE_ONLY").as_deref()==Ok("1");
     let direct_level_only=std::env::var("SDA_SCENE_DIRECT_LEVEL_ONLY").as_deref()==Ok("1");
+    let triangle_only=std::env::var("SDA_SCENE_TRIANGLE_ONLY").as_deref()==Ok("1");
     let original = hrtf::NativeHrtfSet::load_calibrated(&manifest).unwrap();
     assert_eq!(original.subject_id.as_deref(),Some("apple-public-hrtfhq"));
     let mut records=Vec::new();
@@ -172,12 +173,17 @@ pub fn run_joc_scene_stage_ablation() {
         let mut baseline=None;
         let mut default=None;
         let mut variants=Vec::new();
-        for mode in ["baseline","default","default-slow","legacy-direct-level","legacy-routes","legacy-reference","legacy-order","legacy-pipeline","without-front-common","without-detail","without-field","without-residual"]
-            .into_iter().filter(|mode|if direct_level_only {matches!(*mode,"baseline"|"default"|"default-slow"|"legacy-direct-level")}
+        let triangle_hasher=std::collections::hash_map::RandomState::new();
+        for mode in ["baseline","default","default-slow","linear-triangles","legacy-direct-level","legacy-routes","legacy-reference","legacy-order","legacy-pipeline","without-front-common","without-detail","without-field","without-residual"]
+            .into_iter().filter(|mode|if triangle_only {matches!(*mode,"default"|"default-slow"|"linear-triangles")}
+                else if *mode=="linear-triangles" {false}
+                else if direct_level_only {matches!(*mode,"baseline"|"default"|"default-slow"|"legacy-direct-level")}
                 else {!route_only||matches!(*mode,"baseline"|"default"|"default-slow"|"legacy-routes")}) {
             let mut set=original.clone();
+            if mode=="linear-triangles" {set=set.diagnostic_linear_triangle_search();}
             if mode=="without-residual" {set=set.diagnostic_without_spatial_residual();}
             let mut e=Engine::new(48000,2);
+            if triangle_only {e.sources=HashMap::with_hasher(triangle_hasher.clone());}
             e.replace_hrtf(set,0.).unwrap();
             e.set_spatial_enhancement(mode!="baseline").unwrap();
             e.set_direct_objects(true).unwrap();e.set_directional_hrtf(true);e.direct_mix=1.;
@@ -251,6 +257,10 @@ pub fn run_joc_scene_stage_ablation() {
             if mode=="default-slow" {
                 let difference=against_default.as_ref().unwrap()["maximumPcmDifference"].as_f64().unwrap();
                 assert!(difference<5e-6,"real JOC fast/slow mismatch: {difference}");
+            }
+            if mode=="linear-triangles" {
+                assert_eq!(against_default.as_ref().unwrap()["maximumPcmDifference"].as_f64().unwrap(),0.,
+                    "triangle search changed real JOC PCM");
             }
             variants.push(serde_json::json!({"mode":mode,"frames":clock,"fastObjectBlocks":e.fast_object_blocks,
                 "firstNonzeroFrame":output.chunks_exact(2).position(|p|p.iter().any(|v|v.abs()>1e-9)),

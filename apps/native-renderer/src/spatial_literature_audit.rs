@@ -145,6 +145,294 @@ fn filter_error(predicted: &(Vec<f32>, Vec<f32>), reference: &hrtf::StereoIr) ->
         "predictedNotchHz":[deepest_notch(&p[0]),deepest_notch(&p[1])]})
 }
 
+// Investigation only: retain the current measured-waveform phase and low band,
+// compare three neighbour magnitude estimators. Never enabled by playback.
+fn spectral_candidate(
+    original: &(Vec<f32>, Vec<f32>),
+    spectra: &[[Vec<Complex64>; 2]],
+    weights: &[(usize, f64)],
+    method: usize,
+    amount: f64,
+) -> ((Vec<f32>, Vec<f32>), f64) {
+    if weights.len() == 1 && (weights[0].1 - 1.).abs() < 1e-12 {
+        return (original.clone(), 0.);
+    }
+    let n = 2048;
+    let mut discarded = 0.;
+    let mut total = 0.;
+    let pair: [Vec<f32>; 2] = std::array::from_fn(|ear| {
+        let input = if ear == 0 { &original.0 } else { &original.1 };
+        let mut bins = fft(input, n);
+        for k in 1..n / 2 {
+            let frequency = k as f64 * RATE / n as f64;
+            let rising = ((frequency - 2000.) / 1500.).clamp(0., 1.);
+            let falling = ((18000. - frequency) / 3000.).clamp(0., 1.);
+            let taper = |x: f64| x * x * (3. - 2. * x);
+            let strength = amount * taper(rising) * taper(falling);
+            let target = match method {
+                0 => weights
+                    .iter()
+                    .map(|&(i, w)| w * spectra[i][ear][k].norm())
+                    .sum::<f64>(),
+                1 => weights
+                    .iter()
+                    .map(|&(i, w)| w * spectra[i][ear][k].norm().max(1e-8).ln())
+                    .sum::<f64>()
+                    .exp(),
+                _ => weights
+                    .iter()
+                    .map(|&(i, w)| w * spectra[i][ear][k].norm_sqr())
+                    .sum::<f64>()
+                    .sqrt(),
+            };
+            let correction = (target.max(1e-8) / bins[k].norm().max(1e-8))
+                .ln()
+                .clamp(-2f64.ln(), 2f64.ln());
+            bins[k] *= (correction * strength).exp();
+            bins[n - k] = bins[k].conj();
+        }
+        FftPlanner::new().plan_fft_inverse(n).process(&mut bins);
+        for (i, s) in bins.iter().enumerate() {
+            let energy = (s.re / n as f64).powi(2);
+            total += energy;
+            if i >= input.len() {
+                discarded += energy;
+            }
+        }
+        bins[..input.len()]
+            .iter()
+            .map(|v| (v.re / n as f64) as f32)
+            .collect()
+    });
+    (
+        (pair[0].clone(), pair[1].clone()),
+        discarded / total.max(1e-30),
+    )
+}
+
+fn ring_weights(irs: &[hrtf::StereoIr], az: f64, el: f64, sine: bool) -> Vec<(usize, f64)> {
+    let mut elevations: Vec<_> = irs.iter().map(|p| p.elevation).collect();
+    elevations.sort_by(f64::total_cmp);
+    elevations.dedup();
+    let at = elevations.partition_point(|e| *e <= el);
+    let lo = at.saturating_sub(1);
+    let hi = at.min(elevations.len() - 1);
+    let fraction = |t: f64, span: f64| {
+        if sine && span < 179. {
+            let a = ((1. - t) * span).to_radians().sin();
+            let b = (t * span).to_radians().sin();
+            if a + b > 1e-12 {
+                return b / (a + b);
+            }
+        }
+        t
+    };
+    let t = if lo == hi {
+        0.
+    } else {
+        fraction(
+            ((el - elevations[lo]) / (elevations[hi] - elevations[lo])).clamp(0., 1.),
+            elevations[hi] - elevations[lo],
+        )
+    };
+    let mut result = vec![];
+    for (ring, vertical) in [(lo, 1. - t), (hi, t)] {
+        if vertical < 1e-12 {
+            continue;
+        }
+        let mut points: Vec<_> = irs
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.elevation == elevations[ring])
+            .map(|(i, p)| (i, p.azimuth.rem_euclid(360.)))
+            .collect();
+        points.sort_by(|a, b| a.1.total_cmp(&b.1));
+        if points.len() == 1 {
+            result.push((points[0].0, vertical));
+            continue;
+        }
+        let a = az.rem_euclid(360.);
+        let at = points.partition_point(|p| p.1 <= a);
+        let before = if at == 0 { points.len() - 1 } else { at - 1 };
+        let after = at % points.len();
+        let span = (points[after].1 - points[before].1).rem_euclid(360.);
+        let along = (a - points[before].1).rem_euclid(360.);
+        let f = fraction((along / span).clamp(0., 1.), span);
+        for (i, w) in [
+            (points[before].0, vertical * (1. - f)),
+            (points[after].0, vertical * f),
+        ] {
+            if w > 1e-12 {
+                result.push((i, w));
+            }
+        }
+    }
+    result.sort_by_key(|w| w.0);
+    assert!((result.iter().map(|w| w.1).sum::<f64>() - 1.).abs() < 1e-8);
+    result
+}
+
+#[test]
+#[ignore = "offline ring and triangle weight candidates, no production policy change"]
+fn geometric_interpolation_candidates() {
+    let plan: Value =
+        serde_json::from_slice(&std::fs::read(directory().join("holdout-plan.json")).unwrap())
+            .unwrap();
+    let manifest = PathBuf::from(plan["manifest"].as_str().unwrap());
+    let data: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    let irs: Vec<_> = data["positions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            let bytes =
+                std::fs::read(manifest.parent().unwrap().join(p["dry"].as_str().unwrap())).unwrap();
+            hrtf::StereoIr {
+                azimuth: p["azimuth"].as_f64().unwrap(),
+                elevation: p["elevation"].as_f64().unwrap(),
+                dry: bytes
+                    .chunks_exact(4)
+                    .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+                    .collect(),
+                wet: vec![],
+            }
+        })
+        .collect();
+    assert_eq!(irs.len(), 542);
+    let mut rows = vec![];
+    for (fold_index, fold) in plan["folds"].as_array().unwrap().iter().enumerate() {
+        let retained: Vec<_> = fold["training"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| irs[i.as_u64().unwrap() as usize].clone())
+            .collect();
+        let grid = directional::Grid::new(&retained)
+            .with_consistent_waveform_interpolation()
+            .with_triangle_support(Path::new(fold["triangles"].as_str().unwrap()), &retained)
+            .unwrap();
+        for i in fold["test"].as_array().unwrap() {
+            let index = i.as_u64().unwrap() as usize;
+            let r = &irs[index];
+            let original = grid.interpolate(&retained, r.azimuth, r.elevation);
+            let triangle = grid.weights_for_audit(r.azimuth, r.elevation);
+            let linear = ring_weights(&retained, r.azimuth, r.elevation, false);
+            let sine = ring_weights(&retained, r.azimuth, r.elevation, true);
+            let mut half = vec![0.; retained.len()];
+            for &(i, w) in triangle.iter().chain(&linear) {
+                half[i] += w * 0.5;
+            }
+            let half: Vec<_> = half
+                .into_iter()
+                .enumerate()
+                .filter(|(_, w)| *w > 1e-12)
+                .collect();
+            let mut power: Vec<_> = triangle.iter().map(|&(i, w)| (i, w.powf(1.3))).collect();
+            let sum: f64 = power.iter().map(|w| w.1).sum();
+            for w in &mut power {
+                w.1 /= sum;
+            }
+            let base_energy = energy(&original.0) + energy(&original.1);
+            let mut variants = vec![];
+            for (method, weights) in [
+                ("ring-linear", linear),
+                ("ring-sine", sine),
+                ("ring-half", half),
+                ("triangle-power-1.3", power),
+            ] {
+                let p = grid.interpolate_weights_for_audit(&retained, weights);
+                variants.push(json!({"method":method,"metrics":filter_error(&p,r),
+                    "energyChangeDb":10.*((energy(&p.0)+energy(&p.1))/base_energy).log10()}));
+            }
+            rows.push(
+                json!({"index":index,"fold":fold_index,"azimuth":r.azimuth,"elevation":r.elevation,
+                "baseline":filter_error(&original,r),"variants":variants}),
+            );
+        }
+    }
+    write(
+        "geometric-candidates.json",
+        json!({"scope":"Four predefined geometry candidates; same measured waveforms and pairwise clock. Folds 0-3 for selection, 4-7 reserved for validation. No production policy change.","directions":rows}),
+    );
+}
+
+#[test]
+#[ignore = "offline phase-preserving interpolation candidates, no production policy change"]
+fn phase_preserving_interpolation_candidates() {
+    let plan: Value =
+        serde_json::from_slice(&std::fs::read(directory().join("holdout-plan.json")).unwrap())
+            .unwrap();
+    let manifest = PathBuf::from(plan["manifest"].as_str().unwrap());
+    let data: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    let irs: Vec<_> = data["positions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            let bytes =
+                std::fs::read(manifest.parent().unwrap().join(p["dry"].as_str().unwrap())).unwrap();
+            hrtf::StereoIr {
+                azimuth: p["azimuth"].as_f64().unwrap(),
+                elevation: p["elevation"].as_f64().unwrap(),
+                dry: bytes
+                    .chunks_exact(4)
+                    .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+                    .collect(),
+                wet: vec![],
+            }
+        })
+        .collect();
+    assert_eq!(irs.len(), 542);
+    let mut rows = vec![];
+    for (fold_index, fold) in plan["folds"].as_array().unwrap().iter().enumerate() {
+        let retained: Vec<_> = fold["training"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| irs[i.as_u64().unwrap() as usize].clone())
+            .collect();
+        let spectra: Vec<_> = retained
+            .iter()
+            .map(|ir| {
+                let n = ir.dry.len() / 2;
+                [fft(&ir.dry[..n], 2048), fft(&ir.dry[n..], 2048)]
+            })
+            .collect();
+        let grid = directional::Grid::new(&retained)
+            .with_consistent_waveform_interpolation()
+            .with_triangle_support(Path::new(fold["triangles"].as_str().unwrap()), &retained)
+            .unwrap();
+        for i in fold["test"].as_array().unwrap() {
+            let index = i.as_u64().unwrap() as usize;
+            let r = &irs[index];
+            let original = grid.interpolate(&retained, r.azimuth, r.elevation);
+            let weights = grid.weights_for_audit(r.azimuth, r.elevation);
+            let base_energy = energy(&original.0) + energy(&original.1);
+            let mut variants = vec![];
+            for method in 0..3 {
+                for amount in [0.35, 0.7, 1.] {
+                    let (p, discarded) =
+                        spectral_candidate(&original, &spectra, &weights, method, amount);
+                    let gain = 10. * ((energy(&p.0) + energy(&p.1)) / base_energy).log10();
+                    variants.push(
+                        json!({"method":method,"amount":amount,"metrics":filter_error(&p,r),
+                    "discardedEnergyRatio":discarded,"energyChangeDb":gain}),
+                    );
+                }
+            }
+            rows.push(
+                json!({"index":index,"fold":fold_index,"azimuth":r.azimuth,"elevation":r.elevation,
+                "baseline":filter_error(&original,r),"variants":variants}),
+            );
+        }
+        eprintln!("spectral candidates completed fold {fold_index}");
+    }
+    write(
+        "spectral-candidates.json",
+        json!({"scope":"Offline nine predefined high-band magnitude estimators on unchanged current phase, bounded +/-6dB full-strength correction, 2-3.5kHz/15-18kHz tapers. No production change. Folds 0-3 for selection; folds 4-7 reserved for validation. Same 542-direction holdout, no waveform/PCM persisted.","directions":rows}),
+    );
+}
+
 #[test]
 fn correlation_meter_preserves_sign_lag_and_silence() {
     let mut seed = 1234567u32;
