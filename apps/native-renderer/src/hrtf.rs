@@ -533,7 +533,12 @@ impl NativeHrtfSet {
             // is replaced or synthesized by this dry-response interpolation.
             let (mut left, right) = self.directional_grid.interpolate(&self.cache, azimuth, elevation);
             left.extend_from_slice(&right);
-            let wet = vec![0.0; left.len()];
+            // A measured-only response has zero *residual*, represented by
+            // room == dry. Zero room samples would instead subtract `wet`
+            // times the direct HRIR in cinema::mix when the shared fixed
+            // reflection bank is enabled (0.96 * dry at wet=0.04).
+            // Keep the historical KU100 room/cue recipe unchanged.
+            let wet = if measured_lower { left.clone() } else { vec![0.0; left.len()] };
             return Ok(StereoIr { azimuth, elevation, dry: left, wet });
         }
         self.speaker_set
@@ -918,7 +923,7 @@ impl NativeHrtfSet {
 
     /// Measurement control only: same active profiles/routing/filter lengths,
     /// but remove residual excitation from the prepared speaker responses.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "pcm-diagnostic"))]
     pub(crate) fn diagnostic_without_spatial_residual(&self) -> Self {
         let mut set = self.clone();
         set.spatial_cue_gain = 0.0;
@@ -1190,6 +1195,12 @@ impl NativeHrtfSet {
             crate::front_ear::apply(&mut left, &mut right, azimuth, elevation, 1.0);
         }
         if wet != 0.0 {
+            // The zero-gain sentinel is available only through the host
+            // diagnostic constructor; public gain controls reject zero. It
+            // must also suppress the integrated shared bank while retaining
+            // that bank's shape, active route and preparation contract.
+            #[cfg(any(test, feature = "pcm-diagnostic"))]
+            if self.spatial_cue_gain == 0.0 { return Ok((left, right)); }
             if let Some(bank)=&self.shared_depth { bank.add(name,layout,&mut left,&mut right)?; }
         }
         Ok((left, right))

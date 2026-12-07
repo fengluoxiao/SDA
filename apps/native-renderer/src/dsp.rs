@@ -275,7 +275,7 @@ pub(super) struct StereoPeakGuard {
 }
 
 impl StereoPeakGuard {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "pcm-diagnostic"))]
     pub(super) fn diagnostic_gain(&self) -> f32 {
         self.gain
     }

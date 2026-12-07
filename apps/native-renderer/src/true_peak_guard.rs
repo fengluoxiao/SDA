@@ -87,7 +87,7 @@ impl TruePeakGuard {
     pub fn latency_frames(&self) -> usize {
         self.buffer.len()
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "pcm-diagnostic"))]
     pub fn diagnostic_gain(&self) -> f32 {
         self.gain as f32
     }

@@ -362,7 +362,7 @@ impl FrontCommon {
         self.presence_rate = rate;
         Ok(())
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "pcm-diagnostic"))]
     pub(crate) fn diagnostic_mix(&self) -> f32 { self.mix }
     pub(crate) fn presence_db(&self) -> f32 {
         self.presence_db

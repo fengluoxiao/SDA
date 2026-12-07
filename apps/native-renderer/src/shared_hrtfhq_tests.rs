@@ -131,6 +131,50 @@ fn rear_candidate_engine_callback_head_pose_and_layouts() {
     }
 }
 
+#[test]
+fn shared_profile_residual_diagnostic_removes_the_integrated_bank() {
+    let original = hrtf::NativeHrtfSet::load_calibrated(&manifest()).unwrap();
+    for layout in [vbap::LayoutId::Dolby7_1_4, vbap::LayoutId::Sony360Ra13] {
+        let mut full = original.clone();
+        full.configure_spatial_cues(layout).unwrap();
+        let mut dry = full.diagnostic_without_spatial_residual();
+        // Engine::replace_hrtf configures the profile again; the control must
+        // survive this and keep lengths/active routing while removing residuals.
+        dry.configure_cinema(Default::default(), None);
+        dry.configure_spatial_cues(layout).unwrap();
+        assert_eq!(full.speaker_filter_len(), dry.speaker_filter_len());
+        assert_eq!(full.spatial_cues_active(), dry.spatial_cues_active());
+        for speaker in vbap::speakers(layout) {
+            let at = |set: &hrtf::NativeHrtfSet, wet| set.mixed_speaker(speaker.name,
+                layout.as_str(), speaker.azimuth as f64, speaker.elevation as f64, wet).unwrap();
+            let reference = at(&full, 0.);
+            assert_eq!(at(&dry, dry.effective_wet(0.)), reference,
+                "diagnostic still includes integrated residual: {} {}",layout.as_str(),speaker.name);
+            assert_ne!(at(&full, full.effective_wet(0.)), reference);
+        }
+    }
+}
+
+#[test]
+fn shared_lower_speakers_add_the_fixed_bank_without_subtracting_measured_direct() {
+    let mut set=hrtf::NativeHrtfSet::load_calibrated(&manifest()).unwrap();
+    let layout=vbap::LayoutId::Sony360Ra13;
+    set.configure_spatial_cues(layout).unwrap();
+    let bank=shared_depth::merged_bank(layout).unwrap().unwrap();
+    let mut interpolated=0;
+    for speaker in vbap::speakers(layout).iter().filter(|s|s.elevation<0.) {
+        if !set.has_exact_measurement(speaker.azimuth as f64,speaker.elevation as f64) {interpolated+=1;}
+        let pair=|wet|set.mixed_speaker(speaker.name,layout.as_str(),speaker.azimuth as f64,speaker.elevation as f64,wet).unwrap();
+        let mut expected=pair(0.);
+        bank.add(speaker.name,layout.as_str(),&mut expected.0,&mut expected.1).unwrap();
+        let actual=pair(set.effective_wet(0.));
+        let error=actual.0.iter().chain(&actual.1).zip(expected.0.iter().chain(&expected.1))
+            .map(|(a,b)|(a-b).abs()).fold(0_f32,f32::max);
+        assert!(error<1e-7,"{} loses direct sound when adding fixed residual: {error}",speaker.name);
+    }
+    assert!(interpolated>0,"test must cover a non-anchor lower speaker");
+}
+
 /// Explicit investigation against assets extracted from a shipped IPA. Compare
 /// the callback output with measured dry responses plus the separate reflection
 /// buses, including the >=8-source execution path. Never reads programme audio.

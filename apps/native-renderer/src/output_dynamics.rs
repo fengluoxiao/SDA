@@ -246,7 +246,7 @@ impl FinalMixAttenuator {
     pub fn enabled(&self) -> bool {
         self.enabled
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "pcm-diagnostic"))]
     pub fn gain_db(&self) -> f64 {
         20. * self.gain.max(1e-30).log10()
     }

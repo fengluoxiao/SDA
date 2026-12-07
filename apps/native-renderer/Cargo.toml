@@ -70,3 +70,7 @@ required-features = ["vulkan-convolution-probe"]
 [[example]]
 name = "cooperative_spectral_probe"
 required-features = ["pcm-diagnostic"]
+
+[[example]]
+name = "joc_scene_stages"
+required-features = ["pcm-diagnostic"]

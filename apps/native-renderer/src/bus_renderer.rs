@@ -17,6 +17,8 @@ pub(super) struct BusRenderer {
     layout:vbap::LayoutId,
     sample_rate:u32,
     presentation:Option<Box<crate::spatial_presentation::Field>>,
+    #[cfg(any(test, feature = "pcm-diagnostic"))]
+    presentation_diagnostic_bypass: bool,
     envelopment_input:Vec<[f32;vbap::MAX_BUS_COUNT]>,
 }
 
@@ -147,6 +149,8 @@ impl BusRenderer {
         });
         Ok(Self {
             layout:solver.layout(),sample_rate:set.sample_rate,presentation:None,envelopment_input:Vec::new(),
+            #[cfg(any(test, feature = "pcm-diagnostic"))]
+            presentation_diagnostic_bypass: false,
             stereo_bass,
             stereo_bass_enabled: false,
             buses,
@@ -245,11 +249,22 @@ impl BusRenderer {
         self.diffuse_input[frame][bus] += sample;
     }
     pub(super) fn set_presentation(&mut self,enabled:bool,immediate:bool){
+        #[cfg(any(test, feature = "pcm-diagnostic"))]
+        let enabled=enabled&&!self.presentation_diagnostic_bypass;
         if enabled&&self.presentation.is_none(){
             self.presentation=Some(Box::new(crate::spatial_presentation::Field::new(self.sample_rate,&vbap::VbapSolver::with_layout(self.layout))));
             self.envelopment_input.resize(convolution::DEFAULT_PARTITION,[0.0;vbap::MAX_BUS_COUNT]);
         }
         if let Some(field)=&mut self.presentation{field.set_enabled(enabled,immediate);}
+    }
+    #[cfg(any(test, feature = "pcm-diagnostic"))]
+    pub(super) fn bypass_presentation_for_diagnostics(&mut self) {
+        self.presentation_diagnostic_bypass=true;
+        self.set_presentation(false,true);
+    }
+    #[cfg(any(test, feature = "pcm-diagnostic"))]
+    pub(super) fn presentation_active_for_diagnostics(&self)->bool {
+        self.presentation.as_ref().is_some_and(|field|field.active())
     }
     pub(super) fn add_envelopment(&mut self,sample:f32,route:&[f32;vbap::MAX_BUS_COUNT],frame:usize){
         if let Some(input)=self.envelopment_input.get_mut(frame){for(i,v)in input.iter_mut().enumerate(){*v+=sample*route[i];}}

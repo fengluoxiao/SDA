@@ -126,8 +126,8 @@ pub const SPATIAL_PRESENTATION_ALGORITHM:&str=spatial_presentation::ALGORITHM;
 mod near_field_scene_tests;
 #[cfg(test)]
 mod atmos_front_pair_probe;
-#[cfg(test)]
-mod mix_parity_probe;
+#[cfg(any(test, feature = "pcm-diagnostic"))]
+pub mod mix_parity_probe;
 #[cfg(test)]
 mod ku100_song_probe;
 #[cfg(test)]
@@ -1212,9 +1212,9 @@ pub struct Engine {
     fast_mix_buffers: Vec<object_mixer::Buffer>,
     fast_mix_controls: Vec<object_mixer::Controls>,
     last_render_stages: RenderStageMicros,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "pcm-diagnostic"))]
     disable_fast_objects: bool,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "pcm-diagnostic"))]
     fast_object_blocks: u64,
     #[cfg(test)]
     profile_ms: [f64; 7],
@@ -1375,9 +1375,9 @@ impl Engine {
             fast_mix_buffers: Vec::new(),
             fast_mix_controls: Vec::with_capacity(convolution::DEFAULT_PARTITION),
             last_render_stages: RenderStageMicros::default(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "pcm-diagnostic"))]
             disable_fast_objects: false,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "pcm-diagnostic"))]
             fast_object_blocks: 0,
             sample_pos: 0,
             transport_epoch:0,
@@ -2655,7 +2655,7 @@ impl Engine {
         for source in self.sources.values_mut() {
             source.fast_mixed = false;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "pcm-diagnostic"))]
         if self.disable_fast_objects {
             return;
         }
@@ -2739,7 +2739,7 @@ impl Engine {
         for source in &mut sources {
             source.fast_mixed = true;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "pcm-diagnostic"))]
         {
             self.fast_object_blocks += sources.len() as u64;
         }
