@@ -6,6 +6,15 @@
 
 use crate::{convolution, hrtf, spatial, vbap};
 
+#[derive(Clone, Copy)]
+struct PresentationFrame {
+    head: Option<[f32;4]>,
+    levels: [f32;vbap::MAX_BUS_COUNT],
+    enabled: bool,
+    immediate: bool,
+    revision: u64,
+}
+
 pub(super) struct BusRenderer {
     buses: Vec<Bus>,
     reflections: Vec<Bus>,
@@ -17,8 +26,18 @@ pub(super) struct BusRenderer {
     layout:vbap::LayoutId,
     sample_rate:u32,
     presentation:Option<Box<crate::spatial_presentation::Field>>,
+    presentation_solver: vbap::VbapSolver,
+    presentation_target: bool,
+    presentation_immediate: bool,
+    presentation_revision: u64,
+    presentation_applied_revision: u64,
+    presentation_frames: Vec<Option<PresentationFrame>>,
+    background_frames: Vec<Option<[f32;vbap::MAX_BUS_COUNT]>>,
+    queued_post_frames: usize,
     #[cfg(any(test, feature = "pcm-diagnostic"))]
     presentation_diagnostic_bypass: bool,
+    #[cfg(any(test, feature = "pcm-diagnostic"))]
+    legacy_presentation_order: bool,
     envelopment_input:Vec<[f32;vbap::MAX_BUS_COUNT]>,
 }
 
@@ -149,8 +168,18 @@ impl BusRenderer {
         });
         Ok(Self {
             layout:solver.layout(),sample_rate:set.sample_rate,presentation:None,envelopment_input:Vec::new(),
+            presentation_solver: solver.clone(),
+            presentation_target: false,
+            presentation_immediate: false,
+            presentation_revision: 0,
+            presentation_applied_revision: 0,
+            presentation_frames: Vec::new(),
+            background_frames: vec![None;convolution::DEFAULT_PARTITION],
+            queued_post_frames: 0,
             #[cfg(any(test, feature = "pcm-diagnostic"))]
             presentation_diagnostic_bypass: false,
+            #[cfg(any(test, feature = "pcm-diagnostic"))]
+            legacy_presentation_order: false,
             stereo_bass,
             stereo_bass_enabled: false,
             buses,
@@ -220,6 +249,9 @@ impl BusRenderer {
     }
 
     pub(super) fn begin_block(&mut self) {
+        self.presentation_frames.fill(None);
+        self.background_frames.fill(None);
+        self.queued_post_frames=0;
         self.envelopment_input.fill([0.0;vbap::MAX_BUS_COUNT]);
         for bus in self.buses.iter_mut().chain(&mut self.reflections) {
             bus.input.fill(0.0);
@@ -252,10 +284,33 @@ impl BusRenderer {
         #[cfg(any(test, feature = "pcm-diagnostic"))]
         let enabled=enabled&&!self.presentation_diagnostic_bypass;
         if enabled&&self.presentation.is_none(){
-            self.presentation=Some(Box::new(crate::spatial_presentation::Field::new(self.sample_rate,&vbap::VbapSolver::with_layout(self.layout))));
+            self.presentation=Some(Box::new(crate::spatial_presentation::Field::new(self.sample_rate,&self.presentation_solver)));
             self.envelopment_input.resize(convolution::DEFAULT_PARTITION,[0.0;vbap::MAX_BUS_COUNT]);
+            self.presentation_frames.resize(convolution::DEFAULT_PARTITION,None);
         }
-        if let Some(field)=&mut self.presentation{field.set_enabled(enabled,immediate);}
+        if enabled!=self.presentation_target || immediate {
+            self.presentation_target=enabled;
+            self.presentation_immediate=immediate;
+            self.presentation_revision=self.presentation_revision.wrapping_add(1);
+        }
+        // With an incomplete block, controls belong to the next input sample.
+        // Replaying their revisions below preserves already accepted samples.
+        if self.queued_post_frames==0 || self.uses_legacy_presentation_order() {
+            if let Some(field)=&mut self.presentation{field.set_enabled(enabled,immediate);}
+            self.presentation_applied_revision=self.presentation_revision;
+        }
+    }
+    fn uses_legacy_presentation_order(&self)->bool {
+        #[cfg(any(test, feature = "pcm-diagnostic"))]
+        {self.legacy_presentation_order}
+        #[cfg(not(any(test, feature = "pcm-diagnostic")))]
+        {false}
+    }
+    #[cfg(any(test, feature = "pcm-diagnostic"))]
+    pub(super) fn use_legacy_presentation_order_for_diagnostics(&mut self) {
+        assert_eq!(self.queued_post_frames,0);
+        self.legacy_presentation_order=true;
+        self.set_presentation(self.presentation_target,self.presentation_immediate);
     }
     #[cfg(any(test, feature = "pcm-diagnostic"))]
     pub(super) fn bypass_presentation_for_diagnostics(&mut self) {
@@ -270,9 +325,21 @@ impl BusRenderer {
         if let Some(input)=self.envelopment_input.get_mut(frame){for(i,v)in input.iter_mut().enumerate(){*v+=sample*route[i];}}
     }
     pub(super) fn process_presentation_frame(&mut self,frame:usize,head:Option<[f32;4]>,solver:&vbap::VbapSolver,levels:&[f32;vbap::MAX_BUS_COUNT]){
+        debug_assert_eq!(solver.layout(),self.layout);
+        if self.uses_legacy_presentation_order() {
+            self.process_presentation_frame_now(frame,head,levels);
+            return;
+        }
+        self.queued_post_frames=self.queued_post_frames.max(frame+1);
+        if self.presentation.is_some() {
+            self.presentation_frames[frame]=Some(PresentationFrame{head,levels:*levels,
+                enabled:self.presentation_target,immediate:self.presentation_immediate,revision:self.presentation_revision});
+        }
+    }
+    fn process_presentation_frame_now(&mut self,frame:usize,head:Option<[f32;4]>,levels:&[f32;vbap::MAX_BUS_COUNT]){
         let Some(field)=&mut self.presentation else{return;};
         if !field.active(){return;}
-        field.orient(solver,head);
+        field.orient(&self.presentation_solver,head);
         let mut main=[0.0;vbap::MAX_BUS_COUNT];let mut wet=main;
         for i in 0..self.buses.len(){main[i]=self.buses[i].input[frame];wet[i]=self.reflections[i].input[frame];}
         let input=std::mem::replace(&mut self.envelopment_input[frame],[0.0;vbap::MAX_BUS_COUNT]);
@@ -316,6 +383,14 @@ impl BusRenderer {
     }
 
     pub(super) fn shape_background(&mut self, frame: usize, amounts: &[f32; vbap::MAX_BUS_COUNT]) {
+        if self.uses_legacy_presentation_order() {
+            self.shape_background_now(frame,amounts);
+            return;
+        }
+        self.background_frames[frame]=Some(*amounts);
+        self.queued_post_frames=self.queued_post_frames.max(frame+1);
+    }
+    fn shape_background_now(&mut self, frame: usize, amounts: &[f32; vbap::MAX_BUS_COUNT]) {
         let active = self.reflections_active;
         for (bus, amount) in self
             .buses
@@ -331,6 +406,21 @@ impl BusRenderer {
 
     pub(super) fn finish_block(&mut self) -> Result<(), String> {
         use rayon::prelude::*;
+        // Source mixing and FrontCommon's block-end replacements must finish
+        // before delay/gating or focus filtering sees the complete excitation.
+        // This stays inside the existing convolution block; no audio delay is
+        // added. Pose, levels and enable changes retain their sample positions.
+        for frame in 0..self.queued_post_frames {
+            if let Some(control)=self.presentation_frames.get_mut(frame).and_then(Option::take) {
+                if control.revision!=self.presentation_applied_revision {
+                    if let Some(field)=&mut self.presentation {field.set_enabled(control.enabled,control.immediate);}
+                    self.presentation_applied_revision=control.revision;
+                }
+                self.process_presentation_frame_now(frame,control.head,&control.levels);
+            }
+            if let Some(amounts)=self.background_frames[frame].take() {self.shape_background_now(frame,&amounts);}
+        }
+        self.queued_post_frames=0;
         let active = self.reflections_active;
         let count = self.buses.len() + usize::from(active) * self.reflections.len();
         if (cfg!(any(target_os = "ios", feature = "caller-participating-dsp"))
@@ -373,7 +463,16 @@ impl BusRenderer {
     }
 
     pub(super) fn reset(&mut self) {
-        if let Some(field)=&mut self.presentation{field.reset();}
+        self.presentation_frames.fill(None);
+        self.background_frames.fill(None);
+        self.queued_post_frames=0;
+        if let Some(field)=&mut self.presentation{
+            field.reset();
+            if self.presentation_applied_revision!=self.presentation_revision {
+                field.set_enabled(self.presentation_target,true);
+                self.presentation_applied_revision=self.presentation_revision;
+            }
+        }
         self.envelopment_input.fill([0.0;vbap::MAX_BUS_COUNT]);
         self.reflections_active = false;
         self.diffuser = crate::source_extent::Diffuser::new();
@@ -475,6 +574,99 @@ mod adm_tests {
 #[cfg(test)]
 mod presentation_tests {
     use super::*;
+    #[test]
+    fn reset_discards_partial_post_mix_controls_and_keeps_latest_accepted_target() {
+        let set=hrtf::NativeHrtfSet::synthetic(8,256,256).unwrap();
+        let solver=vbap::VbapSolver::with_layout(vbap::LayoutId::Dolby7_1_4);
+        let mut bank=BusRenderer::new(&set,&solver,0.2).unwrap();
+        let mut residual=vec![0.;256];residual[96]=0.2;
+        bank.reflections[0].convolver=convolution::StereoPartitionedConvolver::new(
+            &residual,&residual,convolution::DEFAULT_PARTITION).unwrap();
+        let mut route=[0.;vbap::MAX_BUS_COUNT];route[0]=1.;
+        bank.set_presentation(true,true);bank.begin_block();
+        bank.add_reflections(10.,&route,0);
+        bank.process_presentation_frame(0,None,&solver,&[1.;vbap::MAX_BUS_COUNT]);
+        bank.set_presentation(false,true);
+        bank.reset();
+        assert!(!bank.presentation_active_for_diagnostics());
+        bank.begin_block();
+        bank.add_reflections(1.,&route,0);
+        for frame in 0..convolution::DEFAULT_PARTITION {
+            bank.process_presentation_frame(frame,None,&solver,&[1.;vbap::MAX_BUS_COUNT]);
+        }
+        bank.finish_block().unwrap();
+        for frame in 0..convolution::DEFAULT_PARTITION {
+            let expected=if frame==96 {0.2}else{0.};
+            assert!((bank.output_at(frame)[0]-expected).abs()<1e-7,"stale post-mix state at {frame}");
+        }
+    }
+    #[test]
+    fn deferred_presentation_preserves_sample_controls_without_block_end_replacements() {
+        let set=hrtf::NativeHrtfSet::synthetic(8,256,256).unwrap();
+        let solver=vbap::VbapSolver::with_layout(vbap::LayoutId::Dolby7_1_4);
+        let mut deferred=BusRenderer::new(&set,&solver,0.2).unwrap();
+        let mut immediate=BusRenderer::new(&set,&solver,0.2).unwrap();
+        immediate.use_legacy_presentation_order_for_diagnostics();
+        deferred.set_presentation(true,true);immediate.set_presentation(true,true);
+        let mut route=[0.;vbap::MAX_BUS_COUNT];route[0]=1.;
+        let mut error=0_f32;
+        for block in 0..6 {
+            deferred.begin_block();immediate.begin_block();
+            for frame in 0..convolution::DEFAULT_PARTITION {
+                if frame==173 || frame==661 {
+                    let enabled=frame==661;
+                    let reset=block%2==0;
+                    deferred.set_presentation(enabled,reset);immediate.set_presentation(enabled,reset);
+                }
+                let at=block*convolution::DEFAULT_PARTITION+frame;
+                let x=(at as f32*0.123).sin()*0.01;
+                let mut levels=[1.;vbap::MAX_BUS_COUNT];levels[0]=if frame<517 {0.3}else{1.};
+                let amount=if frame<389 {0.7}else{0.};
+                let angle=if frame<443 {0.13_f32}else{-0.21_f32};
+                let head=Some([0.,0.,angle.sin(),angle.cos()]);
+                for bank in [&mut deferred,&mut immediate] {
+                    bank.add(x,&route,frame);bank.add_reflections(x*0.2,&route,frame);
+                    bank.add_envelopment(x*0.3,&route,frame);
+                    bank.process_presentation_frame(frame,head,&solver,&levels);
+                    bank.shape_background(frame,&[amount;vbap::MAX_BUS_COUNT]);
+                }
+            }
+            deferred.finish_block().unwrap();immediate.finish_block().unwrap();
+            for frame in 0..convolution::DEFAULT_PARTITION {
+                let a=deferred.output_at(frame);let b=immediate.output_at(frame);
+                error=error.max((a[0]-b[0]).abs()).max((a[1]-b[1]).abs());
+            }
+        }
+        assert!(error<1e-7,"deferred stage changed pose/levels/focus/enable sample timing: {error}");
+    }
+    #[test]
+    fn block_end_common_reflection_replacement_is_presented_before_convolution() {
+        let set=hrtf::NativeHrtfSet::synthetic(8,256,256).unwrap();
+        let solver=vbap::VbapSolver::with_layout(vbap::LayoutId::Dolby7_1_4);
+        let mut bank=BusRenderer::new(&set,&solver,0.2).unwrap();
+        let mut residual=vec![0.;256];residual[96]=0.2;
+        bank.reflections[0].convolver=convolution::StereoPartitionedConvolver::new(
+            &residual,&residual,convolution::DEFAULT_PARTITION).unwrap();
+        bank.set_presentation(true,true);
+        let mut route=[0.;vbap::MAX_BUS_COUNT];route[0]=1.;
+        let mut actual=Vec::new();
+        for block in 0..3 {
+            bank.begin_block();
+            for frame in 0..convolution::DEFAULT_PARTITION {
+                if block==0 && frame==0 {bank.add_reflections(1.,&route,frame);}
+                bank.process_presentation_frame(frame,None,&solver,&[1.;vbap::MAX_BUS_COUNT]);
+                bank.shape_background(frame,&[0.;vbap::MAX_BUS_COUNT]);
+            }
+            // FrontCommon replaces a group's excitation after both source
+            // mixers have completed the block. Total excitation is now zero.
+            if block==0 {bank.add_reflections(-1.,&route,0);}
+            bank.finish_block().unwrap();
+            for frame in 0..convolution::DEFAULT_PARTITION {actual.push(bank.output_at(frame)[0]);}
+        }
+        let peaks:Vec<_>=actual.iter().enumerate().filter(|(_,x)|x.abs()>1e-6).take(8).collect();
+        let maximum=actual.iter().map(|x|x.abs()).fold(0_f32,f32::max);
+        assert!(maximum<1e-7,"canceled common excitation left unprocessed reflections: max={maximum}, peaks={peaks:?}");
+    }
     #[test]
     fn actual_convolution_keeps_direct_impulse_and_replaces_only_the_residual() {
         let set=hrtf::NativeHrtfSet::synthetic(8,256,256).unwrap();

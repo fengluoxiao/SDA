@@ -156,6 +156,11 @@ fn accepted_common_front_is_warm_through_off_fixed_and_head_pose_for_all_object_
                 e.front_common.center.is_some(),
                 "common path was not warm while Off: {codec}"
             );
+            let common_error = e.front_common.center.as_ref().unwrap().frames.iter()
+                .zip(&reference.front_common.center.as_ref().unwrap().frames)
+                .flat_map(|(a,b)|a.output.iter().zip(b.output).map(|(a,b)|(a-b).abs()))
+                .fold(0f32,f32::max);
+            assert!(common_error<3e-7,"common path stopped while Off: {codec}, error={common_error}");
             let center = e.front_common.center.as_deref().unwrap() as *const _ as usize;
             let objects: Vec<_> = e
                 .sources
@@ -181,13 +186,29 @@ fn accepted_common_front_is_warm_through_off_fixed_and_head_pose_for_all_object_
                     pointer
                 );
             }
+            // Compare warm common/direct paths with the same newly enabled
+            // presentation field. The reference previously kept its 80 ms
+            // late field running while `e` was Off. Those histories should
+            // differ; they must not be mistaken for a cold common renderer.
+            // Before the post-mix fix the common replacement accidentally
+            // bypassed that field, hiding this difference from the test.
+            let field = reference.bus_renderer.as_mut().unwrap();
+            field.set_presentation(false, true);
+            field.set_presentation(true, false);
             let mut actual = vec![0.; 8192 * 2];
             let mut expected = vec![0.; 8192 * 2];
             e.render_into(&mut actual, 2);
             reference.render_into(&mut expected, 2);
-            let error = actual[2048..]
+            // Old On/Off reflection excitation remains in the FIR and two
+            // existing output partitions after the field state is aligned.
+            // Common warmth is checked above, before the switch; compare the
+            // composed output after its actual finite history has passed.
+            let settled = e.active_hrtf_set.as_ref().unwrap().speaker_filter_len()
+                + 2 * convolution::DEFAULT_PARTITION + e.peak_guard.latency_frames();
+            assert!(settled<actual.len()/2,"no settled output covered: {settled}");
+            let error = actual[settled*2..]
                 .iter()
-                .zip(&expected[2048..])
+                .zip(&expected[settled*2..])
                 .map(|(a, b)| (a - b).abs())
                 .fold(0f32, f32::max);
             assert!(

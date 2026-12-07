@@ -169,7 +169,7 @@ pub fn run_joc_scene_stage_ablation() {
         let mut baseline=None;
         let mut default=None;
         let mut variants=Vec::new();
-        for mode in ["baseline","default","default-slow","without-front-common","without-detail","without-field","without-residual"] {
+        for mode in ["baseline","default","default-slow","legacy-reference","legacy-order","legacy-pipeline","without-front-common","without-detail","without-field","without-residual"] {
             let mut set=original.clone();
             if mode=="without-residual" {set=set.diagnostic_without_spatial_residual();}
             let mut e=Engine::new(48000,2);
@@ -179,6 +179,8 @@ pub fn run_joc_scene_stage_ablation() {
             e.set_program_codec("eac3".into());
             e.program_enabled=true;e.apple_loudness=true;
             e.disable_fast_objects=mode=="default-slow";
+            if mode=="legacy-reference" || mode=="legacy-pipeline" {e.front_common.use_legacy_reference_for_diagnostics();}
+            if mode=="legacy-order" || mode=="legacy-pipeline" {e.bus_renderer.as_mut().unwrap().use_legacy_presentation_order_for_diagnostics();}
             if mode=="without-front-common" {e.front_common.enabled=false;}
             if mode=="without-detail" {
                 e.auxiliary_balance=auxiliary_balance::AuxiliaryBalance::with_policy(48000,
@@ -235,6 +237,7 @@ pub fn run_joc_scene_stage_ablation() {
                 assert!(difference<5e-6,"real JOC fast/slow mismatch: {difference}");
             }
             variants.push(serde_json::json!({"mode":mode,"frames":clock,"fastObjectBlocks":e.fast_object_blocks,
+                "firstNonzeroFrame":output.chunks_exact(2).position(|p|p.iter().any(|v|v.abs()>1e-9)),
                 "minimumGuardGain":minimum_guard,"maximumOutputDuckingDb":maximum_ducking,
                 "versusDefault":against_default,"versusBaseline":against_baseline,"trace":trace}));
             if mode=="baseline" {baseline=Some(output);} else if mode=="default" {default=Some(output);}

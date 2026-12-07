@@ -91,6 +91,8 @@ pub mod plain_downmix;
 mod compatible_pcm;
 pub mod focus;
 mod front_common;
+#[cfg(feature = "pcm-diagnostic")]
+pub use front_common::audit_reference_meter;
 mod spatial_balance;
 mod master_preamp;
 mod output_dynamics;

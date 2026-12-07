@@ -51,6 +51,8 @@ pub(crate) struct FrontCommon {
     presence: Option<dsp::Biquad>,
     presence_db: f32,
     presence_rate: u32,
+    #[cfg(any(test, feature = "pcm-diagnostic"))]
+    legacy_reference_window: bool,
 }
 impl Default for FrontCommon {
     fn default() -> Self {
@@ -74,6 +76,8 @@ impl Default for FrontCommon {
             presence: None,
             presence_db: 0.0,
             presence_rate: 0,
+            #[cfg(any(test, feature = "pcm-diagnostic"))]
+            legacy_reference_window: false,
         }
     }
 }
@@ -248,6 +252,10 @@ struct ReferenceMeter {
     pair_sum: f64,
     center_sum: f64,
     alpha: f64,
+    history: Vec<f32>,
+    window: Vec<f32>,
+    history_write: usize,
+    history_filled: usize,
 }
 impl ReferenceMeter {
     fn new(l: &(Vec<f32>, Vec<f32>), r: &(Vec<f32>, Vec<f32>), c: &(Vec<f32>, Vec<f32>), rate: u32) -> Self {
@@ -287,18 +295,38 @@ impl ReferenceMeter {
             pair_sum: 0.0,
             center_sum: 0.0,
             alpha: 1. - (-(crate::convolution::DEFAULT_PARTITION as f64) / f64::from(rate.max(1))).exp(),
+            history: vec![0.;n],
+            window: Self::window(n),
+            history_write: 0,
+            history_filled: 0,
         }
+    }
+    fn window(length:usize)->Vec<f32> {
+        (0..length).map(|i|0.5-0.5*(2.*std::f32::consts::PI*i as f32/(length-1) as f32).cos()).collect()
+    }
+    #[cfg(any(test, feature = "pcm-diagnostic"))]
+    fn use_legacy_window_for_diagnostics(&mut self) {
+        self.history=vec![0.;crate::convolution::DEFAULT_PARTITION];
+        self.window=Self::window(self.history.len());
+        self.history_write=0;self.history_filled=0;
     }
     fn observe(
         &mut self,
         inputs: &[(f32, f32); crate::convolution::DEFAULT_PARTITION],
     ) -> Option<f32> {
-        self.buffer
-            .fill(rustfft::num_complex::Complex::new(0.0, 0.0));
-        for (i, (l, r)) in inputs.iter().enumerate() {
-            let window = 0.5
-                - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / (inputs.len() - 1) as f32).cos();
-            self.buffer[i].re = (l + r) * 0.5 * window;
+        for (l,r) in inputs {
+            self.history[self.history_write]=(l+r)*0.5;
+            self.history_write=(self.history_write+1)%self.history.len();
+            self.history_filled=(self.history_filled+1).min(self.history.len());
+        }
+        // FFT zero padding cannot replace observed samples. Keep the initial
+        // geometry-only reference until a complete analysis window exists;
+        // PCM rendering never waits for this calibration history.
+        if self.history_filled<self.history.len() {return None;}
+        self.buffer.fill(rustfft::num_complex::Complex::new(0.,0.));
+        let ordered=self.history[self.history_write..].iter().chain(&self.history[..self.history_write]);
+        for ((bin,sample),window) in self.buffer.iter_mut().zip(ordered).zip(&self.window) {
+            bin.re=sample*window;
         }
         self.fft
             .process_with_scratch(&mut self.buffer, &mut self.scratch);
@@ -317,12 +345,62 @@ impl ReferenceMeter {
     }
 }
 
+/// Independent steady-tone transfer oracle for the native reference estimator.
+/// Reads only HRTF assets; expected values use direct f64 Fourier sums.
+#[cfg(feature = "pcm-diagnostic")]
+pub fn audit_reference_meter(path: &str) -> Result<serde_json::Value,String> {
+    let set=hrtf::NativeHrtfSet::load_calibrated(std::path::Path::new(path))?;
+    let layout=vbap::LayoutId::Dolby7_1_4;
+    let solver=vbap::VbapSolver::with_layout(layout);
+    let kernel=|position| {
+        let direction=directional::Direction {position,head:None,width:0.,height:0.,depth:0.,
+            diffuse:0.,horizontal_only:false,perceptual_width:false};
+        set.directional_dry_compact(direction,layout,solver.pan(position,0.),[0.;vbap::MAX_BUS_COUNT])
+    };
+    let left=kernel([-1.,1.,0.])?;
+    let right=kernel([1.,1.,0.])?;
+    let center=reference_with_presence(kernel([0.,1.,0.])?,
+        Some(dsp::Biquad::peaking(48000,3000.,0.9,3.)?),48000);
+    let response=|ir:&[f32],hz:f64| {
+        ir.iter().enumerate().fold([0_f64;2],|mut sum,(i,v)| {
+            let phase=std::f64::consts::TAU*hz*i as f64/48000.;
+            sum[0]+=f64::from(*v)*phase.cos();sum[1]-=f64::from(*v)*phase.sin();sum
+        })
+    };
+    let mut rows=Vec::new();
+    for hz in [125.,250.,500.,750.,1000.,1500.,2000.,2500.,3000.,4000.,6000.,8000.,12000.,16000.] {
+        let (mut pair,mut central)=(0.,0.);
+        for (l,r,c) in [(&left.0,&right.0,&center.0),(&left.1,&right.1,&center.1)] {
+            let (l,r,c)=(response(l,hz),response(r,hz),response(c,hz));
+            pair+=(l[0]+r[0]).powi(2)+(l[1]+r[1]).powi(2);
+            central+=c[0]*c[0]+c[1]*c[1];
+        }
+        let expected=(pair/central).sqrt();
+        let mut meter=ReferenceMeter::new(&left,&right,&center,48000);
+        let mut estimate=None;
+        for block in 0..96 {
+            let input=std::array::from_fn(|i| {
+                let x=(std::f64::consts::TAU*hz*(block*crate::convolution::DEFAULT_PARTITION+i) as f64/48000.).sin() as f32;
+                (x,x)
+            });
+            estimate=meter.observe(&input).or(estimate);
+        }
+        rows.push(serde_json::json!({"hz":hz,"expectedGain":expected,"estimatedGain":estimate,
+            "errorDb":estimate.map(|g|20.*(f64::from(g)/expected).log10()),
+            "withinExistingGainBounds":(0.25..=4.).contains(&expected)}));
+    }
+    Ok(serde_json::json!({"scope":"steady common tones through actual prepared Apple front pair and presence-filtered center; no song or listening claim",
+        "sampleRate":48000,"blocksPerTone":96,"songAudioRead":false,"cases":rows}))
+}
+
 impl FrontCommon {
     pub fn reset(&mut self) {
         let enabled = self.enabled;
         let grouped = self.grouped;
         #[cfg(test)]
         let preserve_group_motion = self.preserve_group_motion;
+        #[cfg(any(test, feature = "pcm-diagnostic"))]
+        let legacy_reference_window = self.legacy_reference_window;
         let mut presence = self.presence;
         if let Some(filter) = &mut presence {
             filter.reset();
@@ -336,6 +414,8 @@ impl FrontCommon {
             grouped,
             #[cfg(test)]
             preserve_group_motion,
+            #[cfg(any(test, feature = "pcm-diagnostic"))]
+            legacy_reference_window,
             presence,
             split,
             presence_db,
@@ -364,6 +444,8 @@ impl FrontCommon {
     }
     #[cfg(any(test, feature = "pcm-diagnostic"))]
     pub(crate) fn diagnostic_mix(&self) -> f32 { self.mix }
+    #[cfg(any(test, feature = "pcm-diagnostic"))]
+    pub(crate) fn use_legacy_reference_for_diagnostics(&mut self) {self.legacy_reference_window=true;}
     pub(crate) fn presence_db(&self) -> f32 {
         self.presence_db
     }
@@ -490,6 +572,8 @@ impl FrontCommon {
             };
             if self.mix == 0. { self.gain = gain; }
             self.meter = Some(ReferenceMeter::new(&l, &r, &c, set.sample_rate));
+            #[cfg(any(test, feature = "pcm-diagnostic"))]
+            if self.legacy_reference_window {self.meter.as_mut().unwrap().use_legacy_window_for_diagnostics();}
             self.reference = Some(key);
         }
         if self.center.is_none() {
@@ -1096,8 +1180,31 @@ mod tests {
             let x = (i as f32 * 0.173).sin() * 0.1;
             (x, x)
         });
-        assert!((m.observe(&tone).unwrap() - 1.5).abs() < 1e-6);
+        let mut estimate=None;
+        for _ in 0..4 {estimate=m.observe(&tone).or(estimate);}
+        assert!((estimate.unwrap() - 1.5).abs() < 1e-6);
         assert!((m.observe(&zero).unwrap() - 1.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn reference_meter_resolves_a_delayed_coherent_pair_against_the_tone_oracle() {
+        // Summed pair transfer is 1 + 0.7 z^-24. At 1 kHz/48 kHz its
+        // magnitude is exactly 0.3. All responses are inside the gain bounds.
+        let mut response=vec![0.;25];response[0]=0.5;response[24]=0.35;
+        let pair=(response.clone(),response);
+        let center=(vec![1.],vec![1.]);
+        let mut meter=ReferenceMeter::new(&pair,&pair,&center,48000);
+        let mut gain=None;
+        for block in 0..96 {
+            let input=std::array::from_fn(|i| {
+                let x=(std::f64::consts::TAU*1000.*(block*crate::convolution::DEFAULT_PARTITION+i) as f64/48000.).sin() as f32;
+                (x,x)
+            });
+            gain=meter.observe(&input).or(gain);
+        }
+        let gain=gain.unwrap();
+        let error_db=20.*(gain/0.3).log10();
+        assert!(error_db.abs()<0.05,"short-window bias changes common level: gain={gain} expected=0.3 error={error_db} dB");
     }
     #[test]
     fn current_reference_converges_independently_of_previous_song_sections() {
