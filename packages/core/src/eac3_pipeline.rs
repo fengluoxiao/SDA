@@ -647,6 +647,40 @@ mod tests {
         assert_eq!(object_gain_db(Some(0.0), true), i8::MIN);
     }
 
+    #[test]
+    fn oamd_updates_keep_resolved_pcm_offsets_and_ramps_on_the_output_timeline() {
+        // The parser has already resolved the 32-sample block factors. The
+        // pipeline must neither scale them again nor add sample_offset twice.
+        // Include a start beyond one 1536-sample AU and a nonzero output base.
+        let mut payload = oamd(vec![BedChannel::LowFrequencyEffects], 1);
+        payload.element_count = 1;
+        let offsets = [31, 63, 1535, 2047];
+        let ramps = [0, 512, 1536, 777];
+        payload.elements.push(eac3::OamdElement {
+            element_index: 1,
+            byte_length: 0,
+            kind: OamdElementKind::Object(eac3::OamdObjectElement {
+                sample_offset: 31,
+                block_updates: offsets.into_iter().zip(ramps).map(|(offset, ramp_duration)| {
+                    eac3::OamdBlockUpdate { offset, ramp_duration }
+                }).collect(),
+                object_blocks: vec![
+                    vec![eac3::OamdObjectBlock::default(); 4],
+                    vec![eac3::OamdObjectBlock { gain: Some(-3.0), ..Default::default() }; 4],
+                ],
+            }),
+        });
+        let base = 48_000 + 256 + 1217; // AU clock + EMDF offset + JOC latency.
+        let events = extract_events(&payload, base, 1);
+        assert_eq!(events.len(), offsets.len());
+        for ((event, offset), ramp) in events.iter().zip(offsets).zip(ramps) {
+            assert_eq!(event.id, 10);
+            assert_eq!(event.sample_pos, base + offset as u64);
+            assert_eq!(event.ramp_duration, ramp as u32);
+            assert_eq!(event.gain_db, -3.0);
+        }
+    }
+
     fn oamd(bed: Vec<BedChannel>, dynamic_objects: usize) -> OamdPayload {
         OamdPayload {
             trim: None,
