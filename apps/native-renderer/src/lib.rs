@@ -69,6 +69,8 @@ mod spatial_mode_transition_tests;
 mod front_presentation_tests;
 #[cfg(test)]
 mod spatial_contract_tests;
+#[cfg(test)]
+mod spatial_literature_audit;
 mod front_ear;
 pub mod convolution;
 pub mod reference_convolution;

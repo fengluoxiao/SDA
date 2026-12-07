@@ -321,6 +321,11 @@ impl BusRenderer {
     pub(super) fn presentation_active_for_diagnostics(&self)->bool {
         self.presentation.as_ref().is_some_and(|field|field.active())
     }
+    #[cfg(test)]
+    pub(super) fn isolate_presentation_for_audit(&mut self, early: bool, late: bool) {
+        self.presentation.as_mut().expect("enable presentation before isolation")
+            .isolate_for_audit(early, late);
+    }
     pub(super) fn add_envelopment(&mut self,sample:f32,route:&[f32;vbap::MAX_BUS_COUNT],frame:usize){
         if let Some(input)=self.envelopment_input.get_mut(frame){for(i,v)in input.iter_mut().enumerate(){*v+=sample*route[i];}}
     }

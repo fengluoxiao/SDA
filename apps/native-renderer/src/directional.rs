@@ -429,6 +429,8 @@ impl ContinuousSource {
     pub(crate) fn effective_route(&self) -> Option<Route> {
         self.pending.or(self.route)
     }
+    #[cfg(test)]
+    pub(crate) fn applied_route_for_audit(&self) -> Option<Route> { self.route }
 
     pub(crate) fn track_reflection_routes(&mut self) {
         self.reflection_routes.get_or_insert_with(|| vec![None;crate::convolution::DEFAULT_PARTITION]);

@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 1,
+  "date": "2026-12-07",
+  "codeBaseline": "3d3f88e6fbd8ec6421ae9dc96cb7b88565a6e36a",
+  "productionAudioPolicy": "1027 unchanged; all new native controls and investigations cfg(test)",
+  "holdout": {
+    "directions": 542,
+    "folds": 8,
+    "currentHighSdDb": {
+      "meanAbsolute": 1.5015886982759437,
+      "p95Absolute": 3.6538648237854896,
+      "maximumAbsolute": 5.876731622046942,
+      "worstDirection": [
+        80.0,
+        -30.0
+      ]
+    },
+    "nearestHighSdDb": {
+      "meanAbsolute": 2.5000235837643436,
+      "p95Absolute": 4.764077877435874,
+      "maximumAbsolute": 7.149785348327346,
+      "worstDirection": [
+        -90.0,
+        15.0
+      ]
+    },
+    "sourceHashesVerified": true
+  },
+  "pose": {
+    "cases": 18,
+    "maximumHeldDirectionRelativeError": 5.601509341471497e-07,
+    "maximumReturnedRelativeError": 0,
+    "timingScope": "Simulated pending clock, actual native applied route and PCM frame response; not physical headset latency"
+  },
+  "field": {
+    "renders": 216,
+    "metricCasesIncludingDifferences": 324,
+    "endOfRenderGuardGain": 1,
+    "maximumRecordedPeak": 0.005494702607393265
+  },
+  "checks": {
+    "distinctNativeTestsPassed": 28,
+    "relatedRegressionTestsPassed": 24,
+    "relatedRegressionTestsIgnored": 2,
+    "productionLibraryCheckPassed": true,
+    "iosSourceContractCheckPassed": true
+  },
+  "programmePcmPersisted": false,
+  "deviceListeningVerified": false,
+  "newPackageCreated": false,
+  "sourceSha256": {
+    "apps/native-renderer/src/spatial_literature_audit.rs": "b8175a62f480c9c3b947a4d0952a8ec06959ad2fbca2c51be4449c342563e4ae",
+    "apps/native-renderer/src/lib.rs": "acd89dd2ff1ad082b624711346cddee7a4ac05f2cf075f4fb0b0d1b204a21309",
+    "apps/native-renderer/src/directional.rs": "24ed041b5e6fab5c414e77ceb65d08fae8f23001e8e179d78132aa5b09923672",
+    "apps/native-renderer/src/spatial_presentation.rs": "d30be2e360ad28907cc1b7a63ea924b46d9eafd608f2e1fc205558097caf3a50",
+    "apps/native-renderer/src/bus_renderer.rs": "7b900d5373a071ff6ebb4220dc78bf9ea760de68612887aa715d187c7b921fad",
+    "scripts/audit-spatial-literature.py": "b682a3a3436d37118043b3b801c12f8ef36f23d288486a4681fbfa87f2177b80",
+    "scripts/test-ios-head-tracking.mjs": "812edd16b910418dc8c1091b4d1cedca580820a3c5eb4e29f59316333c02ed8f"
+  },
+  "localReceiptDirectory": "D:\\SDA\\output\\spatial-literature-validation-20261207",
+  "receiptSha256": {
+    "holdout-plan.json": "904c615d70731150b9348cf780e7ac18ec7fadfd4698eab864b573717ee84911",
+    "holdout.json": "d95e71919952bfbfea39656d8681f9b0af20e9d786b7bcc0bd5e6bb50575cff1",
+    "pose.json": "deb78d645d68e17be0301620bf3c8b61191dd8ca13fc03428ac2edeb9b3d7fc0",
+    "field.json": "13c50f4c460b5602f2caa9ffa2d04d9bab3af9644034eb992a6cc04d7fab3382",
+    "summary.json": "93016fa63951c8c654adca97061e742ef90e63873798754f8d75c9520ce9e153",
+    "holdout.log": "23030913b6d11a197c581b7f271a157f60b6ea941da6d45a1e2c26c1c3bfff94",
+    "pose.log": "fdb87cdbacf7eba7fb8f0d4712f21b425e441213f00cc5a491d580ca2bf18157",
+    "field.log": "e4cb5147dad8c6bd24836ea8435fe0838ea30c9f49675820c09d50c5a4c9b108",
+    "regressions.log": "a632e428fadc24bdacd04cb51e451c2aab0c0d8529d26629ff3ec3a66628b49b",
+    "production-check.log": "aa93410cb5d8ef3991c7406b180d740ccec0494362756daa2cc7c4b53d9aa29e",
+    "ios-head-contract.log": "b4849f35edcbda300d2d597bd8921103291f7da5bc998f2756d46a002852181a",
+    "final-format-check.log": "659df4aa64ead91995e5945f6b04f3e54a1cf3ebaf8aa3f33e7f6cf8788edffd"
+  }
+}

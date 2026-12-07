@@ -53,12 +53,16 @@ const headerEnd = ui.indexOf('const headerActions =', headerStart);
 assert.ok(headerStart >= 0 && headerEnd > headerStart, 'Shared head-tracking/settings actions must exist');
 assert.match(ui.slice(headerEnd), /\{sideActions\}/);
 const header = ui.slice(headerStart, headerEnd);
+const buttonStart = ui.indexOf('const headButton =');
+assert.ok(buttonStart >= 0 && buttonStart < headerStart, 'Shared head button must be defined before its dock');
+const button = ui.slice(buttonStart, headerStart);
+assert.match(header, /\{headButton\(\)\}/);
 assert.match(ui, /!sideNavigationActive && headerActions/);
 assert.match(ui, /testID="landscape-side-actions-dock"/);
-assert.match(header, /accessibilityRole="button"/);
-assert.match(header, /text: "关闭"/);
-assert.match(header, /p.setBinauralEnabled\?\.\(false\)/);
-assert.match(header, /<IOSHeadTrackingButton enabled=\{p.headTrackingEnabled\}/);
+assert.match(button, /accessibilityRole="button"/);
+assert.match(button, /text: "关闭"/);
+assert.match(button, /p.setBinauralEnabled\?\.\(false\)/);
+assert.match(button, /<IOSHeadTrackingButton enabled=\{p.headTrackingEnabled\}/);
 const settings = read('apps/mobile/src/IOSNativeSettings.tsx');
 assert.match(settings, /export function IOSHeadTrackingButton/);
 assert.match(settings, /<Menu label=\{image \|\| label\}/);
@@ -67,7 +71,7 @@ assert.match(settings, /selection=\{!spatialEnabled \? "off" : enabled \? "track
 assert.match(settings, /onSelect\(value === "tracking"\)/);
 assert.doesNotMatch(settings, /后台头追实验/);
 assert.match(settings.slice(settings.indexOf('export function IOSHeadTrackingButton')), /buttonStyle\(settingsButtonStyle\)/);
-assert.ok(header.indexOf('p.setHeadTracking') < header.indexOf('<IOSSettingsButton'));
+assert.ok(header.indexOf('{headButton()}') < header.indexOf('<IOSSettingsButton'));
 
 
 assert.match(tracking,/guard motionWatchdog == nil else/);

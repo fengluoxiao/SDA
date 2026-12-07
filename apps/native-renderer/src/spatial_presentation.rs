@@ -70,6 +70,8 @@ pub(crate) struct Field {
     pub minimum_gate: f32,
     late_filters: [crate::dsp::Biquad; B],
     clean_late_filter: crate::dsp::Biquad,
+    #[cfg(test)]
+    audit_components: (bool, bool),
 }
 impl Field {
     pub fn new(rate: u32, solver: &VbapSolver) -> Self {
@@ -91,6 +93,8 @@ impl Field {
             minimum_gate: 1.0,
             late_filters: [highpass; B],
             clean_late_filter: highpass,
+            #[cfg(test)]
+            audit_components: (true, true),
         };
         field.orient(solver, None);
         field
@@ -110,6 +114,10 @@ impl Field {
     }
     pub fn active(&self) -> bool {
         self.target || self.strength > 0.0
+    }
+    #[cfg(test)]
+    pub(crate) fn isolate_for_audit(&mut self, early: bool, late: bool) {
+        self.audit_components = (early, late);
     }
     pub fn orient(&mut self, solver: &VbapSolver, head: Option<[f32; 4]>) {
         if self.head == head && self.routes.len() == solver.bus_count() {
@@ -175,6 +183,8 @@ impl Field {
         }
         let mut active = false;
         for i in 0..self.routes.len() {
+            #[cfg(test)]
+            if !self.audit_components.0 { continue; }
             // The main kernel already contains its residual. Subtract the original
             // bed residual excitation and replace it with the protected delayed send.
             let correction = (early[i] - main[i] - reflections[i]) * s;
@@ -182,6 +192,8 @@ impl Field {
             active |= reflections[i] != 0.0;
         }
         for (world, route) in self.routes.iter().enumerate() {
+            #[cfg(test)]
+            if !self.audit_components.1 { continue; }
             let x = late[world] * 0.10 * s;
             for &(bus, gain) in route {
                 main[bus] += x * gain * levels[bus];
