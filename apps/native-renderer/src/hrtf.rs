@@ -75,6 +75,7 @@ pub struct Position {
 #[derive(Debug, Clone)]
 pub struct NativeHrtfSet {
     preparation_id: u64,
+    covariance_extent: bool,
     historical_interpolation: bool,
     mobile_direct_only: bool,
     spatial_cues: bool,
@@ -134,6 +135,7 @@ impl NativeHrtfSet {
         // Share immutable measurements and omit those large spectral copies.
         let snapshot = std::sync::Arc::new(Self {
             preparation_id: self.preparation_id,
+            covariance_extent: self.covariance_extent,
             historical_interpolation: self.historical_interpolation,
             mobile_direct_only: self.mobile_direct_only,
             spatial_cues: self.spatial_cues,
@@ -236,6 +238,7 @@ impl NativeHrtfSet {
         }
         Ok(Self {
             preparation_id: Self::next_preparation_id(),
+            covariance_extent: true,
             historical_interpolation: false,
             mobile_direct_only: false,
             spatial_cues: false,
@@ -454,6 +457,7 @@ impl NativeHrtfSet {
         }
         Ok(Self {
             preparation_id: Self::next_preparation_id(),
+            covariance_extent: true,
             historical_interpolation: manifest.processing.historical_interpolation,
             mobile_direct_only: manifest.processing.mobile_direct_only,
             spatial_cues: manifest.processing.spatial_cues,
@@ -590,7 +594,11 @@ impl NativeHrtfSet {
         // 10 ms is ample for the 1.5 kHz background pole to reach its explicit
         // 1e-20 zero threshold. The base includes alignment and bandlimited
         // fractional-delay support so shifted HRIR tails remain intact.
-        base + 127 + calibration + self.output_max_delay() + 480
+        let direct = base + 127;
+        let direct = if self.covariance_extent && self.uses_shared_measured_response() {
+            direct.max(crate::object_extent::TAPS)
+        } else { direct };
+        direct + calibration + self.output_max_delay() + 480
     }
     fn diffuse_reference(
         &self,
@@ -700,7 +708,22 @@ impl NativeHrtfSet {
         amounts: [f32; crate::vbap::MAX_BUS_COUNT],
         length: usize,
     ) -> Result<(Vec<f32>, Vec<f32>), String> {
-        let mut pair = self.directional_grid.footprint(&self.cache, direction);
+        let mut pair = if self.covariance_extent && self.uses_shared_measured_response()
+            && self.sample_rate == 48000 && direction.perceptual_width
+            && (direction.width > 0.0 || direction.height > 0.0)
+            && direction.diffuse == 0.0 && !direction.horizontal_only
+        {
+            let prepared = crate::object_extent::prepare(direction, |p| {
+                let relative=crate::spatial::adm_to_spherical(crate::spatial::head_relative_adm(p,direction.head));
+                let (l,r)=self.directional_grid.interpolate(&self.cache,relative.azimuth as f64,relative.elevation as f64);
+                [l,r]
+            });
+            // Keep the previous native footprint outside causal FIR support.
+            // This guard observes coefficients only, never programme samples.
+            if prepared.discarded_fraction.is_finite() && prepared.discarded_fraction <= 0.01 {
+                let [l,r]=prepared.pair;(l,r)
+            } else { self.directional_grid.footprint(&self.cache,direction) }
+        } else { self.directional_grid.footprint(&self.cache, direction) };
         let mut output = (vec![0.0; length], vec![0.0; length]);
         let norm = gains.iter().map(|g| g * g).sum::<f32>().sqrt();
         if norm < 1e-8 {
@@ -903,6 +926,12 @@ impl NativeHrtfSet {
 
     pub(crate) fn uses_shared_measured_response(&self) -> bool {
         self.subject_id.as_deref() == Some("apple-public-hrtfhq")
+    }
+
+    #[cfg(test)]
+    pub(crate) fn diagnostic_legacy_extent(&self) -> Self {
+        let mut set=self.clone();set.covariance_extent=false;
+        set.preparation_id=Self::next_preparation_id();set.speaker_prepared.clear();set.prepared.clear();set
     }
 
 

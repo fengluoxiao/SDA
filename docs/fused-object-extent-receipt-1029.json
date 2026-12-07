@@ -1,0 +1,572 @@
+{
+  "sourceParent": "b4ae8c6c1da5fac1a19ff1808daaf7e4cc38b034",
+  "testedSourceStage": "working tree before final commit; index blob hashes bind normalized sources",
+  "normalizedSourceSha256": {
+    "apps/mobile/app.json": "046c0e6c79325341d3e977458637dfddc7d03e9276ae90cc4efb1f2fe5cb0064",
+    "apps/native-renderer/src/hrtf.rs": "e7bf600be566b4dd9aa06f7a8284bf9c6f419900fecd23126839384c122a2a72",
+    "apps/native-renderer/src/lib.rs": "f9e57336d2ea698e5c9ac12c3ee67f5beff576f9a8b793b48b3ee28c3e40bab5",
+    "apps/native-renderer/src/object_extent.rs": "4739df2b0d289ca9baed1fcb7f8c9601ebd4ecaced7ad9de966a5744a9ab9d53",
+    "apps/native-renderer/src/object_extent_experiment.rs": "a4c0a0d70627530ae29e72b9a8af667320660323fbc202f6b090ad0348f5c49c",
+    "apps/native-renderer/src/object_independence_tests.rs": "5bbd31bb0329f9cc21d122edb62383a4ac5a051a7d1b959cbf6c794a2dd658b3",
+    "apps/native-renderer/src/short_extent_compensation.rs": "81a3d2c1d46086597d1961e69cdf324aa25f5759dc40cd0ffb10115d7bba6e56",
+    "docs/fused-object-extent-1029.md": "40c08bef3312af066d39fadcc3c39fdba67970ff2a23b456052fed2ada3bf822",
+    "scripts/record-ios-build.mjs": "e40c5a7ff638b107e664e146377cb073cc2ab2d06afd54abd5d5526bba6d4509",
+    "scripts/summarize-fused-object-extent.py": "ddc7d666d09eba7f6ead4685754a022751ce112280000acd64036700d5038688",
+    "scripts/summarize-short-extent-compensation.py": "636127830b0f43f24e553bc744442080d7e4c7c722365e2fd7948f0ec7e4fef1"
+  },
+  "workingTreeStaticAudit": {
+    "baseline": "b4ae8c6c1da5fac1a19ff1808daaf7e4cc38b034",
+    "algorithm": "native-covariance-extent-erb025-cap9-fused-v1",
+    "scenes": 62,
+    "groups": {
+      "selection": {
+        "scenes": 18,
+        "baselinePowerRmsDbMean": 2.2718344657267777,
+        "baselineCoherenceErrorMean": 0.41953673912337347,
+        "powerRmsDbMean": 0.457595424973828,
+        "coherenceErrorMean": 0.19875589515257422,
+        "powerRatioToBaseline": 0.20142111226727938,
+        "coherenceRatioToBaseline": 0.4737508699902583,
+        "worstPowerErrorIncreaseDb": 0.12197865968456045,
+        "worstCoherenceErrorIncrease": -0.09210977434417247,
+        "maximumAddedCentroidMs": 0.612205314002487,
+        "maximumAddedP05P95SpreadMs": 2.9583333333333335,
+        "maximumTailAfter20msFraction": 4.195596303420747e-05,
+        "maximumDiscardedCorrectionEnergyFraction": 0.0024552179132049682,
+        "maximumAbsLowBandItdChangeUs": 0.5995492293611671,
+        "gates": {
+          "meanPowerErrorAtLeast20PercentLower": true,
+          "meanCoherenceErrorAtLeast20PercentLower": true,
+          "noScenePowerRegressionOverHalfDb": true,
+          "noSceneCoherenceRegressionOver005": true,
+          "centroidDelayWithin3p5msIncludingFixedDelay": true,
+          "transientSpreadIncreaseWithin5ms": true,
+          "tailAfter20msAtMostHalfPercent": true
+        },
+        "additionalChecks": {
+          "finiteCorrectionLossAtMostOnePercent": true,
+          "lowBandItdChangeAtMost5us": true
+        }
+      },
+      "reusedValidation": {
+        "scenes": 12,
+        "baselinePowerRmsDbMean": 1.1829085864946103,
+        "baselineCoherenceErrorMean": 0.5824137312163036,
+        "powerRmsDbMean": 0.6191094576407715,
+        "coherenceErrorMean": 0.28332374553390033,
+        "powerRatioToBaseline": 0.5233789531238578,
+        "coherenceRatioToBaseline": 0.4864647420695448,
+        "worstPowerErrorIncreaseDb": 0.04952600567744714,
+        "worstCoherenceErrorIncrease": -0.24693088809109975,
+        "maximumAddedCentroidMs": 0.6660766695930298,
+        "maximumAddedP05P95SpreadMs": 3.104166666666667,
+        "maximumTailAfter20msFraction": 4.060689599034696e-05,
+        "maximumDiscardedCorrectionEnergyFraction": 0.0016018126012544236,
+        "maximumAbsLowBandItdChangeUs": 1.0570066734322972,
+        "gates": {
+          "meanPowerErrorAtLeast20PercentLower": true,
+          "meanCoherenceErrorAtLeast20PercentLower": true,
+          "noScenePowerRegressionOverHalfDb": true,
+          "noSceneCoherenceRegressionOver005": true,
+          "centroidDelayWithin3p5msIncludingFixedDelay": true,
+          "transientSpreadIncreaseWithin5ms": true,
+          "tailAfter20msAtMostHalfPercent": true
+        },
+        "additionalChecks": {
+          "finiteCorrectionLossAtMostOnePercent": true,
+          "lowBandItdChangeAtMost5us": true
+        }
+      },
+      "priorFreshValidation": {
+        "scenes": 16,
+        "baselinePowerRmsDbMean": 5.165452361027453,
+        "baselineCoherenceErrorMean": 0.4536833146719433,
+        "powerRmsDbMean": 0.29887421602077063,
+        "coherenceErrorMean": 0.1909066948246548,
+        "powerRatioToBaseline": 0.0578602211639257,
+        "coherenceRatioToBaseline": 0.42079284966144,
+        "worstPowerErrorIncreaseDb": -3.828428170462134,
+        "worstCoherenceErrorIncrease": -0.17208243215702695,
+        "maximumAddedCentroidMs": 0.6800277560855355,
+        "maximumAddedP05P95SpreadMs": 3.0416666666666665,
+        "maximumTailAfter20msFraction": 0.0002292161974353816,
+        "maximumDiscardedCorrectionEnergyFraction": 0.0011587144551131081,
+        "maximumAbsLowBandItdChangeUs": 0.713590600305031,
+        "gates": {
+          "meanPowerErrorAtLeast20PercentLower": true,
+          "meanCoherenceErrorAtLeast20PercentLower": true,
+          "noScenePowerRegressionOverHalfDb": true,
+          "noSceneCoherenceRegressionOver005": true,
+          "centroidDelayWithin3p5msIncludingFixedDelay": true,
+          "transientSpreadIncreaseWithin5ms": true,
+          "tailAfter20msAtMostHalfPercent": true
+        },
+        "additionalChecks": {
+          "finiteCorrectionLossAtMostOnePercent": true,
+          "lowBandItdChangeAtMost5us": true
+        }
+      },
+      "freshValidation": {
+        "scenes": 16,
+        "baselinePowerRmsDbMean": 4.533495200177743,
+        "baselineCoherenceErrorMean": 0.514944618481497,
+        "powerRmsDbMean": 0.3164793206852079,
+        "coherenceErrorMean": 0.2097422914057989,
+        "powerRatioToBaseline": 0.06980912225798756,
+        "coherenceRatioToBaseline": 0.4073103861621099,
+        "worstPowerErrorIncreaseDb": -0.9711152925784935,
+        "worstCoherenceErrorIncrease": -0.13668748099030403,
+        "maximumAddedCentroidMs": 0.8088002358043243,
+        "maximumAddedP05P95SpreadMs": 3.25,
+        "maximumTailAfter20msFraction": 6.0340905110851084e-05,
+        "maximumDiscardedCorrectionEnergyFraction": 0.0024793469089008507,
+        "maximumAbsLowBandItdChangeUs": 1.0448488864780368,
+        "gates": {
+          "meanPowerErrorAtLeast20PercentLower": true,
+          "meanCoherenceErrorAtLeast20PercentLower": true,
+          "noScenePowerRegressionOverHalfDb": true,
+          "noSceneCoherenceRegressionOver005": true,
+          "centroidDelayWithin3p5msIncludingFixedDelay": true,
+          "transientSpreadIncreaseWithin5ms": true,
+          "tailAfter20msAtMostHalfPercent": true
+        },
+        "additionalChecks": {
+          "finiteCorrectionLossAtMostOnePercent": true,
+          "lowBandItdChangeAtMost5us": true
+        }
+      },
+      "all": {
+        "scenes": 62,
+        "baselinePowerRmsDbMean": 3.3914691032306523,
+        "baselineCoherenceErrorMean": 0.48449472595599047,
+        "powerRmsDbMean": 0.41147883433086807,
+        "coherenceErrorMean": 0.2159334651425871,
+        "powerRatioToBaseline": 0.12132760812678516,
+        "coherenceRatioToBaseline": 0.44568795814343215,
+        "worstPowerErrorIncreaseDb": 0.12197865968456045,
+        "worstCoherenceErrorIncrease": -0.09210977434417247,
+        "maximumAddedCentroidMs": 0.8088002358043243,
+        "maximumAddedP05P95SpreadMs": 3.25,
+        "maximumTailAfter20msFraction": 0.0002292161974353816,
+        "maximumDiscardedCorrectionEnergyFraction": 0.0024793469089008507,
+        "maximumAbsLowBandItdChangeUs": 1.0570066734322972,
+        "gates": {
+          "meanPowerErrorAtLeast20PercentLower": true,
+          "meanCoherenceErrorAtLeast20PercentLower": true,
+          "noScenePowerRegressionOverHalfDb": true,
+          "noSceneCoherenceRegressionOver005": true,
+          "centroidDelayWithin3p5msIncludingFixedDelay": true,
+          "transientSpreadIncreaseWithin5ms": true,
+          "tailAfter20msAtMostHalfPercent": true
+        },
+        "additionalChecks": {
+          "finiteCorrectionLossAtMostOnePercent": true,
+          "lowBandItdChangeAtMost5us": true
+        }
+      }
+    },
+    "passed": true,
+    "coefficientTaps": 1536,
+    "prototypeDelayRemovedSamples": 128,
+    "extraRuntimeDelaySamples": 0,
+    "nativeIntegrationMaximumRelativeError": 1.3676336539246356e-06,
+    "rawSha256": "eecf37f7981a87d106724300d5edb081383755bd55d3e7d9e6fc485ec517c3a4",
+    "sources": {
+      "apps/native-renderer/src/object_extent.rs": "4739df2b0d289ca9baed1fcb7f8c9601ebd4ecaced7ad9de966a5744a9ab9d53",
+      "apps/native-renderer/src/hrtf.rs": "41ed1260732d8d714df91408ef79e6ab1eed71fd22a4343cc1db4bbcdb641721",
+      "apps/native-renderer/src/short_extent_compensation.rs": "81a3d2c1d46086597d1961e69cdf324aa25f5759dc40cd0ffb10115d7bba6e56"
+    },
+    "deviceListeningVerified": false,
+    "referenceIsUncorrelatedSubsourceModel": true
+  },
+  "recipeSelection": {
+    "chosen": "erb025-cap9",
+    "selectionScenes": 18,
+    "validationExcludedFromSelection": true,
+    "priorControlsVerifiedUnchanged": true,
+    "previousReceiptSha256": "9a0f4cbc80c0aa0651aab534b9dcc8f5c1cbeadb969d778a24d7b0fc45db9570",
+    "variants": [
+      {
+        "name": "erb025-cap3",
+        "selection": {
+          "scenes": 18,
+          "baselinePowerRmsDbMean": 2.2718344657267777,
+          "baselineCoherenceErrorMean": 0.41953673912337347,
+          "powerRmsDbMean": 1.1621310449516222,
+          "coherenceErrorMean": 0.18905865914790984,
+          "powerRatioToBaseline": 0.5115386100896429,
+          "coherenceRatioToBaseline": 0.450636717878272,
+          "worstPowerErrorIncreaseDb": 1.284988304923304,
+          "worstCoherenceErrorIncrease": -0.09225352512685758,
+          "maximumAddedCentroidMs": 3.2990826797538566,
+          "maximumAddedP05P95SpreadMs": 2.958333333333334,
+          "maximumTailAfter20msFraction": 8.640716330619713e-06,
+          "maximumDiscardedCorrectionEnergyFraction": 8.610015836766389e-05,
+          "maximumAbsLowBandItdChangeUs": 0.1275562640936567,
+          "gates": {
+            "meanPowerErrorAtLeast20PercentLower": true,
+            "meanCoherenceErrorAtLeast20PercentLower": true,
+            "noScenePowerRegressionOverHalfDb": false,
+            "noSceneCoherenceRegressionOver005": true,
+            "centroidDelayWithin3p5msIncludingFixedDelay": true,
+            "transientSpreadIncreaseWithin5ms": true,
+            "tailAfter20msAtMostHalfPercent": true
+          },
+          "additionalChecks": {
+            "finiteCorrectionLossAtMostOnePercent": true,
+            "lowBandItdChangeAtMost5us": true
+          }
+        }
+      },
+      {
+        "name": "erb025-cap6",
+        "selection": {
+          "scenes": 18,
+          "baselinePowerRmsDbMean": 2.2718344657267777,
+          "baselineCoherenceErrorMean": 0.41953673912337347,
+          "powerRmsDbMean": 0.6611393797663698,
+          "coherenceErrorMean": 0.19541874120206706,
+          "powerRatioToBaseline": 0.29101564825272874,
+          "coherenceRatioToBaseline": 0.46579649165028225,
+          "worstPowerErrorIncreaseDb": 0.5090640074008403,
+          "worstCoherenceErrorIncrease": -0.09211023327845075,
+          "maximumAddedCentroidMs": 3.285626918126312,
+          "maximumAddedP05P95SpreadMs": 2.916666666666666,
+          "maximumTailAfter20msFraction": 3.010592012039823e-05,
+          "maximumDiscardedCorrectionEnergyFraction": 0.0002950614388912989,
+          "maximumAbsLowBandItdChangeUs": 0.44795286855871713,
+          "gates": {
+            "meanPowerErrorAtLeast20PercentLower": true,
+            "meanCoherenceErrorAtLeast20PercentLower": true,
+            "noScenePowerRegressionOverHalfDb": false,
+            "noSceneCoherenceRegressionOver005": true,
+            "centroidDelayWithin3p5msIncludingFixedDelay": true,
+            "transientSpreadIncreaseWithin5ms": true,
+            "tailAfter20msAtMostHalfPercent": true
+          },
+          "additionalChecks": {
+            "finiteCorrectionLossAtMostOnePercent": true,
+            "lowBandItdChangeAtMost5us": true
+          }
+        }
+      },
+      {
+        "name": "erb025-cap9",
+        "selection": {
+          "scenes": 18,
+          "baselinePowerRmsDbMean": 2.2718344657267777,
+          "baselineCoherenceErrorMean": 0.41953673912337347,
+          "powerRmsDbMean": 0.4110293167272466,
+          "coherenceErrorMean": 0.1979837864756705,
+          "powerRatioToBaseline": 0.18092397264329516,
+          "coherenceRatioToBaseline": 0.4719104860503034,
+          "worstPowerErrorIncreaseDb": -0.0053155756236411555,
+          "worstCoherenceErrorIncrease": -0.09242114641950955,
+          "maximumAddedCentroidMs": 3.2702626736361027,
+          "maximumAddedP05P95SpreadMs": 2.958333333333334,
+          "maximumTailAfter20msFraction": 4.942201426102165e-05,
+          "maximumDiscardedCorrectionEnergyFraction": 0.0008260720315501236,
+          "maximumAbsLowBandItdChangeUs": 0.5083896735577839,
+          "gates": {
+            "meanPowerErrorAtLeast20PercentLower": true,
+            "meanCoherenceErrorAtLeast20PercentLower": true,
+            "noScenePowerRegressionOverHalfDb": true,
+            "noSceneCoherenceRegressionOver005": true,
+            "centroidDelayWithin3p5msIncludingFixedDelay": true,
+            "transientSpreadIncreaseWithin5ms": true,
+            "tailAfter20msAtMostHalfPercent": true
+          },
+          "additionalChecks": {
+            "finiteCorrectionLossAtMostOnePercent": true,
+            "lowBandItdChangeAtMost5us": true
+          }
+        }
+      },
+      {
+        "name": "erb050-cap3",
+        "selection": {
+          "scenes": 18,
+          "baselinePowerRmsDbMean": 2.2718344657267777,
+          "baselineCoherenceErrorMean": 0.41953673912337347,
+          "powerRmsDbMean": 1.1418023902965528,
+          "coherenceErrorMean": 0.18192913391321947,
+          "powerRatioToBaseline": 0.5025904869047232,
+          "coherenceRatioToBaseline": 0.4336429135940808,
+          "worstPowerErrorIncreaseDb": 1.2789073889527158,
+          "worstCoherenceErrorIncrease": -0.0948453260072234,
+          "maximumAddedCentroidMs": 3.3395659697434934,
+          "maximumAddedP05P95SpreadMs": 2.958333333333334,
+          "maximumTailAfter20msFraction": 3.289252379980546e-06,
+          "maximumDiscardedCorrectionEnergyFraction": 1.8769433650083937e-05,
+          "maximumAbsLowBandItdChangeUs": 0.12109717966778469,
+          "gates": {
+            "meanPowerErrorAtLeast20PercentLower": true,
+            "meanCoherenceErrorAtLeast20PercentLower": true,
+            "noScenePowerRegressionOverHalfDb": false,
+            "noSceneCoherenceRegressionOver005": true,
+            "centroidDelayWithin3p5msIncludingFixedDelay": true,
+            "transientSpreadIncreaseWithin5ms": true,
+            "tailAfter20msAtMostHalfPercent": true
+          },
+          "additionalChecks": {
+            "finiteCorrectionLossAtMostOnePercent": true,
+            "lowBandItdChangeAtMost5us": true
+          }
+        }
+      },
+      {
+        "name": "erb050-cap6",
+        "selection": {
+          "scenes": 18,
+          "baselinePowerRmsDbMean": 2.2718344657267777,
+          "baselineCoherenceErrorMean": 0.41953673912337347,
+          "powerRmsDbMean": 0.7077651964085357,
+          "coherenceErrorMean": 0.18751782530281705,
+          "powerRatioToBaseline": 0.311539069895269,
+          "coherenceRatioToBaseline": 0.4469640148670592,
+          "worstPowerErrorIncreaseDb": 0.5455916218779728,
+          "worstCoherenceErrorIncrease": -0.0940311993895927,
+          "maximumAddedCentroidMs": 3.3564804449187453,
+          "maximumAddedP05P95SpreadMs": 2.958333333333334,
+          "maximumTailAfter20msFraction": 7.870250382122507e-06,
+          "maximumDiscardedCorrectionEnergyFraction": 0.00010293804942955395,
+          "maximumAbsLowBandItdChangeUs": 0.2495396617966636,
+          "gates": {
+            "meanPowerErrorAtLeast20PercentLower": true,
+            "meanCoherenceErrorAtLeast20PercentLower": true,
+            "noScenePowerRegressionOverHalfDb": false,
+            "noSceneCoherenceRegressionOver005": true,
+            "centroidDelayWithin3p5msIncludingFixedDelay": true,
+            "transientSpreadIncreaseWithin5ms": true,
+            "tailAfter20msAtMostHalfPercent": true
+          },
+          "additionalChecks": {
+            "finiteCorrectionLossAtMostOnePercent": true,
+            "lowBandItdChangeAtMost5us": true
+          }
+        }
+      },
+      {
+        "name": "erb050-cap9",
+        "selection": {
+          "scenes": 18,
+          "baselinePowerRmsDbMean": 2.2718344657267777,
+          "baselineCoherenceErrorMean": 0.41953673912337347,
+          "powerRmsDbMean": 0.5499428253304576,
+          "coherenceErrorMean": 0.18968994604357925,
+          "powerRatioToBaseline": 0.24206993670840649,
+          "coherenceRatioToBaseline": 0.4521414416290178,
+          "worstPowerErrorIncreaseDb": 0.08987661027650584,
+          "worstCoherenceErrorIncrease": -0.09407737480115505,
+          "maximumAddedCentroidMs": 3.370210458225032,
+          "maximumAddedP05P95SpreadMs": 3.0,
+          "maximumTailAfter20msFraction": 1.6019779837121413e-05,
+          "maximumDiscardedCorrectionEnergyFraction": 0.00025742806648892236,
+          "maximumAbsLowBandItdChangeUs": 0.24564163578337647,
+          "gates": {
+            "meanPowerErrorAtLeast20PercentLower": true,
+            "meanCoherenceErrorAtLeast20PercentLower": true,
+            "noScenePowerRegressionOverHalfDb": true,
+            "noSceneCoherenceRegressionOver005": true,
+            "centroidDelayWithin3p5msIncludingFixedDelay": true,
+            "transientSpreadIncreaseWithin5ms": true,
+            "tailAfter20msAtMostHalfPercent": true
+          },
+          "additionalChecks": {
+            "finiteCorrectionLossAtMostOnePercent": true,
+            "lowBandItdChangeAtMost5us": true
+          }
+        }
+      },
+      {
+        "name": "erb100-cap3",
+        "selection": {
+          "scenes": 18,
+          "baselinePowerRmsDbMean": 2.2718344657267777,
+          "baselineCoherenceErrorMean": 0.41953673912337347,
+          "powerRmsDbMean": 1.1597146019733058,
+          "coherenceErrorMean": 0.17199441665865056,
+          "powerRatioToBaseline": 0.51047495733907,
+          "coherenceRatioToBaseline": 0.4099627055738545,
+          "worstPowerErrorIncreaseDb": 1.3151094042843192,
+          "worstCoherenceErrorIncrease": -0.09637582999461372,
+          "maximumAddedCentroidMs": 3.351414112768024,
+          "maximumAddedP05P95SpreadMs": 3.0,
+          "maximumTailAfter20msFraction": 2.3216866384799396e-06,
+          "maximumDiscardedCorrectionEnergyFraction": 4.931571407090462e-06,
+          "maximumAbsLowBandItdChangeUs": 0.06582045787723385,
+          "gates": {
+            "meanPowerErrorAtLeast20PercentLower": true,
+            "meanCoherenceErrorAtLeast20PercentLower": true,
+            "noScenePowerRegressionOverHalfDb": false,
+            "noSceneCoherenceRegressionOver005": true,
+            "centroidDelayWithin3p5msIncludingFixedDelay": true,
+            "transientSpreadIncreaseWithin5ms": true,
+            "tailAfter20msAtMostHalfPercent": true
+          },
+          "additionalChecks": {
+            "finiteCorrectionLossAtMostOnePercent": true,
+            "lowBandItdChangeAtMost5us": true
+          }
+        }
+      },
+      {
+        "name": "erb100-cap6",
+        "selection": {
+          "scenes": 18,
+          "baselinePowerRmsDbMean": 2.2718344657267777,
+          "baselineCoherenceErrorMean": 0.41953673912337347,
+          "powerRmsDbMean": 0.821993292027482,
+          "coherenceErrorMean": 0.17576312424061433,
+          "powerRatioToBaseline": 0.3618191837601688,
+          "coherenceRatioToBaseline": 0.4189457271557987,
+          "worstPowerErrorIncreaseDb": 0.6584065156842487,
+          "worstCoherenceErrorIncrease": -0.09606430060428706,
+          "maximumAddedCentroidMs": 3.3768150734593445,
+          "maximumAddedP05P95SpreadMs": 3.083333333333334,
+          "maximumTailAfter20msFraction": 2.8368541800805055e-06,
+          "maximumDiscardedCorrectionEnergyFraction": 2.198404129464559e-05,
+          "maximumAbsLowBandItdChangeUs": 0.07190960722167643,
+          "gates": {
+            "meanPowerErrorAtLeast20PercentLower": true,
+            "meanCoherenceErrorAtLeast20PercentLower": true,
+            "noScenePowerRegressionOverHalfDb": false,
+            "noSceneCoherenceRegressionOver005": true,
+            "centroidDelayWithin3p5msIncludingFixedDelay": true,
+            "transientSpreadIncreaseWithin5ms": true,
+            "tailAfter20msAtMostHalfPercent": true
+          },
+          "additionalChecks": {
+            "finiteCorrectionLossAtMostOnePercent": true,
+            "lowBandItdChangeAtMost5us": true
+          }
+        }
+      }
+    ]
+  },
+  "regression": {
+    "passed": 643,
+    "failed": 6,
+    "ignored": 59,
+    "allFailuresReproducedBeforeChange": true,
+    "baselineControl": {
+      "baseline": "b4ae8c6c1da5fac1a19ff1808daaf7e4cc38b034",
+      "sameReleaseProfile": true,
+      "results": [
+        {
+          "name": "authored::scene_tests::exported_upmix_matches_live_renderer_across_output_layouts",
+          "exitCode": 101,
+          "baselineFailed": true,
+          "messages": [
+            "layout=5.1 spatial=true volume=false max difference=0.00034547807"
+          ]
+        },
+        {
+          "name": "protocol::head_tracking_audio_tests::head_tracking_with_spatial_and_programme_balance_does_not_leave_a_timbre_change_after_return",
+          "exitCode": 101,
+          "baselineFailed": true,
+          "messages": [
+            "spatial/programme controls retained a head-turn timbre change: 1.0944330477461257"
+          ]
+        },
+        {
+          "name": "rear_motion_tests::rear_motion_preserves_routes_and_ear_cues_in_both_mixers",
+          "exitCode": 101,
+          "baselineFailed": true,
+          "messages": [
+            "rear body lost -0.7228587810327283dB at 250Hz, t=1.2: 7.1.4"
+          ]
+        },
+        {
+          "name": "rear_motion_tests::sony_lower_beds_keep_negative_height_and_separate_rendered_signals",
+          "exitCode": 101,
+          "baselineFailed": true,
+          "messages": [
+            "spatial balance thinned lower bed LowerFrontLeft: -0.5169678392986612dB"
+          ]
+        },
+        {
+          "name": "spatial_layer::tests::moving_correlated_objects_sum_without_extra_loss_in_accepted_preset",
+          "exitCode": 101,
+          "baselineFailed": true,
+          "messages": [
+            "unexpected nonlinear loss: slow=false, error=0.000058656413"
+          ]
+        },
+        {
+          "name": "spatial_mode_transition_tests::off_to_fixed_uses_already_warm_objects_without_new_pcm_or_source_replacement",
+          "exitCode": 101,
+          "baselineFailed": true,
+          "messages": [
+            "cold/incorrect spatial transition slow=false: 0.000059599195"
+          ]
+        }
+      ],
+      "allSixReproduced": true
+    }
+  },
+  "hostPerformance": [
+    {
+      "checksum": 0.9587864279747009,
+      "maxMs": 4.1783,
+      "name": "legacy",
+      "p50Ms": 0.5814,
+      "p95Ms": 1.9202,
+      "samples": 160
+    },
+    {
+      "checksum": 0.5143445134162903,
+      "maxMs": 3.871,
+      "name": "fused",
+      "p50Ms": 1.2323,
+      "p95Ms": 2.762,
+      "samples": 160
+    },
+    {
+      "blockBudgetMs": 21.333333333333332,
+      "includesFilterPreparationAndTransitionAndConvolution": true,
+      "maxMs": 7.4826,
+      "name": "fused-8-moving-objects",
+      "objects": 8,
+      "p50Ms": 3.9739,
+      "p95Ms": 6.194800000000001,
+      "samples": 56
+    },
+    {
+      "blockBudgetMs": 21.333333333333332,
+      "includesFilterPreparationAndTransitionAndConvolution": true,
+      "maxMs": 19.32,
+      "name": "fused-16-moving-objects",
+      "objects": 16,
+      "p50Ms": 9.5252,
+      "p95Ms": 15.5815,
+      "samples": 56
+    }
+  ],
+  "productionCheckPassed": true,
+  "localToolchain": "rustc 1.98.0 x86_64-pc-windows-msvc",
+  "releaseProfileOverrides": {
+    "lto": false,
+    "codegenUnits": 16
+  },
+  "logSha256": {
+    "final-measured-release.log": "139499ee685995bbf3991e8d615fb014c5e40e3f01d9a3a62fd4aa430460d4af",
+    "native-regression.log": "15b30b7c43c417c2c5509268595a25cd2c53299fa1b411367e964f7fe2822a76",
+    "baseline-build.log": "0662dc6666f795407a47bf8d78598419221630d1e2068e59c1974bb78ed6ceab",
+    "baseline-failures.log": "78089beeec4847ef7515362030f8ec5310e410b9642fa1bdae4ef456ef170f8f",
+    "performance.log": "e92ec2ce87b59a9e96ddaddf38f454e388d17332f4a11e14c4152602b8299190",
+    "production-check.log": "28b210b4fb15c64b050dea14f64aee18a464499c6a8b4d0e4c338f0d7272676b"
+  },
+  "testExecutableSha256": "352eaed5502c49c0ef14956a5ba597a195527ab67cf90d60c47a3bc0f94de7a1",
+  "scope": "native post-decode rendering, measured HRTF coefficients and generated synthetic PCM; no uploaded user music",
+  "targetBuildNumber": "1029",
+  "deviceListeningVerified": false,
+  "iPhoneCallbackTimingVerified": false,
+  "packaging": {
+    "entry": "ios-shared-cache.yml",
+    "executionRef": "master",
+    "scope": "package-only",
+    "sourceRef": "pushed immutable commit containing this receipt",
+    "testsExecutedDuringPackaging": false
+  }
+}

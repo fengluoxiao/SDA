@@ -49,7 +49,7 @@
       },
       "supportsTablet": true,
       "icon": "./assets/app-icon.png",
-      "buildNumber": "1028"
+      "buildNumber": "1029"
     },
     "android": {
       "package": "app.sda.mobile",

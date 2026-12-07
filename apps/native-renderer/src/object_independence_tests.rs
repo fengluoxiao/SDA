@@ -103,10 +103,19 @@ fn render(
     only: Option<usize>,
     chunk: usize,
 ) -> (Vec<f32>, Value) {
+    render_policy(set,layout,codec,fast,extended,signal,only,chunk,false)
+}
+
+fn render_policy(set:&hrtf::NativeHrtfSet,layout:vbap::LayoutId,codec:&str,fast:bool,
+    extended:bool,signal:Signal,only:Option<usize>,chunk:usize,dry_extent:bool)->(Vec<f32>,Value) {
     let mut e = engine(set, layout, codec, fast, extended);
     for index in 0..SOURCES {
         if only.is_some_and(|selected| index != selected) { continue; }
         let mut s = source(index, extended);
+        if dry_extent {
+            s.diffuse=0.0;
+            for event in s.spatial_events.values_mut(){event.diffuse=0.0;}
+        }
         s.samples.write(0, 0, &pcm(index, signal));
         let key = format!("obj:{}", 100 + index * 7);
         e.sources.insert(key.clone(), s);
@@ -128,6 +137,28 @@ fn render(
     let tail_energy = out[14_336 * 2..].iter().map(|v| f64::from(*v).powi(2)).sum::<f64>();
     (out, json!({"peak":peak,"tailEnergy":tail_energy,"sourceMajorBlocks":e.fast_object_blocks,
         "routeUpdates":e.route_update_count,"clock":e.sample_pos}))
+}
+
+#[test]
+fn fused_shared_extent_is_independent_through_native_mixers_and_codec_labels() {
+    let manifest=std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/hrtf/apple-hrtfhq-v1/hrtf-dense/hrtf-set.json");
+    let set=hrtf::NativeHrtfSet::load_calibrated(&manifest).unwrap();
+    for layout in [vbap::LayoutId::Dolby7_1_4,vbap::LayoutId::Sony360Ra13] {
+        let mut oracle=vec![0.0;FRAMES*2];
+        for index in 0..ACTIVE {
+            let (solo,_)=render_policy(&set,layout,"adm",false,true,Signal::Independent,Some(index),257,true);
+            for (total,value)in oracle.iter_mut().zip(solo){*total+=value;}
+        }
+        for (codec,fast,chunk)in [("adm",false,173),("eac3",true,1024),("truehd",true,257),
+            ("mpegh",true,1024),("av3a",true,257),("ac4",true,173),("iamf",true,257),("dts",true,1024),("sdar",true,257)] {
+            let (actual,state)=render_policy(&set,layout,codec,fast,true,Signal::Independent,None,chunk,true);
+            assert_eq!(state["sourceMajorBlocks"].as_u64().unwrap()>0,fast);
+            let error=compare(&actual,&oracle);
+            assert!(error["maximumAbsoluteError"].as_f64().unwrap()<2e-6,"{codec}: {error}");
+            assert!(error["relativeRmsError"].as_f64().unwrap()<1e-4,"{codec}: {error}");
+        }
+    }
 }
 
 fn compare(a: &[f32], b: &[f32]) -> Value {

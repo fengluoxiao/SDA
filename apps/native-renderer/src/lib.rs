@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 
 
 const PROTOCOL: u32 = 7;
+pub const OBJECT_EXTENT_ALGORITHM: &str = object_extent::ALGORITHM;
 const MAX_SOURCES: usize = 128;
 const HIGH_DENSITY_ADM_OBJECTS: usize = 64;
 const MAX_PENDING_SAMPLES: usize = 480_000; // 10 s @ 48 kHz per source.
@@ -93,6 +94,7 @@ mod filter_preparation;
 mod audio_executor;
 pub mod direct_renderer;
 pub mod directional;
+mod object_extent;
 mod triangle_support;
 pub mod dsp;
 pub mod plain_downmix;

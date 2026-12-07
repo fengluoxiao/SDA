@@ -13,6 +13,9 @@ const IMPULSE_FRAMES: usize = 16_384;
 type Pair = [Vec<f32>; 2];
 type Spectrum = [Vec<C>; 2];
 
+#[path = "short_extent_compensation.rs"]
+mod short_compensation;
+
 #[derive(Clone, Copy, Default)]
 struct Covariance { left: f64, right: f64, cross: C }
 
@@ -106,6 +109,7 @@ struct Model {
 
 impl Model {
     fn prepare(set: &NativeHrtfSet, d: Direction) -> Self {
+        let set = &set.diagnostic_legacy_extent();
         assert!(d.diffuse == 0.0 && !d.horizontal_only);
         let solver = vbap::VbapSolver::with_layout(vbap::LayoutId::Dolby7_1_4);
         let pair = |direction: Direction| {
