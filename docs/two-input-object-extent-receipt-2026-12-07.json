@@ -1,0 +1,264 @@
+{
+  "baseline": "3adf48a82104af7c26ff54380719f48c40deb903",
+  "scope": "Test-only independently designed two-input covariance factorization, inspired by extended-source research; not a paper reproduction. Reference is nine uncorrelated point sub-sources using the existing footprint geometry. Independent-input and mono-derived allpass results are separate. Native impulse rendering; no user audio or playback integration. Band coherence is not IACC or perceived width.",
+  "sceneCount": 30,
+  "nativeMonoComparisons": 90,
+  "fixedAdditionalFilterDelayMs": 2.6666666666666665,
+  "filterTapsPerPath": 2048,
+  "baselineMetrics": {
+    "selection": {
+      "scenes": 18,
+      "powerRmsDbMean": 2.2718344657267777,
+      "coherenceErrorMean": 0.41953673912337347
+    },
+    "validation": {
+      "scenes": 12,
+      "powerRmsDbMean": 1.1829085864946103,
+      "coherenceErrorMean": 0.5824137312163036
+    },
+    "all": {
+      "scenes": 30,
+      "powerRmsDbMean": 1.8362641140339107,
+      "coherenceErrorMean": 0.4846875359605455
+    }
+  },
+  "finiteFilterRealization": {
+    "maximumDiscardedEnergyFraction": 2.6932051220824717e-05,
+    "independentInputsPowerRmsDbMean": 0.0013295969903812654,
+    "independentInputsCoherenceErrorMean": 6.515602363660575e-05,
+    "maximumFactorRelativeError": 1.0885351742375535e-15
+  },
+  "variants": [
+    {
+      "delays": [
+        23,
+        71
+      ],
+      "groups": {
+        "selection": {
+          "powerRmsDbMean": 2.0626273894431537,
+          "coherenceErrorMean": 0.153856738875064,
+          "powerRatioToBaseline": 0.907912711317769,
+          "coherenceRatioToBaseline": 0.3667300727858764,
+          "worstPowerErrorIncreaseDb": 2.3618763885639176,
+          "worstCoherenceErrorIncrease": -0.09761115392956998,
+          "maximumAddedCentroidMs": 3.330561107097391,
+          "maximumAddedP05P95SpreadMs": 2.916666666666666,
+          "maximumTailAfter20msFraction": 2.138110757859162e-06,
+          "gates": {
+            "meanPowerErrorAtLeast20PercentLower": false,
+            "meanCoherenceErrorAtLeast20PercentLower": true,
+            "noScenePowerRegressionOverHalfDb": false,
+            "noSceneCoherenceRegressionOver005": true,
+            "centroidDelayWithin3p5msIncludingFixedDelay": true,
+            "transientSpreadIncreaseWithin5ms": true,
+            "tailAfter20msAtMostHalfPercent": true
+          }
+        },
+        "validation": {
+          "powerRmsDbMean": 2.6813185827931054,
+          "coherenceErrorMean": 0.21856474882616683,
+          "powerRatioToBaseline": 2.266716645230238,
+          "coherenceRatioToBaseline": 0.3752740313483332,
+          "worstPowerErrorIncreaseDb": 2.3874040368694907,
+          "worstCoherenceErrorIncrease": -0.3066624107735245,
+          "maximumAddedCentroidMs": 3.3614884346974065,
+          "maximumAddedP05P95SpreadMs": 2.875000000000001,
+          "maximumTailAfter20msFraction": 1.9533862250587474e-06,
+          "gates": {
+            "meanPowerErrorAtLeast20PercentLower": false,
+            "meanCoherenceErrorAtLeast20PercentLower": true,
+            "noScenePowerRegressionOverHalfDb": false,
+            "noSceneCoherenceRegressionOver005": true,
+            "centroidDelayWithin3p5msIncludingFixedDelay": true,
+            "transientSpreadIncreaseWithin5ms": true,
+            "tailAfter20msAtMostHalfPercent": true
+          }
+        },
+        "all": {
+          "powerRmsDbMean": 2.310103866783135,
+          "coherenceErrorMean": 0.17973994285550512,
+          "powerRatioToBaseline": 1.2580455333891438,
+          "coherenceRatioToBaseline": 0.370836734019371,
+          "worstPowerErrorIncreaseDb": 2.3874040368694907,
+          "worstCoherenceErrorIncrease": -0.09761115392956998,
+          "maximumAddedCentroidMs": 3.3614884346974065,
+          "maximumAddedP05P95SpreadMs": 2.916666666666666,
+          "maximumTailAfter20msFraction": 2.138110757859162e-06,
+          "gates": {
+            "meanPowerErrorAtLeast20PercentLower": false,
+            "meanCoherenceErrorAtLeast20PercentLower": true,
+            "noScenePowerRegressionOverHalfDb": false,
+            "noSceneCoherenceRegressionOver005": true,
+            "centroidDelayWithin3p5msIncludingFixedDelay": true,
+            "transientSpreadIncreaseWithin5ms": true,
+            "tailAfter20msAtMostHalfPercent": true
+          }
+        }
+      }
+    },
+    {
+      "delays": [
+        71,
+        197
+      ],
+      "groups": {
+        "selection": {
+          "powerRmsDbMean": 1.1007761341933007,
+          "coherenceErrorMean": 0.06421514567231962,
+          "powerRatioToBaseline": 0.4845318401493454,
+          "coherenceRatioToBaseline": 0.15306203172217492,
+          "worstPowerErrorIncreaseDb": 0.624032458971567,
+          "worstCoherenceErrorIncrease": -0.0994562581312404,
+          "maximumAddedCentroidMs": 4.543231789250729,
+          "maximumAddedP05P95SpreadMs": 9.395833333333332,
+          "maximumTailAfter20msFraction": 0.010150681994870311,
+          "gates": {
+            "meanPowerErrorAtLeast20PercentLower": true,
+            "meanCoherenceErrorAtLeast20PercentLower": true,
+            "noScenePowerRegressionOverHalfDb": false,
+            "noSceneCoherenceRegressionOver005": true,
+            "centroidDelayWithin3p5msIncludingFixedDelay": false,
+            "transientSpreadIncreaseWithin5ms": false,
+            "tailAfter20msAtMostHalfPercent": false
+          }
+        },
+        "validation": {
+          "powerRmsDbMean": 1.377104829281693,
+          "coherenceErrorMean": 0.08571222923017414,
+          "powerRatioToBaseline": 1.164168427724882,
+          "coherenceRatioToBaseline": 0.14716725351096047,
+          "worstPowerErrorIncreaseDb": 0.6922634224306433,
+          "worstCoherenceErrorIncrease": -0.4076380889117949,
+          "maximumAddedCentroidMs": 4.644901553099075,
+          "maximumAddedP05P95SpreadMs": 9.4375,
+          "maximumTailAfter20msFraction": 0.00889305690716157,
+          "gates": {
+            "meanPowerErrorAtLeast20PercentLower": false,
+            "meanCoherenceErrorAtLeast20PercentLower": true,
+            "noScenePowerRegressionOverHalfDb": false,
+            "noSceneCoherenceRegressionOver005": true,
+            "centroidDelayWithin3p5msIncludingFixedDelay": false,
+            "transientSpreadIncreaseWithin5ms": false,
+            "tailAfter20msAtMostHalfPercent": false
+          }
+        },
+        "all": {
+          "powerRmsDbMean": 1.2113076122286577,
+          "coherenceErrorMean": 0.07281397909546143,
+          "powerRatioToBaseline": 0.6596587075742897,
+          "coherenceRatioToBaseline": 0.1502287013656333,
+          "worstPowerErrorIncreaseDb": 0.6922634224306433,
+          "worstCoherenceErrorIncrease": -0.0994562581312404,
+          "maximumAddedCentroidMs": 4.644901553099075,
+          "maximumAddedP05P95SpreadMs": 9.4375,
+          "maximumTailAfter20msFraction": 0.010150681994870311,
+          "gates": {
+            "meanPowerErrorAtLeast20PercentLower": true,
+            "meanCoherenceErrorAtLeast20PercentLower": true,
+            "noScenePowerRegressionOverHalfDb": false,
+            "noSceneCoherenceRegressionOver005": true,
+            "centroidDelayWithin3p5msIncludingFixedDelay": false,
+            "transientSpreadIncreaseWithin5ms": false,
+            "tailAfter20msAtMostHalfPercent": false
+          }
+        }
+      }
+    },
+    {
+      "delays": [
+        149,
+        379
+      ],
+      "groups": {
+        "selection": {
+          "powerRmsDbMean": 0.8195968816377588,
+          "coherenceErrorMean": 0.042041364221639906,
+          "powerRatioToBaseline": 0.36076434881251934,
+          "coherenceRatioToBaseline": 0.10020901699690422,
+          "worstPowerErrorIncreaseDb": 0.10671534635685676,
+          "worstCoherenceErrorIncrease": -0.11334373041247314,
+          "maximumAddedCentroidMs": 6.369862579816541,
+          "maximumAddedP05P95SpreadMs": 18.666666666666668,
+          "maximumTailAfter20msFraction": 0.09711959237632103,
+          "gates": {
+            "meanPowerErrorAtLeast20PercentLower": true,
+            "meanCoherenceErrorAtLeast20PercentLower": true,
+            "noScenePowerRegressionOverHalfDb": true,
+            "noSceneCoherenceRegressionOver005": true,
+            "centroidDelayWithin3p5msIncludingFixedDelay": false,
+            "transientSpreadIncreaseWithin5ms": false,
+            "tailAfter20msAtMostHalfPercent": false
+          }
+        },
+        "validation": {
+          "powerRmsDbMean": 1.0067610298166259,
+          "coherenceErrorMean": 0.055570875421288135,
+          "powerRatioToBaseline": 0.8510894597527828,
+          "coherenceRatioToBaseline": 0.09541477551573999,
+          "worstPowerErrorIncreaseDb": 0.16327142595199906,
+          "worstCoherenceErrorIncrease": -0.43802301582260067,
+          "maximumAddedCentroidMs": 6.591797293787831,
+          "maximumAddedP05P95SpreadMs": 18.645833333333336,
+          "maximumTailAfter20msFraction": 0.10300116863538444,
+          "gates": {
+            "meanPowerErrorAtLeast20PercentLower": false,
+            "meanCoherenceErrorAtLeast20PercentLower": true,
+            "noScenePowerRegressionOverHalfDb": true,
+            "noSceneCoherenceRegressionOver005": true,
+            "centroidDelayWithin3p5msIncludingFixedDelay": false,
+            "transientSpreadIncreaseWithin5ms": false,
+            "tailAfter20msAtMostHalfPercent": false
+          }
+        },
+        "all": {
+          "powerRmsDbMean": 0.8944625409093057,
+          "coherenceErrorMean": 0.047453168701499196,
+          "powerRatioToBaseline": 0.487109960965445,
+          "coherenceRatioToBaseline": 0.09790466059222529,
+          "worstPowerErrorIncreaseDb": 0.16327142595199906,
+          "worstCoherenceErrorIncrease": -0.11334373041247314,
+          "maximumAddedCentroidMs": 6.591797293787831,
+          "maximumAddedP05P95SpreadMs": 18.666666666666668,
+          "maximumTailAfter20msFraction": 0.10300116863538444,
+          "gates": {
+            "meanPowerErrorAtLeast20PercentLower": true,
+            "meanCoherenceErrorAtLeast20PercentLower": true,
+            "noScenePowerRegressionOverHalfDb": true,
+            "noSceneCoherenceRegressionOver005": true,
+            "centroidDelayWithin3p5msIncludingFixedDelay": false,
+            "transientSpreadIncreaseWithin5ms": false,
+            "tailAfter20msAtMostHalfPercent": false
+          }
+        }
+      }
+    }
+  ],
+  "chosenOnSelectionDirections": [
+    149,
+    379
+  ],
+  "eligibleForStaticAuditionUnderDeclaredGates": false,
+  "productionEnabled": false,
+  "movingObjectsAndHeadTrackingVerified": false,
+  "deviceListeningVerified": false,
+  "rawSha256": "cf01da16ba17abe19324e4dff9c0ced573ecde9da45ec82baeceb897cd2beed7",
+  "testSourceSha256": "987717cec7a989c4e561a4557ea1db8c9e2ce49e74968cc7ca3de3077bd99c4d",
+  "manifestSha256": "a88388c9af5c91d54c84a254904ee47722b8ca4d4176f06f1552d182eb10ba31",
+  "tests": {
+    "ordinaryPassed": 5,
+    "explicitMeasuredPassed": 1,
+    "failed": 0,
+    "productionCheckPassed": true
+  },
+  "maximumNativeAnalyticRelativeError": 2.1206333261310476e-07,
+  "files": {
+    "contracts.log": "68b1595887b1a43f62a84283406115627f78d1a0ba333be10e455374ec3d8fed",
+    "measured.log": "53911a2042cc6505b7ce1118629a39d9f415d9ca80cc679fb6ae4165030040fb",
+    "production-check.log": "4a01dfe9c3cf0194116c63dd7b65db6fccc18cc15ac9d38f5ab968e9a1d311bc"
+  },
+  "testExecutableSha256": "b604bedf655d1bdaca6d0068c5702d8a98f446c9dfae7ee9bcf348f185745eaf",
+  "summarizerSha256": "9007a7d2f32d0110c6669aaab07a7a10d0b106528f8182b5d567d71917c0eecf",
+  "measuredDirections": 542,
+  "dryAssetAggregateSha256": "94e0133c62a516e728df1767552205c2c4818de0df12cfdb57b21c18d00af728"
+}

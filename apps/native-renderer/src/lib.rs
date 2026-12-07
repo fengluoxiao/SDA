@@ -72,6 +72,8 @@ mod spatial_contract_tests;
 #[cfg(test)]
 mod object_independence_tests;
 #[cfg(test)]
+mod object_extent_experiment;
+#[cfg(test)]
 mod spatial_literature_audit;
 mod front_ear;
 pub mod convolution;
