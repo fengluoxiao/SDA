@@ -130,3 +130,114 @@ fn rear_candidate_engine_callback_head_pose_and_layouts() {
         else {assert!(a.iter().zip(&base).any(|(a,b)|(a-b).abs()>1e-5),"candidate was not applied in {} {mode}",layout.as_str());}
     }
 }
+
+/// Explicit investigation against assets extracted from a shipped IPA. Compare
+/// the callback output with measured dry responses plus the separate reflection
+/// buses, including the >=8-source execution path. Never reads programme audio.
+#[test]
+#[ignore = "requires SDA_SHARED_PROFILE_MANIFEST and SDA_PACKAGED_HRTF_REPORT"]
+fn packaged_hrtf_impulses_match_measured_direct_plus_reflection_buses() {
+    let path = manifest();
+    let report = std::path::PathBuf::from(std::env::var_os("SDA_PACKAGED_HRTF_REPORT").unwrap());
+    assert!(!report.exists(), "preserve previous investigation receipts");
+    let set = hrtf::NativeHrtfSet::load_calibrated(&path).unwrap();
+    assert_eq!(set.subject_id.as_deref(), Some("apple-public-hrtfhq"));
+    assert_eq!(set.simulation_shape().0, 542);
+    const IMPULSE: usize = 12288;
+    const FRAMES: usize = 24576;
+    const AMPLITUDE: f32 = 0.005;
+    let preamp = 10_f32.powf(-12. / 20.);
+    let mut rows = Vec::new();
+    for (az, el) in [(10_f64, 0_f64), (-90., 45.), (-180., -30.), (0., 90.)] {
+        assert!(set.has_exact_measurement(az, el));
+        for direct in [false, true] {
+            let mut previous: Option<Vec<f32>> = None;
+            for count in [1, 15] {
+                let mut e = Engine::new(48000, 2);
+                e.replace_hrtf(set.clone(), 0.).unwrap();
+                e.set_spatial_enhancement(false).unwrap();
+                e.set_spatial_balance(false);
+                e.set_direct_objects(direct).unwrap();
+                e.set_directional_hrtf(direct);
+                e.set_program_codec("eac3".into());
+                e.set_master_preamp_db(-12.).unwrap();
+                e.direct_mix = if direct { 1. } else { 0. };
+                e.output_active = true;
+                e.paused = false;
+                let (a, b) = (az.to_radians(), el.to_radians());
+                let p = [(-a.sin()*b.cos()) as f32, (a.cos()*b.cos()) as f32, b.sin() as f32];
+                for i in 0..count {
+                    let id = format!("packaged-hrtf-synthetic-{i}");
+                    let mut source = Source {kind:SourceKind::Object,position:p,gain:1.,target_gain:1.,
+                        availability:1.,availability_target:1.,..Default::default()};
+                    let mut input = vec![0.; FRAMES];
+                    input[IMPULSE] = AMPLITUDE / count as f32;
+                    source.samples.write(0,0,&input);
+                    e.sources.insert(id.clone(),source);
+                    e.route_source_now(&id,0).unwrap();
+                }
+                let active = e.active_hrtf_set.as_ref().unwrap();
+                assert!(active.spatial_cues_active());
+                let gains = e.vbap.pan(p,0.);
+                let sky = el > f64::from(e.vbap.highest_elevation()) + 0.5;
+                let directional = direct || sky;
+                // For measured directions, the prepared measurement is an
+                // independent target for the continuous interpolation path.
+                let mut expected = if directional {
+                    let ir = set.nearest(az,el).unwrap();
+                    let n = ir.dry.len()/2;
+                    (ir.dry[..n].to_vec(),ir.dry[n..].to_vec())
+                } else { (Vec::new(),Vec::new()) };
+                for (i,s) in vbap::speakers(e.layout).iter().enumerate() {
+                    let wet = active.mixed_speaker(s.name,e.layout.as_str(),s.azimuth as f64,s.elevation as f64,e.hrtf_wet_weight).unwrap();
+                    let dry = active.mixed_speaker(s.name,e.layout.as_str(),s.azimuth as f64,s.elevation as f64,0.).unwrap();
+                    for (out,w,d) in [(&mut expected.0,&wet.0,&dry.0),(&mut expected.1,&wet.1,&dry.1)] {
+                        out.resize(out.len().max(w.len()).max(d.len()),0.);
+                        for k in 0..out.len() {
+                            let sample = w.get(k).copied().unwrap_or(0.);
+                            let residual = if directional { sample - d.get(k).copied().unwrap_or(0.) } else { sample };
+                            out[k] += residual*gains[i];
+                        }
+                    }
+                }
+                let mut actual = vec![0.; FRAMES*2];
+                // Unequal host callbacks; the 15-source case crosses the
+                // separate native batch path with the same total input.
+                for start in (0..FRAMES).step_by(384) {
+                    e.render_into(&mut actual[start*2..(start+384).min(FRAMES)*2],2);
+                }
+                assert!(actual.iter().all(|v|v.is_finite()));
+                assert_eq!(e.peak_guard.diagnostic_gain(),1.);
+                let peak = |v:&[f32]|v.iter().enumerate().max_by(|a,b|a.1.abs().total_cmp(&b.1.abs())).unwrap().0;
+                let left:Vec<_> = actual.chunks_exact(2).map(|p|p[0]/(AMPLITUDE*preamp)).collect();
+                let right:Vec<_> = actual.chunks_exact(2).map(|p|p[1]/(AMPLITUDE*preamp)).collect();
+                let delay = peak(&left) as isize - IMPULSE as isize - peak(&expected.0) as isize;
+                assert!((0..4096).contains(&delay));
+                let (mut maximum,mut error,mut power) = (0_f32,0_f64,0_f64);
+                for (rendered,target) in [(&left,&expected.0),(&right,&expected.1)] {
+                    for (i,v) in rendered.iter().enumerate() {
+                        let at = i as isize - IMPULSE as isize - delay;
+                        let want = if at>=0 {target.get(at as usize).copied().unwrap_or(0.)} else {0.};
+                        maximum = maximum.max((v-want).abs());
+                        error += f64::from(v-want).powi(2);
+                        power += f64::from(want).powi(2);
+                    }
+                }
+                let relative = (error/power).sqrt();
+                let split_error = previous.as_ref().map(|single| single.iter().zip(&actual)
+                    .map(|(a,b)|(a-b).abs()).fold(0_f32,f32::max));
+                rows.push(serde_json::json!({"azimuth":az,"elevation":el,"requestedDirect":direct,
+                    "objects":count,"dolbyAutoSkyFallback":!direct&&sky,"effectiveWet":e.hrtf_wet_weight,
+                    "latencySamples":delay,"maximumFilterError":maximum,"relativeRmsError":relative,
+                    "splitMaxPcmError":split_error,"guardGain":e.peak_guard.diagnostic_gain()}));
+                assert!(maximum<1e-4 && relative<1e-4,"{az}/{el} direct={direct} count={count}: max={maximum} relative={relative}");
+                if let Some(error) = split_error { assert!(error<1e-7,"source split changes transfer: {error}"); }
+                previous = Some(actual);
+            }
+        }
+    }
+    std::fs::write(report,serde_json::to_vec_pretty(&serde_json::json!({
+        "scope":"Host native synthetic transfer with packaged Apple HRTFHQ; spatial enhancement and programme balance disabled to isolate filters; fixed shared-depth/reference residual remains active. Not a device listening or acoustic correctness test.",
+        "manifest":path,"songAudioRead":false,"pcmPersisted":false,"cases":rows
+    })).unwrap()).unwrap();
+}
