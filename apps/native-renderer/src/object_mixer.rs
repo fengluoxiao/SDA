@@ -458,18 +458,21 @@ fn mix_source(
         }
         let cue_gain = source.motion_cues.next([source.position[0],source.position[1]*source.dolby_y_scale,source.position[2]], at, ctx.sample_rate, ctx.bundled_cues);
         let input = sample * ROOM_SPEAKER_REFERENCE_GAIN * mix;
+        let reflection_position=source.render_position();
         let continuous = source.continuous.as_mut().unwrap();
         if block_index == 0 {
             continuous.occlusion_targets = source.occlusion_targets;
         }
         continuous.frames[block_index].input = input;
         continuous.frames[block_index].near = source.near_target;
-        let reflection_sample = if input != 0.0 {
+        let reflection_sample = if input != 0.0 || continuous.tracks_reflection_routes() {
             // Near sources sit outside the reverberant field: fade their room
             // contribution as they close in (mirror of the general path).
             let proximity_dry = crate::near_field::reflection_gain(
-                source.render_position(), source.distance_m, source.distance_infinite,
+                reflection_position, source.distance_m, source.distance_infinite,
                 crate::near_field::Settings { enabled: ctx.near_active, ..ctx.near_field });
+            let route=std::array::from_fn(|bus|source.bus_gains[bus]*levels[bus]);
+            continuous.record_reflection_route(block_index,&route,proximity_dry*cue_gain);
             input * proximity_dry * cue_gain
         } else {
             0.0

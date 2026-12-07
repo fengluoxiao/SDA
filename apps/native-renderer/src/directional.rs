@@ -384,6 +384,9 @@ pub struct ContinuousSource {
     // Sample-major hot storage: the mixer reads the previous output and writes
     // excitation/near targets together, avoiding five distant cache lines per object.
     pub frames: [Frame; crate::convolution::DEFAULT_PARTITION],
+    // Only front candidates allocate this bounded control history. It stores
+    // the actual reflection transfer of each excitation, never song PCM.
+    reflection_routes: Option<Vec<Option<[f32;crate::vbap::MAX_BUS_COUNT]>>>,
     input: [f32; crate::convolution::DEFAULT_PARTITION],
     left: [f32; crate::convolution::DEFAULT_PARTITION],
     right: [f32; crate::convolution::DEFAULT_PARTITION],
@@ -414,6 +417,7 @@ impl ContinuousSource {
             occlusion: Default::default(),
             input: [0.0; crate::convolution::DEFAULT_PARTITION],
             frames: [Frame::default(); crate::convolution::DEFAULT_PARTITION],
+            reflection_routes: None,
             left: [0.0; crate::convolution::DEFAULT_PARTITION],
             right: [0.0; crate::convolution::DEFAULT_PARTITION],
         };
@@ -424,6 +428,17 @@ impl ContinuousSource {
     }
     pub(crate) fn effective_route(&self) -> Option<Route> {
         self.pending.or(self.route)
+    }
+
+    pub(crate) fn track_reflection_routes(&mut self) {
+        self.reflection_routes.get_or_insert_with(|| vec![None;crate::convolution::DEFAULT_PARTITION]);
+    }
+    pub(crate) fn tracks_reflection_routes(&self)->bool {self.reflection_routes.is_some()}
+    pub(crate) fn record_reflection_route(&mut self,frame:usize,gains:&[f32;crate::vbap::MAX_BUS_COUNT],weight:f32) {
+        if let Some(routes)=&mut self.reflection_routes {routes[frame]=Some(gains.map(|gain|gain*weight));}
+    }
+    pub(crate) fn reflection_route(&self,frame:usize)->Option<[f32;crate::vbap::MAX_BUS_COUNT]> {
+        self.reflection_routes.as_ref().and_then(|routes|routes[frame])
     }
 
     pub fn schedule(
@@ -558,6 +573,7 @@ impl ContinuousSource {
             frame.near = [1.0; 2];
         }
         self.occlusion_targets = [1.0; 2];
+        if let Some(routes)=&mut self.reflection_routes {routes.fill(None);}
         self.route_age_blocks = self.route_age_blocks.saturating_add(1);
     }
     fn update_prepared_route(&mut self, set: &crate::hrtf::NativeHrtfSet) -> Result<(), String> {

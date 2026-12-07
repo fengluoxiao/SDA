@@ -324,6 +324,10 @@ impl BusRenderer {
     pub(super) fn add_envelopment(&mut self,sample:f32,route:&[f32;vbap::MAX_BUS_COUNT],frame:usize){
         if let Some(input)=self.envelopment_input.get_mut(frame){for(i,v)in input.iter_mut().enumerate(){*v+=sample*route[i];}}
     }
+    #[cfg(test)]
+    pub(super) fn reflection_input_for_test(&self, frame:usize)->[f32;vbap::MAX_BUS_COUNT] {
+        std::array::from_fn(|i|self.reflections.get(i).map_or(0.,|bus|bus.input[frame]))
+    }
     pub(super) fn process_presentation_frame(&mut self,frame:usize,head:Option<[f32;4]>,solver:&vbap::VbapSolver,levels:&[f32;vbap::MAX_BUS_COUNT]){
         debug_assert_eq!(solver.layout(),self.layout);
         if self.uses_legacy_presentation_order() {

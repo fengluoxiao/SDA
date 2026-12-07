@@ -53,6 +53,8 @@ pub(crate) struct FrontCommon {
     presence_rate: u32,
     #[cfg(any(test, feature = "pcm-diagnostic"))]
     legacy_reference_window: bool,
+    #[cfg(any(test, feature = "pcm-diagnostic"))]
+    legacy_reflection_routes: bool,
 }
 impl Default for FrontCommon {
     fn default() -> Self {
@@ -78,6 +80,8 @@ impl Default for FrontCommon {
             presence_rate: 0,
             #[cfg(any(test, feature = "pcm-diagnostic"))]
             legacy_reference_window: false,
+            #[cfg(any(test, feature = "pcm-diagnostic"))]
+            legacy_reflection_routes: false,
         }
     }
 }
@@ -394,6 +398,17 @@ pub fn audit_reference_meter(path: &str) -> Result<serde_json::Value,String> {
 }
 
 impl FrontCommon {
+    pub(crate) fn prepare_reflection_tracking(&self,sources:&mut HashMap<String,Source>,block_end:u64) {
+        if !self.enabled && self.mix==0. {return;}
+        let front=|p:[f32;3]|p[1]>0.1 && p[2].abs()<0.05;
+        for source in sources.values_mut() {
+            if source.kind==SourceKind::Object && (front(source.position)
+                || source.motion.as_ref().is_some_and(|event|front(event.position))
+                || source.spatial_events.range(..block_end).any(|(_,event)|front(event.position))) {
+                if let Some(continuous)=&mut source.continuous {continuous.track_reflection_routes();}
+            }
+        }
+    }
     pub fn reset(&mut self) {
         let enabled = self.enabled;
         let grouped = self.grouped;
@@ -401,6 +416,8 @@ impl FrontCommon {
         let preserve_group_motion = self.preserve_group_motion;
         #[cfg(any(test, feature = "pcm-diagnostic"))]
         let legacy_reference_window = self.legacy_reference_window;
+        #[cfg(any(test, feature = "pcm-diagnostic"))]
+        let legacy_reflection_routes = self.legacy_reflection_routes;
         let mut presence = self.presence;
         if let Some(filter) = &mut presence {
             filter.reset();
@@ -416,6 +433,8 @@ impl FrontCommon {
             preserve_group_motion,
             #[cfg(any(test, feature = "pcm-diagnostic"))]
             legacy_reference_window,
+            #[cfg(any(test, feature = "pcm-diagnostic"))]
+            legacy_reflection_routes,
             presence,
             split,
             presence_db,
@@ -446,6 +465,8 @@ impl FrontCommon {
     pub(crate) fn diagnostic_mix(&self) -> f32 { self.mix }
     #[cfg(any(test, feature = "pcm-diagnostic"))]
     pub(crate) fn use_legacy_reference_for_diagnostics(&mut self) {self.legacy_reference_window=true;}
+    #[cfg(any(test, feature = "pcm-diagnostic"))]
+    pub(crate) fn use_legacy_reflection_routes_for_diagnostics(&mut self) {self.legacy_reflection_routes=true;}
     pub(crate) fn presence_db(&self) -> f32 {
         self.presence_db
     }
@@ -594,6 +615,9 @@ impl FrontCommon {
             .unwrap_or(self.gain);
         let left_ids = left_ids.clone();
         let right_ids = right_ids.clone();
+        let recorded_reflections=true;
+        #[cfg(any(test, feature = "pcm-diagnostic"))]
+        let recorded_reflections=recorded_reflections&&!self.legacy_reflection_routes;
         let center = self.center.as_mut().unwrap();
         center.schedule(
             center_route.0,
@@ -638,8 +662,17 @@ impl FrontCommon {
             // Replace rather than add another reverberant excitation. These
             // canonical front points all have unit proximity-room weighting.
             if mid != 0.0 {
-                bus.add_reflections(-mid, &lroute.2, i);
-                bus.add_reflections(-mid, &rroute.2, i);
+                if recorded_reflections {
+                    for (ids,fallback) in [(&left_ids,&lroute.2),(&right_ids,&rroute.2)] {
+                        for id in ids {
+                            let route=sources[id].continuous.as_ref().unwrap().reflection_route(i).unwrap_or(*fallback);
+                            bus.add_reflections(-mid/ids.len()as f32,&route,i);
+                        }
+                    }
+                } else {
+                    bus.add_reflections(-mid,&lroute.2,i);
+                    bus.add_reflections(-mid,&rroute.2,i);
+                }
                 bus.add_reflections(mid * self.gain, &center_gains, i);
             }
         }
@@ -673,6 +706,50 @@ mod tests {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../assets/hrtf/apple-hrtfhq-v1/hrtf-dense/hrtf-set.json");
         hrtf::NativeHrtfSet::load_calibrated(&path).unwrap()
+    }
+    #[test]
+    fn common_reflection_replacement_uses_the_route_of_each_input_sample() {
+        let set=held_front_set();
+        let solver=vbap::VbapSolver::new();
+        let mut sources=HashMap::from([
+            ("left".into(),held_front_source(&set,-1.,1.)),
+            ("right".into(),held_front_source(&set,1.,1.)),
+        ]);
+        for source in sources.values_mut() {
+            for frame in &mut source.continuous.as_mut().unwrap().frames {frame.input=0.;}
+        }
+        let mut bank=bus_renderer::BusRenderer::new(&set,&solver,0.).unwrap();
+        let mut common=FrontCommon{enabled:true,grouped:true,..Default::default()};
+        common.prepare(&mut sources,&set,&mut bank,solver.layout(),&solver,None,Default::default(),true);
+        assert_eq!(common.mix,1.);
+        bank.begin_block();
+        let start=[solver.pan([-1.,1.,0.],0.),solver.pan([1.,1.,0.],0.)];
+        let end=[solver.pan([-1.,-0.2,0.],0.),solver.pan([1.,-0.2,0.],0.)];
+        let center=solver.pan([0.,1.,0.],0.);
+        let mut split=CommonBandSplit::new(48000);
+        let mut expected=Vec::new();
+        for i in 0..crate::convolution::DEFAULT_PARTITION {
+            let x=(i as f32*0.173).sin()*0.01;
+            let mix=i as f32/(crate::convolution::DEFAULT_PARTITION-1)as f32;
+            let routes:[[_;vbap::MAX_BUS_COUNT];2]=std::array::from_fn(|side|
+                std::array::from_fn(|bus|start[side][bus]+(end[side][bus]-start[side][bus])*mix));
+            let weights=[0.6+mix*0.4,1.-mix*0.2];
+            for (side,id) in ["left","right"].iter().enumerate() {
+                let source=sources.get_mut(*id).unwrap().continuous.as_mut().unwrap();
+                source.track_reflection_routes();
+                source.frames[i].input=x;
+                source.record_reflection_route(i,&routes[side],weights[side]);
+                bank.add_reflections(x*weights[side],&routes[side],i);
+            }
+            let high=split.high(x);
+            expected.push(std::array::from_fn::<_,{vbap::MAX_BUS_COUNT},_>(|bus|
+                (x-high)*(routes[0][bus]*weights[0]+routes[1][bus]*weights[1])+high*common.gain*center[bus]));
+        }
+        common.prepare(&mut sources,&set,&mut bank,solver.layout(),&solver,None,Default::default(),true);
+        let error=expected.iter().enumerate().flat_map(|(i,reference)|
+            bank.reflection_input_for_test(i).into_iter().zip(reference).map(|(a,b)|(a-b).abs()))
+            .fold(0f32,f32::max);
+        assert!(error<1e-7,"common reflection removal used one route for a moving block: {error}");
     }
     #[test]
     fn stationary_front_reacquires_after_subdegree_hrtf_hold_and_reset() {
@@ -1010,6 +1087,41 @@ mod tests {
             }
         }
         e
+    }
+    #[test]
+    fn both_mixers_capture_actual_head_turn_routes_and_clear_them_at_the_block_boundary() {
+        for extras in [0,8] {
+            let mut e=grouped_engine("eac3",false,true,extras);
+            e.replace_hrtf(held_front_set(),0.).unwrap();
+            e.render_into(&mut vec![0.;4096*2],2);
+            assert_eq!(e.front_common.mix,1.);
+            let angle=20f32.to_radians()/2.;
+            e.head_pose=Some([0.,0.,angle.sin(),angle.cos()]);e.pose_route_base=e.head_pose;
+            let ids:Vec<_>=e.sources.keys().cloned().collect();
+            for id in &ids {e.route_source_now(id,1024).unwrap();}
+            let expected:Vec<_>=ids.iter().filter(|id|e.sources[*id].position[1]>0.)
+                .map(|id|(id.clone(),e.sources[id].bus_gains,e.sources[id].bus_steps)).collect();
+            e.render_into(&mut vec![0.;173*2],2);
+            for (id,mut route,steps) in expected {
+                let source=&e.sources[&id];
+                assert_eq!(source.fast_mixed,extras>0,"fixture did not cover the expected mixer");
+                let continuous=source.continuous.as_ref().unwrap();
+                for frame in 0..173 {
+                    let actual=continuous.reflection_route(frame).expect("missing accepted sample route");
+                    assert!(actual.iter().zip(route).all(|(a,b)|(a-b).abs()<1e-6),"wrong route at {frame}, {id}");
+                    for (gain,step) in route.iter_mut().zip(steps) {*gain+=step;}
+                }
+                let first=continuous.reflection_route(0).unwrap();
+                let last=continuous.reflection_route(172).unwrap();
+                assert!(first.iter().zip(last).any(|(a,b)|(a-b).abs()>1e-3),"fixture route did not change");
+            }
+            e.render_into(&mut vec![0.;(1024-173)*2],2);
+            for source in e.sources.values().filter(|source|source.position[1]>0.) {
+                assert!(source.continuous.as_ref().unwrap().reflection_route(0).is_none(),"previous block controls leaked");
+            }
+            assert!(e.sources.values().filter(|source|source.position[1]<0.)
+                .all(|source|!source.continuous.as_ref().unwrap().tracks_reflection_routes()),"rear sources allocated front controls");
+        }
     }
     #[test]
     fn grouped_front_is_invariant_to_co_located_object_splitting_in_both_mixers() {

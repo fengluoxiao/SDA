@@ -128,6 +128,8 @@ pub fn run_joc_scene_stage_ablation() {
     let manifest = std::path::PathBuf::from(std::env::var_os("SDA_SHARED_PROFILE_MANIFEST").unwrap());
     let report = std::path::PathBuf::from(std::env::var_os("SDA_SCENE_STAGE_REPORT").unwrap());
     assert!(!report.exists());
+    let head_turns=std::env::var("SDA_SCENE_HEAD_TURNS").as_deref()==Ok("1");
+    let route_only=std::env::var("SDA_SCENE_ROUTE_ONLY").as_deref()==Ok("1");
     let original = hrtf::NativeHrtfSet::load_calibrated(&manifest).unwrap();
     assert_eq!(original.subject_id.as_deref(),Some("apple-public-hrtfhq"));
     let mut records=Vec::new();
@@ -169,7 +171,8 @@ pub fn run_joc_scene_stage_ablation() {
         let mut baseline=None;
         let mut default=None;
         let mut variants=Vec::new();
-        for mode in ["baseline","default","default-slow","legacy-reference","legacy-order","legacy-pipeline","without-front-common","without-detail","without-field","without-residual"] {
+        for mode in ["baseline","default","default-slow","legacy-routes","legacy-reference","legacy-order","legacy-pipeline","without-front-common","without-detail","without-field","without-residual"]
+            .into_iter().filter(|mode|!route_only||matches!(*mode,"baseline"|"default"|"default-slow"|"legacy-routes")) {
             let mut set=original.clone();
             if mode=="without-residual" {set=set.diagnostic_without_spatial_residual();}
             let mut e=Engine::new(48000,2);
@@ -180,6 +183,7 @@ pub fn run_joc_scene_stage_ablation() {
             e.program_enabled=true;e.apple_loudness=true;
             e.disable_fast_objects=mode=="default-slow";
             if mode=="legacy-reference" || mode=="legacy-pipeline" {e.front_common.use_legacy_reference_for_diagnostics();}
+            if mode=="legacy-routes" || mode=="legacy-pipeline" {e.front_common.use_legacy_reflection_routes_for_diagnostics();}
             if mode=="legacy-order" || mode=="legacy-pipeline" {e.bus_renderer.as_mut().unwrap().use_legacy_presentation_order_for_diagnostics();}
             if mode=="without-front-common" {e.front_common.enabled=false;}
             if mode=="without-detail" {
@@ -215,6 +219,15 @@ pub fn run_joc_scene_stage_ablation() {
                 }).collect();
                 let entries=ids.iter().cloned().zip(frame.channels.iter().cloned()).collect();
                 assert!(protocol::apply_render_command(&mut e,render_command::RenderCommand::PcmFrame{start:clock,entries,events},&fifo,&telemetry));
+                if head_turns {
+                    // Deterministic native control injection, identical in each
+                    // mode. This is not a sensor, predictor or device test.
+                    let angle=if clock<96000 {0.} else {
+                        25f64.to_radians()*((clock-96000)as f64/48000.*std::f64::consts::TAU/4.).sin()
+                    }as f32/2.;
+                    e.head_pose=Some([0.,0.,angle.sin(),angle.cos()]);e.pose_route_base=e.head_pose;
+                    for id in &ids {e.route_source_now(id,1024).unwrap();}
+                }
                 let mut block=vec![0.;frame.channels[0].len()*2];e.render_into(&mut block,2);
                 assert_eq!(e.bus_renderer.as_ref().unwrap().presentation_active_for_diagnostics(),
                     mode!="baseline"&&mode!="without-field","field ablation was overwritten by callback");
@@ -247,7 +260,8 @@ pub fn run_joc_scene_stage_ablation() {
             "dialnorm":frames[0].metadata.program_loudness,"selectedReference":selected_reference,
             "selectedGainDb":selected_gain_db,"variants":variants}));
         std::fs::write(&report,serde_json::to_vec_pretty(&serde_json::json!({
-            "scope":"Host native 250-frame JOC excerpts, packaged Apple profile, fixed head, volume balance and Apple alignment enabled, unchanged PCM/metadata. Research ablations are not replacement mixes or listening certification.",
+            "scope":"Host native 250-frame JOC excerpts, packaged Apple profile, head scenario as recorded separately, volume balance and Apple alignment enabled, unchanged PCM/metadata. Research ablations are not replacement mixes or listening certification.",
+            "headScenario":if head_turns {"injected-native-yaw-25deg-4s-after-2s"}else{"fixed"},
             "programmePcmPersisted":false,"complete":records.len()==input_count,"cases":records
         })).unwrap()).unwrap();
     }

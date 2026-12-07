@@ -2960,6 +2960,8 @@ impl Engine {
                 }
             }
         }
+        self.front_common.prepare_reflection_tracking(&mut self.sources,
+            self.sample_pos+(convolution::DEFAULT_PARTITION-self.block_offset)as u64);
         if self.block_offset == 0 {
             self.bus_renderer.as_mut().unwrap().begin_block();
             self.update_occlusion(head_pose);
@@ -3462,6 +3464,7 @@ impl Engine {
                         direct.near_targets[block_index] = source.near_target;
                         direct.input[block_index] = object_sample * (1.0 - source.continuous_mix);
                     }
+                    let reflection_position=source.render_position();
                     if let Some(continuous) = &mut source.continuous {
                         let cue_gain = source.motion_cues.next([source.position[0],source.position[1]*source.dolby_y_scale,source.position[2]], at, self.output_sample_rate,
                             self.active_hrtf_set.as_ref().is_some_and(|set| set.spatial_cues_active()));
@@ -3471,19 +3474,18 @@ impl Engine {
                         let input = object_sample * source.continuous_mix;
                         continuous.frames[block_index].input = input;
                         continuous.frames[block_index].near = source.near_target;
-                        if input != 0.0 {
+                        if input != 0.0 || continuous.tracks_reflection_routes() {
                             // Near sources sit outside the reverberant field:
                             // fade their room contribution as they close in.
                             let proximity_dry = near_field::reflection_gain(
-                                source.render_position(), source.distance_m, source.distance_infinite,
+                                reflection_position, source.distance_m, source.distance_infinite,
                                 near_field::Settings { enabled: near_active, ..self.near_field });
-                            self.bus_renderer.as_mut().unwrap().add_reflections(
-                                input * proximity_dry * cue_gain,
-                                &std::array::from_fn(|bus| {
-                                    source.bus_gains[bus] * self.speaker_levels[bus]
-                                }),
-                                block_index,
-                            );
+                            let route=std::array::from_fn(|bus|source.bus_gains[bus]*self.speaker_levels[bus]);
+                            continuous.record_reflection_route(block_index,&route,proximity_dry*cue_gain);
+                            if input!=0. {
+                                self.bus_renderer.as_mut().unwrap().add_reflections(
+                                    input * proximity_dry * cue_gain,&route,block_index);
+                            }
                         }
                     }
                 }
