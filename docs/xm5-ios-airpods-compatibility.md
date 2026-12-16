@@ -88,3 +88,7 @@ AirPods，也不会给 SDA 或其他应用解锁控制中心的头追/空间立�
 
 调查测试在本地单独执行；iOS 1030 打包继续使用 master 的共享入口及
 `package-only`。尚未做 XM5、AirPods Pro 2/3 的安装后试听。
+
+后续通用化设计见 [sdaheadphone 格式与跨设备调试规范](sdaheadphone-format.md)：
+支持导入自定义二进制适配文件，手机参数只读，电脑编辑并按 IP 连接手机调试。
+这些属于待实现能力，不代表 iOS 1030 已经支持。
