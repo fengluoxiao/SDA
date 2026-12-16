@@ -76,6 +76,9 @@ def main():
         assert "name='app.sda.mobile'" in badging and f"versionName='{version}'" in badging
         assert f"versionCode='{config['android']['versionCode']}'" in badging
         with zipfile.ZipFile(apk) as archive:
+            manifest = archive.read('AndroidManifest.xml')
+            mime = 'application/vnd.sda.headphone'
+            assert mime.encode() in manifest or mime.encode('utf-16-le') in manifest, 'Missing packaged headphone document association'
             assert archive.testzip() is None
             info = json.loads(archive.read('assets/sda-build-info.json'))
             assert info == json.loads((OUT / 'build-info.json').read_text(encoding='utf-8'))

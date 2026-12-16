@@ -2,6 +2,8 @@
 from pathlib import Path
 import hashlib
 import importlib.util
+import json
+import xml.etree.ElementTree as ET
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,6 +24,28 @@ class AndroidSourceManifestTests(unittest.TestCase):
         self.assertEqual(set(names) - hashes.keys(), set(), 'Stage omitted required package sources')
         for name in names:
             self.assertEqual(hashes[name], hashlib.sha256((ROOT / name).read_bytes()).hexdigest())
+
+    def test_headphone_documents_resolve_from_native_activity(self):
+        mime = 'application/vnd.sda.headphone'
+        config = json.loads((ROOT / 'apps/mobile/app.json').read_text(encoding='utf-8'))['expo']['android']
+        expected = {row['scheme'] for rule in config['intentFilters'] for row in rule['data']
+                    if row.get('mimeType') == mime}
+        self.assertEqual(expected, {'content', 'file'})
+        android = '{http://schemas.android.com/apk/res/android}'
+        manifest = ET.parse(ROOT / 'apps/mobile/android/app/src/main/AndroidManifest.xml')
+        activity = next(a for a in manifest.findall('./application/activity')
+                        if a.get(android + 'name') == '.MainActivity')
+        handlers = [rule for rule in activity.findall('intent-filter')
+                    if any(row.get(android + 'mimeType') == mime for row in rule.findall('data'))]
+        self.assertEqual(len(handlers), 1, 'Expo config must also reach the checked-in Android manifest')
+        handler = handlers[0]
+        self.assertIn('android.intent.action.VIEW', {row.get(android + 'name') for row in handler.findall('action')})
+        categories = {row.get(android + 'name') for row in handler.findall('category')}
+        self.assertTrue({'android.intent.category.DEFAULT', 'android.intent.category.BROWSABLE'} <= categories)
+        self.assertTrue(expected <= {row.get(android + 'scheme') for row in handler.findall('data')})
+        # A content provider may expose an opaque URI without a file extension.
+        for row in handler.findall('data'):
+            self.assertTrue(set(row.attrib) <= {android + 'scheme', android + 'mimeType'})
 
     def test_unrelated_files_do_not_enter_source_manifest(self):
         self.assertEqual(record.source_hashes(['', 'node_modules/not-a-source.js',
