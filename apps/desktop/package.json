@@ -77,7 +77,8 @@
       "sdar-mp4.cjs",
       "sdar-lossless.cjs",
       "sdar-wave-archive.cjs",
-      "sdar-public-tags.cjs"
+      "sdar-public-tags.cjs",
+      "sdaheadphone-editor.cjs"
     ],
     "asarUnpack": [
       "bwf-file-metadata.cjs",
@@ -157,7 +158,16 @@
         "NSLocalNetworkUsageDescription": "SDA 使用本地网络连接遥控设备和共享播放。"
       }
     },
-    "beforePack": "./stage-web.cjs"
+    "beforePack": "./stage-web.cjs",
+    "fileAssociations": [
+      {
+        "ext": "sdaheadphone",
+        "name": "SDA Headphone Profile",
+        "description": "SDA headphone adaptation profile",
+        "mimeType": "application/vnd.sda.headphone",
+        "role": "Viewer"
+      }
+    ]
   },
   "dependencies": {
     "fft.js": "4.0.4",

@@ -138,6 +138,7 @@ declare global {
 
   interface Window {
     sdaDesktop?: {
+      headphoneEditor?: (request: {op: string; document?: import("./components/HeadphoneProfileEditor").HeadphoneDocument | null; [key: string]: unknown}) => Promise<any>;
       performanceEndpoint?:()=>Promise<string|null>;
       performancePlayback?:(state:{currentId:string;title:string;artist?:string;position:number;duration:number;playing:boolean;paused:boolean;loading?:boolean})=>void;
       getRemotePairingKey?:()=>Promise<string>;

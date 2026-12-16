@@ -1,51 +1,39 @@
-import React, { useEffect, useState } from "react";
+import React from "react";
+import { IOSHeadphoneDebugSettings } from "./IOSHeadphoneDebugSettings";
 import { Alert } from "react-native";
 import { swiftUI } from "./IOSSystemTabs";
-
-type OutputDevice = {
-  name: string; uid: string; bluetoothA2dp: boolean; profile: string;
-};
-const reference = "reference";
-const xm5 = "sony-wh1000xm5-broad-v1";
-function parse(value: unknown): OutputDevice | null {
-  try {
-    const data = typeof value === "string" ? JSON.parse(value) : value;
-    if (!data || typeof data.name !== "string" || typeof data.uid !== "string") return null;
-    return { name: data.name, uid: data.uid, bluetoothA2dp: data.bluetoothA2dp === true,
-      profile: data.profile === xm5 ? xm5 : reference };
-  } catch { return null; }
-}
+import { useHeadphoneProfiles } from "./headphone-profiles";
 
 export function IOSOutputDeviceSettings() {
-  const engine = (globalThis as any).expo?.modules?.SdaEngine;
-  const [device, setDevice] = useState<OutputDevice | null>(null);
-  useEffect(() => {
-    // Mirror the native route snapshot only. Native notifications own discovery,
-    // device binding and DSP; this UI interval never scans or selects hardware.
-    const refresh = () => {
-      try { setDevice(parse(engine?.outputDeviceSettings?.())); } catch { setDevice(null); }
-    };
-    refresh();
-    const timer = setInterval(refresh, 1000);
-    return () => clearInterval(timer);
-  }, [engine]);
+  const p = useHeadphoneProfiles();
   if (!swiftUI) return null;
-  const { Section, Text, Picker } = swiftUI;
+  const { Section, Text, Picker, Button } = swiftUI;
   const { tag, pickerStyle, disabled, font } = require("@expo/ui/swift-ui/modifiers") as typeof import("@expo/ui/swift-ui/modifiers");
-  const save = (profile: string) => {
-    if (!device?.uid || ![reference, xm5].includes(profile)) return;
-    try {
-      if (!engine?.bindOutputDeviceProfile) throw new Error("请更新原生模块");
-      setDevice(parse(engine.bindOutputDeviceProfile(device.uid, profile)));
-    } catch (error) { Alert.alert("耳机配置", error instanceof Error ? error.message : String(error)); }
-  };
-  return <Section title="当前输出设备" footer={<Text>显示当前音频输出，不代表已佩戴。首次确认耳机配置后按设备 ID 记住，之后连接自动使用。专用配置使用 SDA 空间渲染；后端切换在下次播放生效。</Text>}>
-    <Text>{device?.name || "等待原生音频模块"}</Text>
-    <Text modifiers={[font({ textStyle: "caption" })]}>{device?.uid ? `设备 ID：${device.uid}` : "设备 ID：暂无"}</Text>
-    <Picker label="此设备的声音配置" selection={device?.profile || reference} onSelectionChange={save}
-      modifiers={[pickerStyle("menu"), disabled(!device?.uid || !device.bluetoothA2dp)]}>
-      <Text modifiers={[tag(reference)]}>原始输出</Text>
-      <Text modifiers={[tag(xm5)]}>Sony WH-1000XM5</Text>
-    </Picker>
-  </Section>;
+  const device = p.state?.route, selected = p.state?.selected;
+  return <>
+    <Section title="当前输出设备" footer={<Text>先导入配置，再为当前输出设备绑定。名称只用于显示；设备 ID 变化后重新绑定，配置无需重做。有线插口或 USB 标识可能属于适配器，换耳机后请确认配置。这里显示输出设备，不表示已佩戴。</Text>}>
+      <Text>{device?.name || "等待原生音频模块"}</Text>
+      <Text modifiers={[font({ textStyle: "caption" })]}>{device?.uid ? `设备 ID：${device.uid}` : "设备 ID：暂无"}</Text>
+      <Picker label="此设备的声音配置" selection={p.state?.baseline || "reference"} onSelectionChange={id => { void p.bind(String(id)); }}
+        modifiers={[pickerStyle("menu"), disabled(p.busy || !device?.uid || !device.singleOutput)]}>
+        <Text modifiers={[tag("reference")]}>原始输出</Text>
+        {(p.state?.profiles || []).map(profile => <Text key={profile.id} modifiers={[tag(profile.id)]}>{profile.name} · {profile.id.slice(0, 8)}</Text>)}
+      </Picker>
+      <Text modifiers={[font({ textStyle: "caption" })]}>{p.status}</Text>
+    </Section>
+    <Section title="耳机适配文件" footer={<Text>支持导入 .sdaheadphone。手机参数只读，电脑负责编辑。导入不分析歌曲；打开歌曲不检测耳机或读取配置文件。需要切换原生后端时在下次播放生效。</Text>}>
+      <Button label={p.busy ? "正在处理…" : "导入 .sdaheadphone"} systemImage="square.and.arrow.down" onPress={() => { void p.importFile(); }} modifiers={[disabled(p.busy || !p.state)]} />
+      {!!selected && <>
+        <Text>{selected.name}</Text>
+        <Text modifiers={[font({ textStyle: "caption" })]}>作者：{selected.meta.author} · 配置版本：{selected.id.slice(0, 12)}</Text>
+        <Text modifiers={[font({ textStyle: "caption" })]}>固定前级 {selected.preampDb.toFixed(2)} dB · {selected.bands.length} 个频段 · 参数只读</Text>
+        {selected.bands.map((band, i) => <Text key={i} modifiers={[font({ textStyle: "caption" })]}>{`${band.kind} · ${band.frequencyHz.toFixed(0)} Hz · Q ${band.q.toFixed(2)} · ${band.gainDb.toFixed(2)} dB`}</Text>)}
+        <Text modifiers={[font({ textStyle: "caption" })]}>{Object.entries(selected.meta.conditions).map(([key, value]) => `${key}: ${value}`).join("\n")}</Text>
+        <Button label="来源与许可" systemImage="info.circle" onPress={() => Alert.alert(selected.name, JSON.stringify({ profileId: selected.profileId, fileSha256: selected.id, sources: selected.sources, licenses: selected.licenses }, null, 2))} />
+        <Button label="分享配置原文件" systemImage="square.and.arrow.up" onPress={() => { void p.exportFile(); }} modifiers={[disabled(p.busy)]} />
+        {!p.state?.profiles.find(profile => profile.id === selected.id)?.builtin && <Button label="删除此配置" role="destructive" onPress={p.remove} modifiers={[disabled(p.busy)]} />}
+      </>}
+    </Section>
+    <IOSHeadphoneDebugSettings />
+  </>;
 }

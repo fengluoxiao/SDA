@@ -1,3 +1,4 @@
+import HeadphoneProfileEditor from "./components/HeadphoneProfileEditor";
 import { ListeningProfilePanel } from "./components/ListeningProfilePanel";
 import UpmixExport from "./components/UpmixExport";
 import { readObjectRendering, enableObjectRenderingDefaults } from "./object-rendering-preference";
@@ -503,7 +504,8 @@ export function App() {
   const headTrackingSessionRef = useRef(new HeadTrackingSession({yawMode:"yaw",sensitivity:1,smoothingMs:220,deadZoneDegrees:2.5,maxDegreesPerSecond:480}));
   const previousTelemetryPoseRef = useRef<{ orientation: Quaternion; timestampMs: number } | null>(null);
   const lastTelemetryUiUpdateRef = useRef(0);
-  const [floatPanel, setFloatPanel] = useState<"export" | "remote" | "roomcalibration" | "roomlab" | "stream" | "metadata" | "binaural" | "stereo" | "cinema" | "headphone" | "head-tracking" | "objects" | "channels" | "playlist" | "pinna" | null>(null);
+  const [floatPanel, setFloatPanel] = useState<"export" | "remote" | "roomcalibration" | "roomlab" | "stream" | "metadata" | "binaural" | "stereo" | "cinema" | "headphone" | "headphone-editor" | "head-tracking" | "objects" | "channels" | "playlist" | "pinna" | null>(null);
+  const [headphoneImportPath, setHeadphoneImportPath] = useState<string | null>(null);
   const [hrtfTestVisual,setHrtfTestVisual]=useState<HrtfTestVisual|null>(null);
   const [roomVisual,setRoomVisual]=useState<RoomVisual|null>(null);
   const [roomComparison,setRoomComparison]=useState<ComparisonMode|null>(null);
@@ -1643,6 +1645,7 @@ export function App() {
   }, []);
 
   useEffect(() => window.sdaDesktop?.onOpenFile?.((path) => {
+    if (/\.sdaheadphone$/i.test(path)) { setHeadphoneImportPath(path); setFloatPanel("headphone-editor"); return; }
     appendToPlaylist([{ kind: "path", path }]);
   }), [appendToPlaylist]);
 
@@ -1650,7 +1653,10 @@ export function App() {
     (e: React.DragEvent) => {
       e.preventDefault();
       setDragOver(false);
-      appendToPlaylist([...e.dataTransfer.files].map((file) => ({ kind: "file", file })));
+      const files=[...e.dataTransfer.files];
+      const profiles=files.filter(file=>/\.sdaheadphone$/i.test(file.name));
+      if(profiles[0] && window.sdaDesktop?.localFilePath){setHeadphoneImportPath(window.sdaDesktop.localFilePath(profiles[0]));setFloatPanel("headphone-editor");}
+      appendToPlaylist(files.filter(file=>!/\.sdaheadphone$/i.test(file.name)).map(file=>({kind:"file",file})));
     },
     [appendToPlaylist],
   );
@@ -2324,6 +2330,7 @@ export function App() {
               <option key={profile.id} value={profile.id}>模拟：{headphoneModelName(profile.name)}</option>
             ))}
           </Select>
+          {window.sdaDesktop?.headphoneEditor && <button onClick={() => { setHeadphoneImportPath(null); setFloatPanel("headphone-editor"); }} title="制作、导入和导出 sdaheadphone，按 IP 在手机调试"><Headphones size={16} /><span>耳机适配</span></button>}
           {window.sdaDesktop?.importHeadphoneProfile && (
             <button disabled={profileBusy} onClick={() => void importHeadphoneProfile()} title="导入经 FIR、SHA-256、测量类别和来源证明验证的 profile.json">
               <Upload size={16} /><span>导入耳机档案</span>
@@ -2661,6 +2668,7 @@ export function App() {
             </dl>
           </div>
         )}
+        {floatPanel === "headphone-editor" && <HeadphoneProfileEditor importPath={headphoneImportPath} onClose={() => setFloatPanel(null)} />}
         {floatPanel === "headphone" && selectedHeadphoneProfile && (
           <div className="panel float-panel">
             <h2>耳机听感模拟</h2>

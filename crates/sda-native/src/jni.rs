@@ -657,3 +657,36 @@ pub extern "system" fn Java_com_sda_nativebridge_SdaEngine_nativeExtractMpeghMp4
     })).unwrap_or_else(|_|Err("MPEG-H extraction failed".into()));
     match result {Ok(json)=>env.new_string(json).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut()),Err(error)=>{let _=env.throw_new("java/lang/IllegalStateException",error);std::ptr::null_mut()}}
 }
+
+fn headphone_jni_reply(env:&mut JNIEnv,result:Result<serde_json::Value,String>)->jni::sys::jstring {
+    let value=match result{Ok(value)=>serde_json::json!({"ok":true,"value":value}),Err(error)=>serde_json::json!({"ok":false,"error":error})};
+    env.new_string(value.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+#[no_mangle]
+pub extern "system" fn Java_com_sda_nativebridge_SdaEngine_nativeHeadphoneCreate(mut env:JNIEnv,_class:JClass,root:JString)->jlong {
+    let result=(||{let path:String=env.get_string(&root).map_err(|e|e.to_string())?.into();let path=std::ffi::CString::new(path).map_err(|e|e.to_string())?;Ok::<_,String>(unsafe{crate::headphone::sda_headphone_create(path.as_ptr())})})();
+    result.unwrap_or(0) as jlong
+}
+#[no_mangle]
+pub extern "system" fn Java_com_sda_nativebridge_SdaEngine_nativeHeadphoneCommand(mut env:JNIEnv,_class:JClass,id:jlong,op:JString,args:JString)->jni::sys::jstring {
+    let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+        let op:String=env.get_string(&op).map_err(|e|e.to_string())?.into();
+        let args:String=env.get_string(&args).map_err(|e|e.to_string())?.into();
+        crate::headphone::get(id as u64)?.operation(&op,sda_headphone::strict_json(args.as_bytes())?)
+    })).unwrap_or_else(|_|Err("native headphone command panic".into()));headphone_jni_reply(&mut env,result)
+}
+#[no_mangle]
+pub extern "system" fn Java_com_sda_nativebridge_SdaEngine_nativeHeadphoneImport(mut env:JNIEnv,_class:JClass,id:jlong,bytes:JByteArray)->jni::sys::jstring {
+    let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+        let length=env.get_array_length(&bytes).map_err(|e|e.to_string())? as usize;
+        if length>sda_headphone::MAX_BYTES{return Err("invalid_bounds: file size".into());}
+        let bytes=env.convert_byte_array(&bytes).map_err(|e|e.to_string())?;
+        crate::headphone::get(id as u64)?.import_bytes(&bytes)
+    })).unwrap_or_else(|_|Err("native headphone import panic".into()));headphone_jni_reply(&mut env,result)
+}
+#[no_mangle]
+pub extern "system" fn Java_com_sda_nativebridge_SdaEngine_nativeHeadphoneAttach(mut env:JNIEnv,_class:JClass,ptr:jlong,id:jlong)->jni::sys::jstring {
+    let result=take_engine(ptr).ok_or("engine unavailable".into()).and_then(|engine|engine.connect_headphone_service(id as u64)).map(|_|serde_json::json!({}));headphone_jni_reply(&mut env,result)
+}
+#[no_mangle]
+pub extern "system" fn Java_com_sda_nativebridge_SdaEngine_nativeHeadphoneClose(_env:JNIEnv,_class:JClass,id:jlong){crate::headphone::sda_headphone_destroy(id as u64);}

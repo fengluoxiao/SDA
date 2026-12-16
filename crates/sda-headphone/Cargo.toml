@@ -1,0 +1,16 @@
+[package]
+name = "sda-headphone"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Native sdaheadphone binary interchange, validation and fixed equalization"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
+sha2 = "0.10.9"
+getrandom = "0.2"
+
+[[bin]]
+name = "sdaheadphone"
+path = "src/main.rs"

@@ -5,6 +5,10 @@
 #include <stdbool.h>
 void *sda_ios_create(const char *config, const char *hrtf, char **error);
 char *sda_ios_output_device_profile(const char *route);
+uint64_t sda_headphone_create(const char *root);
+void sda_headphone_destroy(uint64_t service);
+char *sda_headphone_command(uint64_t service, const char *operation, const char *args);
+void sda_headphone_string_free(char *text);
 char *sda_ios_command(void *engine, const char *op, const char *args);
 char *sda_ios_feed(void *engine, const uint8_t *bytes, size_t length);
 void sda_ios_render(void *engine, float *left, float *right, size_t frames);

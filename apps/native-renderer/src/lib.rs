@@ -1058,6 +1058,11 @@ pub struct RuntimeTelemetry {
     pub program_enabled: AtomicBool,
     pub spatial_enhancement_enabled: AtomicBool,
     pub output_device_profiles: std::sync::atomic::AtomicU32,
+    pub output_device_current_revision: AtomicU64,
+    pub output_device_target_revision: AtomicU64,
+    pub output_device_rejected_revision: AtomicU64,
+    pub headphone_fir_active: AtomicBool,
+    pub output_device_bypassed: AtomicBool,
     pub authored_playback: AtomicBool,
     pub auxiliary_balance_enabled: AtomicBool,
     pub temporal_detail_enabled: AtomicBool,
@@ -1144,8 +1149,13 @@ impl RuntimeTelemetry {
          &self.render_worst_bus_micros].map(|value| value.load(Ordering::Relaxed))
     }
     fn publish_rendering_state(&self, engine: &Engine) {
-        let current=engine.output_device.current();let target=engine.output_device.target();
-        let active=(current!=output_device::Profile::Reference || target!=output_device::Profile::Reference)
+        let (current,target)=engine.output_device.codes();
+        let (applied,requested)=engine.output_device.revisions();
+        self.output_device_current_revision.store(applied,Ordering::Release);
+        self.output_device_target_revision.store(requested,Ordering::Release);
+        self.headphone_fir_active.store(engine.headphone.active(),Ordering::Release);
+        self.output_device_bypassed.store(engine.authored.enabled || engine.cinema.monitor.hardware.enabled,Ordering::Release);
+        let active=engine.output_device.active()
             && !engine.authored.enabled && !engine.cinema.monitor.hardware.enabled;
         self.output_device_profiles.store(current as u32 | ((target as u32)<<8) | ((active as u32)<<16),Ordering::Release);
         let yaw = engine.head_pose.and_then(spatial::normalize_quaternion).map_or(0.0, |q| {
@@ -1388,6 +1398,12 @@ impl Engine {
     /// hosts flip it directly at start.
     pub fn set_output_active(&mut self, active: bool) {
         self.output_active = active;
+    }
+
+    pub fn set_output_profile_bank(&mut self,bank:output_device::Bank)->Result<(),String> {
+        if bank.active() && self.output_sample_rate!=48000{return Err("unsupported_sample_rate".into());}
+        if bank.active() && self.headphone.active(){return Err("headphone_fir_conflict: disable headphone simulation first".into());}
+        self.output_device.install(bank,!self.output_active || self.sample_pos==0);Ok(())
     }
 
     pub fn set_output_device_profile(&mut self,profile:output_device::Profile)->Result<(),String> {

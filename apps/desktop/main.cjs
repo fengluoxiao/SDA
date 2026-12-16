@@ -84,6 +84,14 @@ function boostProcessTreePriority() {
 }
 
 const isDev = process.argv.includes("--dev");
+let headphoneDocumentWindow=null;
+const pendingHeadphoneDocuments=[];
+app.on("open-file",(event,file)=>{
+  if(!/\.sdaheadphone$/i.test(file))return;
+  event.preventDefault();
+  if(headphoneDocumentWindow && !headphoneDocumentWindow.isDestroyed() && !headphoneDocumentWindow.webContents.isLoading())headphoneDocumentWindow.webContents.send("sda:open-file",file);
+  else if(pendingHeadphoneDocuments.length<16)pendingHeadphoneDocuments.push(file);
+});
 // 默认硬件 GPU：3D 视图走显卡，不占 CPU（SwiftShader 软渲染会和音频解码抢 CPU，
 // 外部应用一活动就容易供给抖动）。驱动有问题的机器可 SDA_ELECTRON_RENDERER=swiftshader 回退。
 const requestedRenderer = process.env.SDA_ELECTRON_RENDERER ?? "hardware";
@@ -1482,9 +1490,11 @@ function createWindow() {
     win.loadFile(entry);
   }
 
+  headphoneDocumentWindow=win;
+  win.webContents.on("did-finish-load",()=>{for(const file of pendingHeadphoneDocuments.splice(0))win.webContents.send("sda:open-file",file);});
   // `sda --dev movie.mkv` or double-clicked file association.
   const fileArg = process.argv.find(
-    (a, i) => i > 1 && !a.startsWith("-") && fs.existsSync(a) && !a.endsWith(".cjs"),
+    (a, i) => i > (app.isPackaged ? 0 : 1) && !a.startsWith("-") && fs.existsSync(a) && !a.endsWith(".cjs"),
   );
   if (fileArg) {
     win.webContents.once("did-finish-load", () => {
@@ -1750,8 +1760,26 @@ ipcMain.handle("sda:native-renderer-binaural-eq", async (_event, bands, lowCut) 
   writeStartupLog(`setBinauralEq low=${bands.low} mid=${bands.mid} high=${bands.high} lowCut=${lowCut} ACK -> ${accepted}`);
   return accepted;
 });
+let headphoneEditorService;
+const headphoneEditor = () => headphoneEditorService ??= require("./sdaheadphone-editor.cjs").createHeadphoneEditor({
+  root:()=>path.join(app.getPath("userData"),"sdaheadphone-editor"),
+  executable:()=>{
+    const file=process.platform==="win32"?"sdaheadphone.exe":"sdaheadphone";
+    const root=app.isPackaged?path.join(process.resourcesPath,"native-renderer"):path.join(__dirname,"native-renderer");
+    return path.join(root,file);
+  },
+  dialog,clipboard:require("electron").clipboard,parent:()=>BrowserWindow.getFocusedWindow(),
+  nativeApply:async file=>{
+    if(file && exclusiveHeadphoneId)throw Error("请先关闭目标耳机模拟，避免重复补偿");
+    await ensureNativeRenderer();
+    return nativeRendererCommandAck({type:"setSdaHeadphone",path:file,revision:Date.now()},"setSdaHeadphone",10000);
+  }
+});
+ipcMain.handle("sda:headphone-editor",(_event,request)=>headphoneEditor().operation(request));
+app.on("before-quit",()=>{void headphoneEditorService?.close();});
 ipcMain.handle("sda:native-renderer-headphone-profile", async (_event, id, sourceId) => exclusiveAudioUpdate(async () => {
   if (id !== null && typeof id !== "string") return false;
+  if(id!==null && headphoneEditorService?.active())throw Error("请先在耳机适配中停用 .sdaheadphone，避免重复补偿");
   if (id === null) {
     const accepted = await nativeRendererCommandAck({ type: "clearHeadphoneCompensation" }, "clearHeadphoneCompensation");
     if (accepted) {exclusiveHeadphoneId = null;nativeRendererActiveHeadphoneFir=null;}

@@ -1,0 +1,62 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
+const path = require("node:path");
+const os = require("node:os");
+const https = require("node:https");
+const { createHeadphoneEditor, requestPinned, endpoint } = require("../sdaheadphone-editor.cjs");
+const tool = process.env.SDA_HEADPHONE_TOOL || path.join(__dirname, "../native-renderer", process.platform === "win32" ? "sdaheadphone.exe" : "sdaheadphone");
+const source = path.resolve(__dirname, "../../native-renderer/assets/sony-wh1000xm5/profile-document.json");
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function temporary(t) {
+  const parent = await fs.realpath(os.tmpdir()), root = await fs.mkdtemp(path.join(parent, "sda-headphone-editor-"));
+  t.after(async () => { const real = await fs.realpath(root); assert.ok(real.startsWith(parent + path.sep) && path.basename(real).startsWith("sda-headphone-editor-")); await fs.rm(real, { recursive: true, force: true }); });
+  return root;
+}
+test("native authoring, file export/import and corrupted files", async t => {
+  await fs.access(tool); const root = await temporary(t), saved = path.join(root, "MyHeadphone.sdaheadphone"); let opened = saved, applied = null;
+  const editor = createHeadphoneEditor({ root: () => path.join(root, "work"), executable: () => tool, parent: () => null,
+    dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [opened] }), showSaveDialog: async () => ({ canceled: false, filePath: saved }) }, nativeApply: async file => { applied = file; return true; } });
+  t.after(() => editor.close());
+  const document = JSON.parse(await fs.readFile(source, "utf8")); document.profileId = (await editor.operation({ op: "new" })).profileId;
+  document.meta.name = "自定义 🎧 耳机";
+  const built = await editor.operation({ op: "validate", document }); assert.equal(built.document.meta.name, document.meta.name); assert.ok(built.summary.maximumResponseDb <= .01);
+  const exported = await editor.operation({ op: "save", document }); const bytes = await fs.readFile(saved);
+  assert.equal(bytes.subarray(0, 8).toString("ascii"), "SDAHPF\r\n"); assert.ok(!bytes.includes(Buffer.from("private-device")));
+  const imported = await editor.operation({ op: "import" }); assert.equal(imported.summary.id, exported.summary.id); assert.deepEqual(imported.document.bands, document.bands);
+  await editor.operation({ op: "apply", document }); assert.ok(applied.endsWith(".sdaheadphone")); await editor.operation({ op: "bypass" }); assert.equal(applied, null);
+  bytes[200] ^= 1; opened = path.join(root, "Corrupt.sdaheadphone"); await fs.writeFile(opened, bytes);
+  await assert.rejects(editor.operation({ op: "import" }), /digest_mismatch/);
+  document.bands[0].q = 0; await assert.rejects(editor.operation({ op: "validate", document }), /invalid_dsp/);
+});
+test("pinned TLS refuses the wrong certificate before sending a token", async t => {
+  const certificate = require("../remote-certificate.cjs").createRemoteCertificate(); let requests = 0;
+  const server = https.createServer(certificate, (request, response) => { requests++; assert.equal(request.headers.authorization, "Bearer synthetic-token"); response.end(JSON.stringify({ ok: true })); });
+  server.on("tlsClientError", () => {}); await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const target = { host: "127.0.0.1", port: server.address().port, fingerprint: certificate.fingerprint };
+  assert.deepEqual(await requestPinned(target, "/", undefined, "synthetic-token"), { ok: true }); assert.equal(requests, 1);
+  await assert.rejects(requestPinned({ ...target, fingerprint: "0".repeat(64) }, "/", undefined, "synthetic-token"), /指纹/);
+  assert.equal(requests, 1); assert.throws(() => endpoint("https://example.com")); assert.deepEqual(endpoint("[::1]:45873"), { host: "::1", port: 45873 });
+});
+test("native phone TLS preview, A/B, commit and disconnect", { skip: !process.env.SDA_HEADPHONE_DEBUG_READY }, async t => {
+  const root = await temporary(t), ready = process.env.SDA_HEADPHONE_DEBUG_READY;
+  let connection; const deadline = Date.now() + 10000;
+  while (!connection) { try { connection = JSON.parse(await fs.readFile(ready, "utf8")); } catch { assert.ok(Date.now() < deadline, "native probe did not start"); await delay(50); } }
+  const editor = createHeadphoneEditor({ root: () => root, executable: () => tool, parent: () => null, dialog: {}, nativeApply: async () => true });
+  t.after(async () => { await editor.close(); await fs.writeFile(ready.replace(/\.[^.]+$/, ".stop"), "done"); });
+  await assert.rejects(editor.operation({ op: "connect", endpoint: `127.0.0.1:${connection.port}`, fingerprint: "0".repeat(64), code: connection.code }), /指纹/);
+  await editor.operation({ op: "connect", endpoint: `127.0.0.1:${connection.port}`, fingerprint: connection.fingerprint, code: connection.code });
+  let paired; for (let i = 0; i < 30; i++) { paired = await editor.operation({ op: "pollPair" }); if (paired.connected) break; await delay(50); }
+  assert.ok(paired.connected); assert.equal(paired.snapshot.nativeBackend, true); assert.equal(paired.snapshot.baseline, "reference");
+  const document = JSON.parse(await fs.readFile(source, "utf8")); document.profileId = (await editor.operation({ op: "new" })).profileId; document.meta.name = "Loopback imported headphone";
+  async function applied(sequence) { const deadline = Date.now() + 5000; while (true) { const state = (await editor.operation({ op: "snapshot" })).snapshot;
+    if (state.activeSequence === sequence) return state; assert.ok(Date.now() < deadline, "native render worker did not apply profile"); await delay(50); } }
+  const preview = await editor.operation({ op: "preview", document }); await applied(preview.remote.acceptedSequence);
+  const original = await editor.operation({ op: "compare", selection: "baseline" }); await applied(original.acceptedSequence);
+  const candidate = await editor.operation({ op: "compare", selection: "preview" }); await applied(candidate.acceptedSequence);
+  const commit = await editor.operation({ op: "commit", document }); const state = await applied(commit.remote.acceptedSequence);
+  assert.equal(state.baseline, commit.summary.id); assert.equal(state.preview, false);
+  await editor.operation({ op: "disconnect" });
+});

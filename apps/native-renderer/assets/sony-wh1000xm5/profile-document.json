@@ -1,0 +1,76 @@
+{
+  "profileId": "e234f2b3-1830-4dc3-a778-e4a33d7908de",
+  "meta": {
+    "schema": "sdaheadphone.meta/1",
+    "name": "Sony WH-1000XM5 · Broad v1",
+    "manufacturer": "Sony",
+    "model": "WH-1000XM5",
+    "author": "SDA contributors",
+    "creationKind": "published-eq",
+    "scope": "model",
+    "rendererSampleRate": 48000,
+    "stereoMode": "shared-coefficients",
+    "conditions": {
+      "anc": "unspecified; confirm source measurement mode",
+      "vendorEq": "off",
+      "padsOrTips": "stock",
+      "connection": "bluetooth-a2dp",
+      "firmware": "unspecified"
+    },
+    "description": "Three broad AutoEq/oratory1990 bands at 60% strength. Fixed -2 dB preamp. Identical coefficients in both ears; no head tracking or personal calibration is added."
+  },
+  "preampDb": -2.0,
+  "bands": [
+    {
+      "kind": "low-shelf",
+      "frequencyHz": 105.0,
+      "q": 0.699999988079071,
+      "gainDb": -1.9199999570846558
+    },
+    {
+      "kind": "peaking",
+      "frequencyHz": 173.0,
+      "q": 0.9599999785423279,
+      "gainDb": -3.359999895095825
+    },
+    {
+      "kind": "peaking",
+      "frequencyHz": 1327.0,
+      "q": 0.5799999833106995,
+      "gainDb": 1.9800000190734863
+    }
+  ],
+  "sources": {
+    "schema": "sdaheadphone.sources/1",
+    "entries": [
+      {
+        "id": "autoeq",
+        "kind": "published-eq",
+        "title": "AutoEq/oratory1990 WH-1000XM5 parametric EQ",
+        "url": "https://github.com/jaakkopasanen/AutoEq/tree/7ae0f56d53074872b028649617a22bbb4232feb7/results/oratory1990/over-ear/Sony%20WH-1000XM5",
+        "revision": "7ae0f56d53074872b028649617a22bbb4232feb7",
+        "sha256": "ab6bc078a3259f188867e084106b3b4194a5fbfd8e8df1d309ab6d8b0f297453"
+      },
+      {
+        "id": "sda-derivation",
+        "kind": "manual",
+        "title": "SDA broad-band partial correction",
+        "notes": "60% of the three published broad bands, preserving the 1030 native f32 parameter values promoted to f64. Not a new measurement."
+      }
+    ]
+  },
+  "licenses": {
+    "schema": "sdaheadphone.licenses/1",
+    "entries": [
+      {
+        "sourceIds": [
+          "autoeq",
+          "sda-derivation"
+        ],
+        "license": "MIT",
+        "attribution": "AutoEq: Jaakko Pasanen and contributors; partial configuration: SDA contributors.",
+        "text": "MIT License\n\nCopyright (c) 2018-2022 Jaakko Pasanen\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n"
+      }
+    ]
+  }
+}

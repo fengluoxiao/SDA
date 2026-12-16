@@ -14,6 +14,9 @@ use super::Command;
 pub const MAX_QUEUED_PCM_BYTES: usize = 16 * 1024 * 1024;
 
 pub enum RenderCommand {
+    /// Fully validated/prepared on the control thread. No file I/O or curve
+    /// construction can occur when the native worker accepts this update.
+    OutputProfile { bank:Box<crate::output_device::Bank> },
     Command(Command),
     TrackedHeadPose {orientation:[f32;4],sampled_at:std::time::Instant,output_latency_seconds:f64},
     ResetTrackingPrediction,
@@ -166,6 +169,11 @@ impl RenderCommandQueue {
     pub fn push(&self, command: RenderCommand) -> Result<(), RenderCommand> {
         let bytes = command.pcm_bytes();
         let mut pending = self.pending.lock().expect("render command queue poisoned");
+        if matches!(&command,RenderCommand::OutputProfile{..}) && pending.commands.back().is_some_and(|c|matches!(c,RenderCommand::OutputProfile{..})) {
+            *pending.commands.back_mut().unwrap()=command;
+            if let Some(consumer)=self.consumer.get(){consumer.unpark();}
+            return Ok(());
+        }
         // Only adjacent valid pose states may supersede one another. PCM,
         // reset, settings and reply-bearing commands remain ordering barriers.
         // Do this before the capacity check so stale poses cannot reject the

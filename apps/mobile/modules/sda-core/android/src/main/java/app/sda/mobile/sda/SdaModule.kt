@@ -12,6 +12,10 @@ import java.security.MessageDigest
 class SdaModule : Module() {
     private val sceneDisplay = SceneDisplayPolicy()
     private val mpeghImport = MpeghImport()
+    @Volatile private var headphoneLibrary: HeadphoneProfiles? = null
+    private val headphoneResultLock = Object()
+    private var headphoneImportResult: String? = null
+    private val headphoneImports = java.util.concurrent.Executors.newSingleThreadExecutor { task -> Thread(task, "SDA headphone imports") }
     private val stereoReferences = PreparedStereoReference()
     private data class PlayingProgramme(val hash:String,val path:String,val bytes:Long,val modified:Long,val measurement:String)
     @Volatile private var playingProgramme: PlayingProgramme? = null
@@ -231,6 +235,9 @@ class SdaModule : Module() {
 
     private fun startPreparedEngine(ptr: Long, layout: String) {
         if (pipelineHandle == ptr) return
+        // Consume the profile prepared by route/import events; no device query
+        // or file preparation is performed by this playback path.
+        headphoneLibrary?.attach(ptr)
         val result = SdaEngine.nativeStart(ptr)
         if (result != 0) {
             val detail = SdaEngine.nativeLastError().ifBlank { "unknown native output error" }
@@ -748,6 +755,17 @@ class SdaModule : Module() {
             }
     }
 
+    private fun importHeadphoneIntent(intent: android.content.Intent?) {
+        val uri = intent?.data ?: return
+        if (intent.action != android.content.Intent.ACTION_VIEW || (intent.type != "application/vnd.sda.headphone" && !uri.toString().substringBefore('?').endsWith(".sdaheadphone", true))) return
+        headphoneImports.execute {
+            val result = runCatching { headphoneLibrary?.importFile(uri.toString()) ?: error("耳机配置模块未启动") }
+            val message = result.fold({ JSONObject().put("ok", true).put("name", it.optString("name")) }, { JSONObject().put("ok", false).put("error", it.message ?: "导入失败") })
+            synchronized(headphoneResultLock) { headphoneImportResult = message.toString() }
+            sendEvent("onHeadphoneImport", emptyMap<String, Any>())
+        }
+    }
+
     override fun definition() = ModuleDefinition {
         OnCreate { appContext.reactContext?.let { clearLegacyQueue(it)
             val protected = playbackQueue.snapshot().flatMap { row ->
@@ -758,13 +776,17 @@ class SdaModule : Module() {
             runCatching { RoomAssets.cleanStale(it) }
             // Retire all historical per-song loudness results; never read them.
             it.deleteSharedPreferences("sda-loudness")
+            headphoneLibrary = HeadphoneProfiles(it.applicationContext)
+            importHeadphoneIntent(appContext.currentActivity?.intent)
             VendorNpuRuntime.prepare(it); startAudioPolicy(it.applicationContext) } }
         Name("SdaEngine")
         Function("sceneDisplayCapabilities") { sceneDisplay.capabilities(appContext.currentActivity) }
         Function("configureSceneDisplay") { active: Boolean, fps: Int, fullscreen: Boolean -> sceneDisplay.configure(appContext.currentActivity, active, fps, fullscreen) }
-        Events("onMediaCommand")
-        OnActivityEntersForeground { inBackground = false; refreshAudioSchedulingSoon(); diagnostics?.event("foreground", generation) }
-        OnActivityEntersBackground { inBackground = true; refreshAudioSchedulingSoon(); diagnostics?.event("background", generation) }
+        Events("onMediaCommand", "onHeadphoneImport")
+        OnNewIntent { intent -> importHeadphoneIntent(intent) }
+        Function("takeHeadphoneImportResult") { synchronized(headphoneResultLock) { val result = headphoneImportResult; headphoneImportResult = null; result } }
+        OnActivityEntersForeground { headphoneLibrary?.refreshRoute(); inBackground = false; refreshAudioSchedulingSoon(); diagnostics?.event("foreground", generation) }
+        OnActivityEntersBackground { runCatching { headphoneLibrary?.command("debugStop") }; inBackground = true; refreshAudioSchedulingSoon(); diagnostics?.event("background", generation) }
         Function("configureDiagnostics") { enabled: Boolean ->
             val context = appContext.reactContext ?: error("no react context")
             val service = diagnostics ?: RemoteDiagnostics(context.applicationContext).also { diagnostics = it }
@@ -940,6 +962,16 @@ class SdaModule : Module() {
             selectReferenceRoom(savedReferenceRoom(), db)
         }
 
+        Function("headphoneDebugState") { headphoneLibrary?.debugState()?.toString() ?: "{}" }
+        Function("copyHeadphoneDebugConnection") { headphoneLibrary?.copyDebugConnection(); true }
+        Function("approveHeadphoneDebug") { ticket: String, allowed: Boolean -> headphoneLibrary?.command("debugApprove", JSONObject().put("ticket", ticket).put("allowed", allowed))?.toString() ?: error("耳机配置模块未启动") }
+        AsyncFunction("configureHeadphoneDebug") { enabled: Boolean -> headphoneLibrary?.command(if (enabled) "debugStart" else "debugStop")?.toString() ?: error("耳机配置模块未启动") }
+        Function("headphoneProfileState") { headphoneLibrary?.command("snapshot")?.toString() ?: "{}" }
+        Function("headphoneProfileDetail") { id: String -> headphoneLibrary?.command("detail", JSONObject().put("id", id))?.toString() ?: error("耳机配置模块未启动") }
+        Function("bindOutputDeviceProfile") { uid: String, id: String -> headphoneLibrary?.bind(uid, id)?.toString() ?: error("耳机配置模块未启动") }
+        AsyncFunction("importHeadphoneProfile") { uri: String -> headphoneLibrary?.importFile(uri)?.toString() ?: error("耳机配置模块未启动") }
+        AsyncFunction("deleteHeadphoneProfile") { id: String -> headphoneLibrary?.command("delete", JSONObject().put("id", id))?.toString() ?: error("耳机配置模块未启动") }
+        AsyncFunction("exportHeadphoneProfile") { id: String -> headphoneLibrary?.exportFile(id)?.toString() ?: error("耳机配置模块未启动") }
         Function("renderingSettings") { -> renderingSettings().toString() }
 
         AsyncFunction("setRenderingPreset") { id: String ->
@@ -1085,6 +1117,7 @@ class SdaModule : Module() {
                 PlaybackKeepAlive.end(backgroundSession)
                 backgroundSession = 0L
             }
+            headphoneImports.shutdownNow()
             mpeghImport.close()
             stopFeedThread()
             synchronized(nativeLock) {
@@ -1093,6 +1126,7 @@ class SdaModule : Module() {
                     handle = 0L
                 }
             }
+            headphoneLibrary?.close(); headphoneLibrary = null
         }
     }
 

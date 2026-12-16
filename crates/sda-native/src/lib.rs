@@ -28,6 +28,7 @@
 
 #[cfg(target_os = "android")]
 mod accelerator_inventory;
+pub mod headphone;
 mod frame_router;
 mod presentation_queue;
 #[cfg(feature = "ios-host")]
@@ -247,6 +248,9 @@ pub struct MobileEngine {
     // Keep render state on the heap throughout the mobile factory/start path.
     renderer: Option<Box<Engine>>,
     pipeline: Option<RenderPipeline>,
+    headphone_service: Option<(Arc<headphone::Service>,u64)>,
+    headphone_cold_hash: String,
+    headphone_cold_intent: u64,
     startup: Mutex<StartupGate>,
     /// Decoded frames waiting to be handed to the renderer worker.
     pending: Mutex<VecDeque<balance::PendingFrame>>,
@@ -301,6 +305,9 @@ impl MobileEngine {
             hrtf_directions: 0,
             announced_codec: None,
             pipeline: None,
+            headphone_service: None,
+            headphone_cold_hash: "reference".into(),
+            headphone_cold_intent: 0,
             startup: Mutex::new(StartupGate::default()),
             pending: Mutex::new(VecDeque::new()),
             balance: balance::VolumeBalance::default(),
@@ -326,6 +333,15 @@ impl MobileEngine {
 
     pub fn config(&self) -> &EngineConfig {
         &self.config
+    }
+
+    pub fn connect_headphone_service(&mut self,id:u64)->EngineResult<()> {
+        let service=headphone::get(id)?;let (profile,revision,intent)=service.cold_selection();
+        self.headphone_cold_intent=intent;
+        self.headphone_cold_hash=profile.as_ref().map_or("reference".into(),|p|p.file_sha256.clone());
+        let bank=profile.as_ref().map_or_else(||sda_native_renderer::output_device::Bank::identity(revision),|p|sda_native_renderer::output_device::Bank::prepared(p,revision));
+        self.renderer.as_mut().ok_or("headphone service must be attached before playback")?.set_output_profile_bank(bank)?;
+        self.headphone_service=Some((service,0));Ok(())
     }
 
     /// Install cold output-device coefficients before the worker/PCM starts;
@@ -389,6 +405,9 @@ impl MobileEngine {
         let _ = commands.push(render_command::RenderCommand::Command(Command::SetBinauralEnabled { enabled: self.config.binaural_enabled }));
         commands.push(render_command::RenderCommand::Command(Command::SetAppleLoudness {enabled:self.apple_loudness})).map_err(|_| "Apple loudness command queue full")?;
         self.pipeline = Some(RenderPipeline { fifo: fifo.clone(), commands: commands.clone(), telemetry: telemetry.clone() });
+        if let Some((service,generation))=&mut self.headphone_service {
+            *generation=service.attach(commands.clone(),telemetry.clone(),self.headphone_cold_hash.clone(),self.headphone_cold_intent);
+        }
         if !self.config.object_rendering { let _ = commands.push(render_command::RenderCommand::Command(Command::SetObjectRendering { enabled: false })); }
         self.decoder.set_object_rendering(self.config.object_rendering);
         self.drain_pending_into_pipeline()?;
@@ -1039,6 +1058,7 @@ impl MobileEngine {
     }
 
     pub fn stop(&mut self) {
+        if let Some((service,generation))=self.headphone_service.take(){service.detach(generation);}
         self.sdar_source=None;
         if let Some(pipeline) = self.pipeline.take() {
             pipeline.telemetry.shutdown_requested.store(true, std::sync::atomic::Ordering::Release);

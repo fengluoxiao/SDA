@@ -33,8 +33,22 @@ await new Promise((resolveRun, reject) => {
   const child = spawn(process.env.CARGO ?? "cargo", ["build", "--release", "--locked", "--offline", "--bin", "sda-desktop-player", ...(targetTriple ? ["--target", targetTriple] : [])], { cwd: nativePlayer, stdio: "inherit", windowsHide: true });
   child.once("error", reject); child.once("exit", code => code === 0 ? resolveRun() : reject(new Error(`native decoder cargo exited with ${code}`)));
 });
+// Build the shared native profile authoring tool for the same target.
+const headphoneToolRoot=join(root,"crates","sda-headphone");
+// This standalone lockfile is independent of the audio facade's lockfile.
+// Fetch its exact target dependencies before the deliberately offline build.
+await new Promise((resolveRun,reject)=>{
+  const child=spawn(process.env.CARGO??"cargo",["fetch","--locked",...(targetTriple?["--target",targetTriple]:[])],{cwd:headphoneToolRoot,stdio:"inherit",windowsHide:true});
+  child.once("error",reject);child.once("exit",code=>code===0?resolveRun():reject(Error(`sdaheadphone dependency fetch exited with ${code}`)));
+});
+await new Promise((resolveRun,reject)=>{
+  const child=spawn(process.env.CARGO??"cargo",["build","--release","--locked","--offline","--bin","sdaheadphone",...(targetTriple?["--target",targetTriple]:[])],{cwd:headphoneToolRoot,stdio:"inherit",windowsHide:true});
+  child.once("error",reject);child.once("exit",code=>code===0?resolveRun():reject(Error(`sdaheadphone cargo exited with ${code}`)));
+});
 const destination = join(root, "apps", "desktop", "native-renderer");
 await mkdir(destination, { recursive: true });
+const headphoneTarget=process.env.CARGO_TARGET_DIR?resolve(headphoneToolRoot,process.env.CARGO_TARGET_DIR):join(headphoneToolRoot,"target");
+await copyFile(join(headphoneTarget,...(targetTriple?[targetTriple]:[]),"release",`sdaheadphone${exeSuffix}`),join(destination,`sdaheadphone${exeSuffix}`));
 const cargoTarget = process.env.CARGO_TARGET_DIR ? resolve(renderer, process.env.CARGO_TARGET_DIR) : join(renderer, "target");
 const playerTarget = process.env.CARGO_TARGET_DIR ? resolve(nativePlayer, process.env.CARGO_TARGET_DIR) : join(nativePlayer, "target");
 const source = join(playerTarget, ...(targetTriple?[targetTriple]:[]), "release", `sda-desktop-player${exeSuffix}`);
@@ -46,6 +60,7 @@ if (!isWindows) {
   const { chmod } = await import("node:fs/promises");
   await chmod(target, 0o755);
   await chmod(roomHelper, 0o755);
+  await chmod(join(destination,`sdaheadphone${exeSuffix}`),0o755);
 }
 const hrtfDestination = join(destination, "hrtf-assets");
 const hrtfSets = [

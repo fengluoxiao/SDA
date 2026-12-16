@@ -25,6 +25,7 @@ extension SdaPlayer {
   let outputs=AVAudioSession.sharedInstance().currentRoute.outputs
   var selected=OutputDeviceSelection()
   selected.revision=outputDeviceSelection.revision+1
+  if outputs.count>1 {selected.name="多个音频输出"}
   if outputs.count == 1, let port=outputs.first {
    selected.name=String(port.portName.prefix(128))
    selected.uid=port.uid.utf8.count<=512 ? port.uid : ""
@@ -32,35 +33,23 @@ extension SdaPlayer {
    selected.bluetoothA2dp=port.portType == .bluetoothA2DP
    selected.systemSpatialSupported=port.isSpatialAudioEnabled
   }
-  let bindings=prefs.dictionary(forKey:"sda.outputDeviceProfiles") as? [String:String] ?? [:]
-  let bound=bindings[selected.uid]
-  let facts:[String:Any]=["uid":selected.uid,"boundUid":bound == nil ? "" : selected.uid,
-   "profile":bound ?? "reference","bluetoothA2dp":selected.bluetoothA2dp]
-  if let json=try? json(facts),
-     let result=(try? decodeReply(sda_ios_output_device_profile(json))) as? [String:Any] {
-   selected.profile=result["profile"] as? String ?? "reference"
-   selected.requiresNative=result["requiresNativeBinaural"] as? Bool ?? false
+  let facts:[String:Any]=["platform":"ios","uid":selected.uid,"transport":selected.portType,
+   "name":selected.name,"singleOutput":outputs.count==1]
+  if let state=try? headphoneProfiles.command("route",facts),let binding=state["selected"] as? [String:Any] {
+   selected.profile=binding["id"] as? String ?? "reference"
+   selected.requiresNative=selected.profile != "reference"
   }
   outputDeviceSelection=selected
-  if handle != nil && systemSpatial == nil {
-   do { _ = try command("outputDeviceProfile",["profile":selected.profile]) }
-   catch { failure=error.localizedDescription;recordPlaybackEvent("outputDeviceProfileError",detail:String(describing:error)) }
-  }
  }
 
  // Reject stale UI actions after the physical output changes. Native selection
  // and the stored per-device preference complete before the JS UI mirrors them.
  func bindOutputDeviceProfile(_ uid:String,_ profile:String) throws -> [String:Any] {
   refreshOutputDeviceSelection()
-  guard !uid.isEmpty,uid==outputDeviceSelection.uid,outputDeviceSelection.bluetoothA2dp else {
+  guard !uid.isEmpty,uid==outputDeviceSelection.uid else {
    throw SdaError.message("当前音频输出已改变，请重新选择耳机配置")
   }
-  guard ["reference","sony-wh1000xm5-broad-v1"].contains(profile) else {
-   throw SdaError.message("耳机配置无效")
-  }
-  var bindings=prefs.dictionary(forKey:"sda.outputDeviceProfiles") as? [String:String] ?? [:]
-  if profile=="reference" { bindings.removeValue(forKey:uid) } else { bindings[uid]=profile }
-  prefs.set(bindings,forKey:"sda.outputDeviceProfiles")
+  _ = try headphoneProfiles.command("bind",["uid":uid,"id":profile])
   refreshOutputDeviceSelection()
   return outputDeviceSelection.settings
  }

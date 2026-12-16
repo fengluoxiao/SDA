@@ -831,6 +831,12 @@ pub(super) fn apply_render_command(
             telemetry.publish_rendering_state(state);
             true
         }
+        render_command::RenderCommand::OutputProfile{bank}=>{
+            let revision=bank.revision();let result=state.set_output_profile_bank(*bank);
+            if result.is_err(){telemetry.output_device_rejected_revision.store(revision,Ordering::Release);}
+            telemetry.publish_rendering_state(state);
+            write_event(&Event::Ack{command:"setSdaHeadphone",accepted:result.is_ok(),detail:result.err().as_deref()});true
+        }
         render_command::RenderCommand::ResetTrackingPrediction=>{state.pose_predictor.reset();true}
         render_command::RenderCommand::TransportReset{epoch,command}=>{
             state.transport_epoch=epoch;
@@ -906,7 +912,9 @@ pub(super) fn apply_render_command(
             left,
             right,
         } => {
-            match headphone::HeadphoneCompensation::new(&left, &right, preamp) {
+            match headphone::HeadphoneCompensation::new(&left, &right, preamp).and_then(|compensation| {
+                if compensation.active() && state.output_device.active(){Err("output_profile_conflict: disable sdaheadphone first".into())}else{Ok(compensation)}
+            }) {
                 Ok(compensation) => {
                     state
                         .headphone
@@ -1340,6 +1348,16 @@ fn read_frame(
                 input.read_exact(&mut bytes)?;
                 let value: serde_json::Value = serde_json::from_slice(&bytes)
                     .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                if value["type"]=="setSdaHeadphone" {
+                    let revision=value["revision"].as_u64().unwrap_or(0);
+                    let result=(||->Result<(),String>{
+                        let bank=if value["path"].is_null(){crate::output_device::Bank::identity(revision)}
+                            else{let path=value["path"].as_str().ok_or("invalid profile path")?;let p=sda_headphone::read(std::path::Path::new(path))?;crate::output_device::Bank::prepared(&p.prepared,revision)};
+                        commands.push(render_command::RenderCommand::OutputProfile{bank:Box::new(bank)}).map_err(|_|"output profile queue full".into())
+                    })();
+                    if let Err(e)=result{write_event(&Event::Ack{command:"setSdaHeadphone",accepted:false,detail:Some(&e)});}
+                    return Ok(true);
+                }
                 if CONTROL_EXTENSION.read().expect("control extension lock").as_ref().is_some_and(|handler| handler.handle(&value)) { return Ok(true); }
                 let command = serde_json::from_value::<Command>(value)
                     .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;

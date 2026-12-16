@@ -75,3 +75,8 @@ apps/mobile/.expo/
 /apps/desktop/bwf-metadata.cjs
 /apps/mobile/modules/sda-core/ios/PersonalHrtfFusion/FaceFrame/
 /apps/mobile/modules/sda-core/ios/Licenses/FaceFrame/
+
+# Native headphone authoring outputs.
+/crates/sda-headphone/target/
+/apps/desktop/native-renderer/sdaheadphone
+/apps/desktop/native-renderer/sdaheadphone.exe

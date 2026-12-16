@@ -118,9 +118,11 @@ pub fn profile_for_binding(
 }
 
 #[derive(Clone)]
-struct Bank {
+pub struct Bank {
     profile: Profile,
-    filters: Option<[[FixedBiquad; 3]; 2]>,
+    id: String,
+    revision: u64,
+    filters: Option<[Vec<FixedBiquad>; 2]>,
     gain: f64,
 }
 impl Bank {
@@ -132,12 +134,14 @@ impl Bank {
                 FixedBiquad::new(rate, f1, q1, g1, false)?,
                 FixedBiquad::new(rate, f2, q2, g2, false)?,
             ];
-            Some([stages; 2])
+            Some([stages.to_vec(),stages.to_vec()])
         } else {
             None
         };
         Ok(Self {
             profile,
+            id: profile.id().into(),
+            revision: 0,
             filters,
             gain: if profile == Profile::Reference {
                 1.0
@@ -146,6 +150,15 @@ impl Bank {
             },
         })
     }
+    /// Called on the native control/preparation thread, never per sample.
+    pub fn prepared(p:&sda_headphone::Prepared,revision:u64)->Self {
+        let stages=p.coefficients.iter().map(|&c|FixedBiquad{c,z1:0.0,z2:0.0}).collect::<Vec<_>>();
+        Self{profile:Profile::Reference,id:p.file_sha256.clone(),revision,
+            filters:if stages.is_empty() && p.gain==1.0{None}else{Some([stages.clone(),stages])},gain:p.gain}
+    }
+    pub fn identity(revision:u64)->Self {let mut bank=Self::new(Profile::Reference,48000).unwrap();bank.revision=revision;bank}
+    pub fn revision(&self)->u64{self.revision}
+    pub fn active(&self)->bool{self.filters.as_ref().is_some_and(|f|!f[0].is_empty()) || self.gain!=1.0}
     fn process(&mut self, input: [f32; 2]) -> [f32; 2] {
         let Some(filters) = &mut self.filters else {
             return input;
@@ -189,11 +202,24 @@ impl Processor {
             .unwrap_or(&self.current)
             .profile
     }
+    fn target_bank(&self)->&Bank{self.queued.as_ref().or(self.next.as_ref()).unwrap_or(&self.current)}
+    pub(crate) fn codes(&self)->(u8,u8){let code=|b:&Bank|if b.profile==Profile::Reference && b.id!=Profile::Reference.id(){2}else{b.profile as u8};(code(&self.current),code(self.target_bank()))}
+    pub(crate) fn revisions(&self)->(u64,u64){(self.current.revision,self.target_bank().revision)}
+    pub(crate) fn active(&self)->bool{self.current.active() || self.next.as_ref().is_some_and(Bank::active) || self.queued.as_ref().is_some_and(Bank::active)}
     pub(crate) fn set(&mut self, profile: Profile, immediate: bool) -> Result<(), String> {
-        if self.target() == profile {
+        if self.target_bank().id == profile.id() {
             return Ok(());
         }
         let bank = Bank::new(profile, self.rate)?;
+        self.install(bank,immediate);Ok(())
+    }
+    pub(crate) fn install(&mut self, bank:Bank, immediate:bool) {
+        if self.target_bank().id==bank.id {
+            if let Some(queued)=&mut self.queued{queued.revision=bank.revision;}
+            else if let Some(next)=&mut self.next{next.revision=bank.revision;}
+            else {self.current.revision=bank.revision;}
+            return;
+        }
         if immediate {
             self.current = bank;
             self.next = None;
@@ -206,7 +232,6 @@ impl Processor {
         } else {
             self.queued = Some(bank);
         }
-        Ok(())
     }
     pub(crate) fn process(&mut self, input: [f32; 2]) -> [f32; 2] {
         let a = self.current.process(input);
@@ -221,12 +246,13 @@ impl Processor {
             self.next = self
                 .queued
                 .take()
-                .filter(|bank| bank.profile != self.current.profile);
+                .filter(|bank| bank.id != self.current.id);
         }
         result
     }
     pub(crate) fn reset(&mut self) {
-        self.current = Bank::new(self.target(), self.rate).unwrap();
+        if let Some(latest)=self.queued.take().or_else(||self.next.take()){self.current=latest;}
+        if let Some(filters)=&mut self.current.filters{for ear in filters{for stage in ear{stage.z1=0.0;stage.z2=0.0;}}}
         self.next = None;
         self.queued = None;
         self.frame = 0;
@@ -236,6 +262,21 @@ impl Processor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn imported_xm5_matches_existing_native_samples_and_reset_keeps_latest_revision() {
+        let profile=sda_headphone::decode(include_bytes!("../assets/sony-wh1000xm5/profile.sdaheadphone")).unwrap();
+        let mut original=Processor::new(48000);original.set(Profile::SonyWh1000Xm5,true).unwrap();
+        let mut imported=Processor::new(48000);imported.install(Bank::prepared(&profile.prepared,41),true);
+        for i in 0..16384 {
+            let input=[(i as f32*0.13).sin()*0.1,(i as f32*0.07).cos()*0.2];
+            assert_eq!(original.process(input),imported.process(input),"PCM difference at {i}");
+        }
+        imported.install(Bank::identity(42),false);for _ in 0..900{imported.process([0.01;2]);}
+        let mut next=(*profile.prepared).clone();next.file_sha256="other-validated-revision".into();
+        imported.install(Bank::prepared(&next,43),false);imported.reset();
+        assert_eq!(imported.revisions(),(43,43));assert_eq!(imported.process([0.0;2]),[0.0;2]);
+        imported.install(Bank::prepared(&next,44),false);assert_eq!(imported.revisions(),(44,44));
+    }
     #[test]
     #[ignore = "explicit coefficient/ear-timing audit; requires SDA_XM5_IMPULSE_FILE"]
     fn measured_native_output_device_impulse() {

@@ -1,8 +1,9 @@
 # sdaheadphone：通用耳机适配格式与电脑调试规范
 
-状态：设计草案 v1.0，2026-12-16。本文约定待实现的通用格式、导入和调试行为。
-iOS 1030 的基线提交是 `4935eb10c856c07280e721baf4789b1ab1786bd1`，目前只有内置
-XM5 配置及 UID 绑定；写入本文不代表该版本已经支持通用文件导入、电脑编辑或 IP 调试。
+状态：v1 实现规范，2026-12-16。共享原生格式库、电脑编辑、手机只读导入及 IP 调试
+已加入源码。iOS 1030 的基线提交是 `4935eb10c856c07280e721baf4789b1ab1786bd1`，
+该旧包仍只有内置 XM5 和 UID 绑定。新功能以新包编译结果和安装验证为准，不能据本文
+声称旧版本支持，也不能把主机集成测试当成手机实测。
 
 ## 1. 产品定义
 
@@ -43,9 +44,13 @@ XM5 配置及 UID 绑定；写入本文不代表该版本已经支持通用文�
 
 ### 3.1 在电脑制作
 
-电脑端提供可视化编辑器，能从现成参数 EQ、AutoEq 参数文件或有来源的测量数据
-建立配置，也能手动填写参数。原始频响必须由明确的目标曲线转换成补偿；不能把
-原始测量幅度直接当成补偿曲线。
+电脑端提供可视化编辑器，能导入现成配置、制作 JSON 和 AutoEq / EqualizerAPO
+参数文本，也能手动填写参数。有来源的原始测量须先在外部工具中按目标曲线拟合成
+参数 EQ；当前没有原始测量曲线自动拟合功能，不能把测量幅度直接当成补偿曲线。
+
+制作文件不需要连接耳机，也不需要设备 ID 或 MAC。同一文件可以分享给不同手机。
+手机导入后，再按当前输出的本地 UID 显式绑定；重新配对或换手机导致 UID 改变时，
+重新绑定已导入的配置即可。绑定记录不导出到文件中。
 
 制作时填写名称、品牌型号、适用工作状态和来源。ANC 开/关、耳塞套或耳罩、
 厂商 App EQ、连接方式会改变响应，应制作不同配置或明确标注适用条件。
@@ -78,7 +83,7 @@ XM5 配置及 UID 绑定；写入本文不代表该版本已经支持通用文�
 ### 3.3 电脑通过 IP 在手机调试
 
 手机开启“允许电脑调试”，显示自己的局域网 IP、端口与配对信息。电脑填写
-手机 IP 连接，也可以扫描二维码。完成配对后，电脑负责编辑，手机使用自己的
+手机 IP 连接，或复制手机连接信息到电脑粘贴；当前未实现二维码扫描。完成配对后，电脑负责编辑，手机使用自己的
 原生渲染器和当前连接的耳机试听。
 
 手机显示“电脑调试中 / 临时预览 / 未保存”等状态，参数仍只读。电脑可 A/B 切换
@@ -478,73 +483,55 @@ snapshot 最多每秒 2 次，不做逐样本/逐帧 RPC，不通过 JS 传输 P
 
 ## 9. XM5 迁移示例
 
-下例是电脑制作器的可读输入示意，最终导出必须是上述二进制。示例省略具体 SRCS、
-LCNS 文本，不能直接当成完整可导入文件。
+完整可编辑示例是 [`profile-document.json`](../apps/native-renderer/assets/sony-wh1000xm5/profile-document.json)，
+对应可导入二进制是 [`profile.sdaheadphone`](../apps/native-renderer/assets/sony-wh1000xm5/profile.sdaheadphone)。
+制作 JSON 的顶层字段为 `profileId`、`meta`、`preampDb`、`bands`、`sources`、`licenses`。
+`profileId` 是配置系列 UUID v4，不是设备标识；同系列修改保留 UUID，内容 SHA-256 区分版本。
+`preampDb: null` 会按滤波器自身响应计算固定余量，与歌曲音频无关。
 
-```json
-{
-  "name": "Sony WH-1000XM5 · Broad v1",
-  "manufacturer": "Sony",
-  "model": "WH-1000XM5",
-  "creationKind": "published-eq",
-  "scope": "model",
-  "rendererSampleRate": 48000,
-  "stereoMode": "shared-coefficients",
-  "conditions": {
-    "anc": "按来源测量状态确认",
-    "vendorEq": "off",
-    "padsOrTips": "stock",
-    "connection": "bluetooth-a2dp",
-    "firmware": "unspecified"
-  },
-  "preampDb": -2.0,
-  "bands": [
-    {"kind": "low-shelf", "frequencyHz": 105, "q": 0.70, "gainDb": -1.92},
-    {"kind": "peaking", "frequencyHz": 173, "q": 0.96, "gainDb": -3.36},
-    {"kind": "peaking", "frequencyHz": 1327, "q": 0.58, "gainDb": 1.98}
-  ]
-}
-```
+XM5 的 PEQP 长度为 `16 + 3*32 = 112` 字节。60% 强度已烘焙进最终 gainDb，
+导入后不能再乘 0.6。迁移文件使用原 f32 参数精确提升的 f64 值，保留 AutoEq 来源与
+MIT 许可；主机原生测试已逐样本对照旧补偿输出。
 
-其 PEQP 长度为 `16 + 3*32 = 112` 字节。当前 60% 强度已经包含在三个最终 gainDb
-中，导入后不能再乘 0.6。完整导出保留现有 AutoEq 固定版本、来源摘要和 MIT 声明。
-迁移须按既有原生脉冲与响应容差对照，处理现有 f32 参数提升到 f64 的数值差异，
-不能只用文本小数看起来相同来证明输出一致。
+原生制作器位于 `crates/sda-headphone`：
 
-制作器可提供如下命令行；这些是规划命令，当前仓库尚未提供该工具：
-
-```text
+```powershell
+cargo build --release --locked --manifest-path crates/sda-headphone/Cargo.toml
+sdaheadphone new --output headphone.json
 sdaheadphone build headphone.json --output MyHeadphone.sdaheadphone
+sdaheadphone import-eq ParametricEQ.txt --output MyHeadphone.sdaheadphone
 sdaheadphone inspect MyHeadphone.sdaheadphone
 sdaheadphone verify MyHeadphone.sdaheadphone
 ```
 
-手机导入成品无需运行这些命令。可视化电脑编辑器与命令行应复用同一个原生格式
-校验和制作库，避免导出端与导入端对参数定义理解不一致。
+先编辑 JSON 中的名称、作者、工作条件、频段、来源和许可，再 build。不要把其他耳机
+的补偿简单改名。文本导入支持 ON 的 PK、LS/LSC、HS/HSC，必须明确 Q；忽略 OFF
+频段，拒绝左右耳单独路由和无法确定语义的滤波器。导入文本不会推断原作者或授权。
+手机导入成品无需运行命令。电脑 UI 与手机复用同一 Rust 校验和系数库。
 
-## 10. 实施落点与顺序
+## 10. 实现落点
 
-| 落点 | 待实现工作 |
+| 落点 | 实现 |
 |---|---|
-| 共享 Rust 格式模块 | `sdaheadphone` 读写、摘要、有界解析、元数据与 PEQP 校验；供电脑、手机和制作器复用 |
-| `apps/native-renderer/src/output_device.rs` | 将硬编码型号选择扩展为已准备配置句柄，保留固定 DSP、精确旁路和切换语义 |
-| 旧 `headphone.rs` 与音色模拟选择 | 增加统一互斥规则，避免补偿重复应用；不把现有 JS 合成搬进实时路径 |
-| 原生移动宿主 | 文件导入事务、不可变配置库、设备绑定、状态快照、后台准备和调试会话 |
-| 手机设置 | 导入入口、配置列表、只读详情、绑定/停用/删除、电脑调试状态与结束按钮 |
-| 电脑端 | 参数编辑、来源记录、曲线校核、二进制导出、手机 IP 配对和远程 A/B/提交 |
-| iOS / Android 文件关联 | 注册扩展名、MIME/UTI、系统文件选择和外部打开；与歌曲导入分流 |
+| `crates/sda-headphone` | 二进制读写、制作 CLI、来源/许可、有界校验和固定系数准备 |
+| `apps/native-renderer/src/output_device.rs` | 已准备 PEQ、两耳独立历史、50 ms 原生过渡、版本状态 |
+| 原生 renderer / `headphone.rs` | 与旧 FIR 耳机模拟互斥，旁路和 authored 路径保护 |
+| `crates/sda-native/src/headphone.rs` | 不可变配置库、当前路由内存选择、本地 UID 绑定、迁移 |
+| `crates/sda-native/src/headphone/debug.rs` | 配对 TLS、手机允许、临时预览、A/B、提交和回退 |
+| iOS / Android 原生宿主与设置 | 文件导入、只读详情、绑定/停用/删除/分享及调试状态 |
+| `apps/web/src/components/HeadphoneProfileEditor.tsx` | 电脑编辑、曲线校核、导出、IP 配对与手机预览 |
+| `apps/desktop/sdaheadphone-editor.cjs` | 原生工具控制、系统文件操作、证书固定和配置传输 |
 
-建议先实现共享格式库和 XM5 等价迁移，再打通手机导入与只读使用，然后实现电脑
-编辑与 IP 预览/提交。已有绑定保留；XM5 内置配置迁移后也使用通用配置描述，不再
-要求每增加一个型号就增加一个 Rust 枚举项。
+内置 XM5 也走通用二进制；添加型号无需扩展型号枚举。旧 XM5 UID 绑定在 iOS 迁移一次。
+后台加载尚未完成时不阻塞歌曲，也不在同一首播放中稍后自行套用补偿；设置显示等待下次播放。
 
-v1 不加入长 FIR、左右不同的个人测量补偿、空间声场参数或设备固件配置。后续如
-加入这些能力，必须定义新的明确版本、能力协商和时序验证，旧读取器拒绝未支持的
-必需处理块；不能复用 v1 字段而改变已有文件的声音。
+v1 不加入原始测量拟合、二维码扫描、长 FIR、左右不同的个人补偿、空间声场参数或
+设备固件配置。后续扩展须有明确版本与能力协商，旧读取器拒绝未知必需处理块。
 
 ## 11. 验收标准
 
-以下是后续实现的验收要求，本文未声称它们已经全部实现或测试通过。
+以下是实现的验收要求。主机自动化已覆盖格式、XM5 输出、配置绑定及原生 TLS 调试链路；
+手机 SDK 编译、安装 UI 和耳机试听应分别记录，不能合并成一个“全部验证”。
 
 | 范围 | 必须验证的行为 |
 |---|---|
@@ -563,7 +550,13 @@ v1 不加入长 FIR、左右不同的个人测量补偿、空间声场参数或�
 
 实现中的调查测试与设备打包分开执行。需要 iOS 包时，仍从 master 的
 `ios-shared-cache.yml` 入口以推送后的不可变源码提交和 `package-only` 打包。
-此文档变更不需要重新生成 IPA。
+文档本身不构成安装包或真机验收证据。
+
+本次主机验证记录（2026-12-16）：格式库 6 项通过；原生输出相关 6 项通过；配置库与
+调试边界 5 项通过；电脑文件/证书测试 2 项通过。独立执行的 Electron 控制模块 →
+Rust TLS 服务 → 原生渲染 worker 回环已完成预览、A/B、commit、断开，并验证正式
+绑定保留、草稿和会话清除。移动/网页 TypeScript 与既有 iOS UI 检查通过。
+这些结果不代表 iPhone 安装界面、真实网络或 XM5 听感已经验证。
 
 ## 12. 相关实现与资料
 

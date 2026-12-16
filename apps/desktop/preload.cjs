@@ -170,6 +170,7 @@ contextBridge.exposeInMainWorld("sdaDesktop", {
   close: (id) => ipcRenderer.invoke("sda:close", id),
   readBundledHeadphoneFir: (assetPath) => ipcRenderer.invoke("sda:read-bundled-headphone-fir", assetPath),
   readBundledHrtf: (assetPath) => ipcRenderer.invoke("sda:read-bundled-hrtf", assetPath),
+  headphoneEditor: (request) => ipcRenderer.invoke("sda:headphone-editor", request),
   importHeadphoneProfile: () => ipcRenderer.invoke("sda:import-headphone-profile"),
   listHeadphoneProfiles: () => ipcRenderer.invoke("sda:list-headphone-profiles"),
   readHeadphoneProfile: (id) => ipcRenderer.invoke("sda:read-headphone-profile", id),

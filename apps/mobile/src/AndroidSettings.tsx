@@ -1,3 +1,5 @@
+import { useHeadphoneDebug } from "./headphone-debug";
+import { useHeadphoneProfiles } from "./headphone-profiles";
 import { showListeningCalibration } from "./listening-calibration";
 import { sceneDisplayCapabilities } from "./scene-display";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -21,6 +23,8 @@ const compose: typeof import("@expo/ui/jetpack-compose") | null = Platform.OS ==
   ? require("@expo/ui/jetpack-compose") : null;
 
 export function AndroidSettings({ player: p, dark, onClose, phoneLayoutOptions = true }: { player: PlayerProps; dark: boolean; onClose(): void; phoneLayoutOptions?: boolean }) {
+  const headphoneDebug = useHeadphoneDebug();
+  const headphone = useHeadphoneProfiles();
   const appTheme = useAppTheme();
   const insets = useSafeAreaInsets();
   const header = androidHeaderLayout(insets.top);
@@ -86,6 +90,37 @@ export function AndroidSettings({ player: p, dark, onClose, phoneLayoutOptions =
       <Text accessibilityRole="header" style={[s.headerTitle, { color: c.ink }]}>设置</Text>
     </View>}
     <ScrollView showsVerticalScrollIndicator scrollEventThrottle={32} onScroll={event => setScrolled(event.nativeEvent.contentOffset.y > 1)} contentContainerStyle={[s.content, hasAndroidChrome && { paddingTop: header.height, paddingBottom: 32 + insets.bottom }]} scrollIndicatorInsets={{ top: hasAndroidChrome ? header.height : 0, bottom: insets.bottom }}>
+      {section("当前输出设备", <>
+        <View style={s.row}><View style={s.copy}>{text(headphone.state?.route.name || "等待原生耳机配置模块", false, s.title)}
+          {text(`${headphone.state?.route.uid.startsWith("session:") ? "会话标识" : "设备 ID"}：${headphone.state?.route.uid || "暂无"}`, true, s.subtitle)}</View></View>
+        {menu("此设备的声音配置", headphone.state?.profiles.find(profile => profile.id === headphone.state?.baseline)?.name || "原始输出",
+          [{ id: "reference", label: "原始输出" }, ...(headphone.state?.profiles || []).map(profile => ({ id: profile.id, label: `${profile.name} · ${profile.id.slice(0, 8)}` }))],
+          headphone.state?.baseline || "reference", id => { void headphone.bind(id); }, headphone.busy || !headphone.state?.route.uid || !headphone.state.route.singleOutput)}
+        <View style={s.row}>{text(headphone.status, true, s.subtitle)}</View>
+        <Pressable style={s.row} disabled={headphone.busy || !headphone.state} onPress={() => { void headphone.importFile(); }}>
+          {text(headphone.busy ? "正在处理…" : "导入 .sdaheadphone", false, s.title)}</Pressable>
+        {!!headphone.state?.selected && <>
+          <View style={s.row}><View style={s.copy}>{text(`作者：${headphone.state.selected.meta.author} · 版本：${headphone.state.selected.id.slice(0, 12)}`, true, s.subtitle)}{text(Object.entries(headphone.state.selected.meta.conditions).map(([key, value]) => `${key}: ${value}`).join("\n"), true, s.subtitle)}{text(`${headphone.state.selected.preampDb.toFixed(2)} dB · ${headphone.state.selected.bands.length} 个频段 · 参数只读`, true, s.subtitle)}
+            {text(headphone.state.selected.bands.map(band => `${band.kind} · ${band.frequencyHz.toFixed(0)} Hz · Q ${band.q.toFixed(2)} · ${band.gainDb.toFixed(2)} dB`).join("\n"), true, s.subtitle)}</View></View>
+          <Pressable style={s.row} onPress={() => Alert.alert("来源与许可", JSON.stringify({ sources: headphone.state!.selected!.sources, licenses: headphone.state!.selected!.licenses }, null, 2))}>{text("来源与许可", false, s.title)}</Pressable>
+          <Pressable style={s.row} disabled={headphone.busy} onPress={() => { void headphone.exportFile(); }}>{text("分享配置原文件", false, s.title)}</Pressable>
+          {!headphone.state.profiles.find(profile => profile.id === headphone.state!.selected!.id)?.builtin && <Pressable style={s.row} disabled={headphone.busy} onPress={headphone.remove}>{text("删除此配置", false, s.title)}</Pressable>}
+        </>}
+      </>, "先导入，再绑定当前输出。手机参数只读，电脑负责编辑。名称不参与识别，设备 ID 变化后重新绑定。无法获取设备标识时仅本次会话使用；USB 标识可能属于适配器。打开歌曲不检测耳机、不分析歌曲。")}
+      {section("电脑调试耳机配置", <>
+        {toggle("允许电脑调试", headphoneDebug.state?.enabled || false, value => { void headphoneDebug.configure(value); }, headphoneDebug.busy || !headphoneDebug.state)}
+        {headphoneDebug.state?.enabled && <>
+          <View style={s.row}><View style={s.copy}>{text((headphoneDebug.state.addresses || []).map(host => `${host}:${headphoneDebug.state!.port}`).join("\n"), false, s.subtitle)}
+            {text(`配对码：${headphoneDebug.state.code}`, false, s.title)}{text(`SHA-256：${headphoneDebug.state.fingerprint}`, true, s.subtitle)}</View></View>
+          <Pressable style={s.row} onPress={() => { void headphoneDebug.copy(); }}>{text("复制连接信息", false, s.title)}</Pressable>
+          {!!headphoneDebug.state.pending && <>
+            <View style={s.row}>{text(`${headphoneDebug.state.pending.name} 请求连接`, false, s.title)}</View>
+            <Pressable style={s.row} onPress={() => { void headphoneDebug.approve(true); }}>{text("允许此电脑调试", false, s.title)}</Pressable>
+            <Pressable style={s.row} onPress={() => { void headphoneDebug.approve(false); }}>{text("拒绝", false, s.title)}</Pressable>
+          </>}
+          <View style={s.row}>{text(headphoneDebug.state.connected ? "已连接 · 手机参数只读" : "等待电脑连接", true, s.subtitle)}</View>
+        </>}
+      </>, "电脑按手机 IP 连接；复制连接信息，在电脑耳机适配页粘贴并在手机允许。电脑编辑，手机只读试听。未写入的预览在断线、换耳机或进入后台时恢复正式配置。")}
       {section("播放操作", <View style={s.actions}>
         {action("重新播放", "arrow.counterclockwise", p.play, p.busy || !p.selectedUri)}
         {action("停止播放", "stop.fill", p.stop, p.busy || !p.playing, true)}

@@ -10,6 +10,7 @@ on:
       - 'apps/mobile/modules/sda-core/ios/PlaybackEndDrain.swift'
       - 'apps/mobile/modules/sda-core/ios/SdaPlayer.swift'
       - 'apps/mobile/modules/sda-core/ios/OutputDeviceProfile.swift'
+      - 'apps/mobile/modules/sda-core/ios/HeadphoneProfiles.swift'
       - 'apps/mobile/modules/sda-core/ios/SdaModule.swift'
       - 'apps/mobile/modules/sda-core/ios/DiagnosticSnapshotCache.swift'
       - 'apps/mobile/modules/sda-core/ios/RemoteDiagnostics.swift'
@@ -78,7 +79,7 @@ jobs:
         run: |
           set -o pipefail
           root=apps/mobile/modules/sda-core/ios
-          xcrun swiftc -typecheck -swift-version 5 -target arm64-apple-ios16.4 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -import-objc-header "$root/SdaBridge.h" "$root/SdaPlayer.swift" "$root/OutputDeviceProfile.swift" "$root/HeadphoneTracking.swift" "$root/RemoteDiagnostics.swift" "$root/DiagnosticSnapshotCache.swift" "$root/PlaybackLifecycle.swift" "$root/PlaybackEndDrain.swift" "$root/PlaybackStorage.swift" "$root/Mp4ImportSession.swift" "$root/OutputCallbackWatchdog.swift" "$root/ArtworkColor.swift" "$root/CompressedInput.swift" "$root/IndexedCompressedInput.swift" "$root/SystemSpatial360.swift" "$root/SystemAudioBufferPolicy.swift" "$root/Phase360Prototype.swift" 2>&1 | tee reader-artifacts/ios-typecheck.txt
+          xcrun swiftc -typecheck -swift-version 5 -target arm64-apple-ios16.4 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -import-objc-header "$root/SdaBridge.h" "$root/SdaPlayer.swift" "$root/OutputDeviceProfile.swift" "$root/HeadphoneProfiles.swift" "$root/HeadphoneTracking.swift" "$root/RemoteDiagnostics.swift" "$root/DiagnosticSnapshotCache.swift" "$root/PlaybackLifecycle.swift" "$root/PlaybackEndDrain.swift" "$root/PlaybackStorage.swift" "$root/Mp4ImportSession.swift" "$root/OutputCallbackWatchdog.swift" "$root/ArtworkColor.swift" "$root/CompressedInput.swift" "$root/IndexedCompressedInput.swift" "$root/SystemSpatial360.swift" "$root/SystemAudioBufferPolicy.swift" "$root/Phase360Prototype.swift" 2>&1 | tee reader-artifacts/ios-typecheck.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:

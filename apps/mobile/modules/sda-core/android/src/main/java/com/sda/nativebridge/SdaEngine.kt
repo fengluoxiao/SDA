@@ -8,6 +8,11 @@ package com.sda.nativebridge
 object SdaEngine {
     init { System.loadLibrary("sda_native") }
 
+    external fun nativeHeadphoneCreate(root: String): Long
+    external fun nativeHeadphoneCommand(service: Long, operation: String, args: String): String
+    external fun nativeHeadphoneImport(service: Long, bytes: ByteArray): String
+    external fun nativeHeadphoneAttach(ptr: Long, service: Long): String
+    external fun nativeHeadphoneClose(service: Long)
     external fun nativeConfigureAcceleration(directory: String, sdk: Int, preparation: String): String
     external fun nativeInit(configJson: String, hrtfPath: String): Long
     external fun nativeInitError(): String

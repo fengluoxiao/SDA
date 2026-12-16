@@ -15,6 +15,7 @@ enum SdaError: LocalizedError {
 
 final class SdaPlayer {
  var renderingSelectionEpoch = 0
+ let headphoneProfiles=HeadphoneProfiles()
  var outputDeviceSelection=OutputDeviceSelection()
  let lock = NSRecursiveLock()
  let feeder = DispatchQueue(label: "sda.ios.decode", qos: .userInitiated)
@@ -298,7 +299,7 @@ final class SdaPlayer {
    "objectRendering":(s["direct"] as? Bool ?? true),"binauralEnabled":s["binauralEnabled"]!,"directObjectHrtf":s["direct"]!,"directionalHrtf":s["directional"]!,"hrtfWetWeight":s["hrtfWetWeight"]!, "referenceMonitor":s["roomId"]!]
   // Bind the source before exposing the engine or starting an audio callback.
   if let codec { configuration["sourceCodec"]=codec }
-  configuration["outputDeviceProfile"]=outputDeviceSelection.profile
+  configuration["headphoneService"]=headphoneProfiles.handle
   let config = try json(configuration)
   var error: UnsafeMutablePointer<CChar>?
   guard let h = sda_ios_create(config, try hrtfPath(s["hrtfSet"] as! String), &error) else {
@@ -495,7 +496,7 @@ final class SdaPlayer {
     self.locked {
      self.inBackground = notification == UIApplication.didEnterBackgroundNotification
      if !self.inBackground { self.refreshOutputDeviceSelection() }
-     if self.inBackground { self.backgroundTransitions += 1 }
+     if self.inBackground { self.backgroundTransitions += 1; _ = try? self.headphoneProfiles.command("debugStop") }
      self.recordPlaybackEvent(self.inBackground ? "background" : "foreground")
      do { try self.recoverOutputIfNeeded("lifecycle") } catch { self.recordPlaybackEvent("outputRecoveryError",detail:String(describing:error)) }
      if !self.allowsHeadTrackingNow { self.stopHeadTracking() } else { self.startHeadTracking() }
@@ -571,7 +572,7 @@ final class SdaPlayer {
    alacUpmixActive = input.isAlac && prefs.bool(forKey:"sda.alacStereoUpmix")
    layout = input.isAlac ? (alacUpmixActive ? "7.1.4" : "2.0") : (ext == "mhas" ? "360RA-13" : "7.1.4")
    do {
-    if !input.isSdar && !outputDeviceSelection.requiresNative && (prefs.object(forKey:"sda.binauralEnabled") as? Bool ?? true) && (!input.isAv3a || input.av3aSpeakerBed) && ((["mhas", "av3a"].contains(ext) && prefs.bool(forKey:"sda.systemSpatial360RA")) || (input.isAlac && prefs.bool(forKey:"sda.systemSpatialStereo"))) {
+    if !input.isSdar && !headphoneProfiles.requiresNativeRenderer && (prefs.object(forKey:"sda.binauralEnabled") as? Bool ?? true) && (!input.isAv3a || input.av3aSpeakerBed) && ((["mhas", "av3a"].contains(ext) && prefs.bool(forKey:"sda.systemSpatial360RA")) || (input.isAlac && prefs.bool(forKey:"sda.systemSpatialStereo"))) {
      stopHeadTracking()
      let session = AVAudioSession.sharedInstance()
      try session.setCategory(.playback, mode:.default, options:[])

@@ -28,6 +28,7 @@ struct IosEngineConfig {
     engine: EngineConfig,
     source_codec: Option<String>,
     output_device_profile: Option<sda_native_renderer::output_device::Profile>,
+    headphone_service: Option<u64>,
 }
 
 #[derive(Default,serde::Deserialize)]
@@ -175,6 +176,7 @@ pub unsafe extern "C" fn sda_ios_create(
             if let Some(codec) = &source.source_codec { engine.select_compressed_codec(codec)?; }
             engine.load_hrtf(unsafe { text(hrtf)? })?;
             engine.set_output_device_profile(source.output_device_profile.unwrap_or_default())?;
+            if let Some(id)=source.headphone_service {engine.connect_headphone_service(id)?;}
             let output = Arc::new(PullOutput::default());
             engine.start(output.clone())?;
             let start = Instant::now();
@@ -270,8 +272,11 @@ pub unsafe extern "C" fn sda_ios_command(
                 if let Some((_, telemetry)) = host.output.state.get() {
                     let device=telemetry.output_device_profiles.load(Ordering::Acquire);
                     use sda_native_renderer::output_device::Profile;
-                    status["outputDeviceCompensation"]=json!({"current":Profile::from_code(device as u8).id(),
-                        "target":Profile::from_code((device>>8) as u8).id(),"active":device&(1<<16)!=0});
+                    let label=|code|if code==2{"sdaheadphone"}else{Profile::from_code(code).id()};
+                    status["outputDeviceCompensation"]=json!({"current":label(device as u8),
+                        "target":label((device>>8) as u8),"active":device&(1<<16)!=0,
+                        "currentRevision":telemetry.output_device_current_revision.load(Ordering::Acquire),
+                        "targetRevision":telemetry.output_device_target_revision.load(Ordering::Acquire)});
                     let (blocks, total, maximum) = telemetry.render_timing();
                     status["callbackMissingFrames"] = json!(telemetry.callback_missing_frames());
                     status["renderBlocks"] = json!(blocks);

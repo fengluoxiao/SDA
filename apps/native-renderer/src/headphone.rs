@@ -25,6 +25,9 @@ pub(super) struct HeadphoneCompensation {
 }
 
 impl HeadphoneCompensation {
+    pub(super) fn active(&self)->bool {
+        !self.identity || self.preamp!=1.0 || self.pending.as_ref().is_some_and(|p|p.active()) || self.queued.as_ref().is_some_and(|p|p.active())
+    }
     pub(super) fn bypass() -> Result<Self, String> {
         Self::new(&[1.0, 0.0], &[1.0, 0.0], 1.0)
     }

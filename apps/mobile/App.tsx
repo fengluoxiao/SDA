@@ -1,3 +1,4 @@
+import { importHeadphoneAsset, isHeadphoneFile, openHeadphoneLink } from "./src/headphone-profiles";
 import { listeningProfile, DEFAULT_LISTENING_PROFILE, type ListeningProfile } from "./src/listening-profile";
 import { cleanupRetiredAiSettings } from "./src/retired-ai-cleanup";
 import { readExternalLyric, releaseLyricPickerCopy, readFileLyrics } from "./src/lyric-files";
@@ -6,7 +7,7 @@ import { FileOpenLyrics, lyricTrackMetadata, type LyricPreparationOptions } from
 import { primeArtworkColor } from "./src/artwork-color";
 import { hasSystemVolumeSlider } from "./src/SystemVolumeSlider";
 import React from "react";
-import { Platform, Linking, AppState, type NativeEventSubscription } from "react-native";
+import { Platform, Alert, Linking, AppState, type NativeEventSubscription } from "react-native";
 import renderingPresets from "./rendering-presets.json";
 import { prepare360RaMp4, type MpeghMp4Host } from "./src/mpeghMp4";
 import { nextPlaylistItemId, adjacentPlaylistItemId, type PlaybackMode } from "../web/src/playbackOrder";
@@ -47,6 +48,8 @@ interface IOSPlaybackSnapshot {
 interface ObjectPoint extends MobileObjectPoint { samplePos: number; hasPos: boolean }
 interface SdaEngineModule extends MpeghMp4Host {
   addListener?(name: "onMediaCommand", callback: (event: { command: string; hash: string; paused?: boolean }) => void): NativeEventSubscription;
+  addListener?(name: "onHeadphoneImport", callback: () => void): NativeEventSubscription;
+  takeHeadphoneImportResult?(): string;
   configurePlaybackQueue?(json: string, mode: string): void;
   currentTrackHash?(): string;
   playbackSnapshot?(includeObjects: boolean): string;
@@ -227,7 +230,9 @@ export default class App extends React.Component<Record<string, never>, State> {
     const showPlayback = () => this.setState(previous => ({ playbackPageRequest: previous.playbackPageRequest + 1 }));
     this.lifecycleSubscriptions.push(Linking.addEventListener("url", ({ url }) => {
       if (/^(sda|app\.sda\.mobile):\/\/now-playing(?:[/?#]|$)/.test(url)) showPlayback();
+      else if (Platform.OS !== "android") { void openHeadphoneLink(url); }
     }));
+    if (Platform.OS !== "android") void Linking.getInitialURL().then(uri => { if (uri) void openHeadphoneLink(uri); });
     this.lifecycleSubscriptions.push(AppState.addEventListener("change", state => {
       this.foreground = state === "active";
       if (this.foreground) void cleanupRetiredAiSettings();
@@ -243,6 +248,15 @@ export default class App extends React.Component<Record<string, never>, State> {
       const engine = this.getEngine();
       this.attachLiveNativeQueue(engine);
       if (Platform.OS === "android" && engine.addListener) {
+        const consumeHeadphoneImport = () => {
+          const message = engine.takeHeadphoneImportResult?.();
+          if (!message) return;
+          try { const result = typeof message === "string" ? JSON.parse(message) : message;
+            Alert.alert(result.ok ? "耳机配置已导入" : "耳机配置导入失败", result.ok ? `${result.name}\n请在设置中为当前输出设备绑定配置。` : result.error);
+          } catch {}
+        };
+        this.lifecycleSubscriptions.push(engine.addListener("onHeadphoneImport", consumeHeadphoneImport));
+        consumeHeadphoneImport();
         this.lifecycleSubscriptions.push(engine.addListener("onMediaCommand", event => {
           if (event.hash !== this.state.queue[this.state.queueIndex]?.contentHash) return;
           if (event.command === "next") this.skipTrack(1);
@@ -437,7 +451,11 @@ export default class App extends React.Component<Record<string, never>, State> {
         multiple: true,
       });
       if (result.canceled) return;
-      const audioAssets = result.assets.filter(asset => !/\.(?:lrc|ttml)$/i.test(asset.name));
+      const headphoneAssets = result.assets.filter(asset => isHeadphoneFile(asset.name));
+      for (const asset of headphoneAssets) await importHeadphoneAsset(asset);
+      if (headphoneAssets.length) Alert.alert("耳机配置已导入", "请在设置中为当前输出设备选择并绑定配置。");
+      if (headphoneAssets.length === result.assets.length) return;
+      const audioAssets = result.assets.filter(asset => !/\.(?:lrc|ttml|sdaheadphone)$/i.test(asset.name));
       const sidecars = result.assets.filter(asset => /\.(?:lrc|ttml)$/i.test(asset.name));
       const lyricAttachments = new Map<string, LyricSource>();
       const stem = (name: string) => name.replace(/\.[^.]+$/, "").normalize("NFC").toLocaleLowerCase();

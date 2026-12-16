@@ -42,6 +42,13 @@ public final class SdaModule: Module {
    MPNowPlayingInfoCenter.default().nowPlayingInfo=nil
    MPNowPlayingInfoCenter.default().playbackState = .stopped
    player.configureDiagnostics(false)
+   if !player.prefs.bool(forKey:"sda.headphone.legacyMigrated") {
+    let bindings=player.prefs.dictionary(forKey:"sda.outputDeviceProfiles") as? [String:String] ?? [:]
+    let uids=bindings.filter {$0.value=="sony-wh1000xm5-broad-v1"}.map {$0.key}
+    if (try? player.headphoneProfiles.command("migrate",["platform":"ios","transport":AVAudioSession.Port.bluetoothA2DP.rawValue,"uids":uids])) != nil {
+     player.prefs.set(true,forKey:"sda.headphone.legacyMigrated")
+    }
+   }
    player.installSystemControls()
    player.locked { player.refreshOutputDeviceSelection(); player.startHeadTracking() }
    #if targetEnvironment(simulator)
@@ -65,6 +72,35 @@ public final class SdaModule: Module {
   Function("bindOutputDeviceProfile") { (uid:String,profile:String) in try player.locked {
    try player.json(player.bindOutputDeviceProfile(uid,profile))
   } }
+  Function("headphoneDebugState") {try player.json(player.headphoneProfiles.debugState())}
+  Function("copyHeadphoneDebugConnection") {try player.headphoneProfiles.copyDebugConnection();return true}
+  Function("approveHeadphoneDebug") {(ticket:String,allowed:Bool) in try player.json(player.headphoneProfiles.command("debugApprove",["ticket":ticket,"allowed":allowed]))}
+  AsyncFunction("configureHeadphoneDebug") {(enabled:Bool,promise:Promise) in
+   player.headphoneProfiles.imports.async {
+    do {promise.resolve(try player.json(player.headphoneProfiles.command(enabled ? "debugStart" : "debugStop")))}
+    catch {promise.reject("ERR_HEADPHONE_DEBUG",error.localizedDescription)}
+   }
+  }
+  Function("headphoneProfileState") {try player.json(player.headphoneProfiles.command("snapshot"))}
+  Function("headphoneProfileDetail") {(id:String) in try player.json(player.headphoneProfiles.command("detail",["id":id]))}
+  AsyncFunction("importHeadphoneProfile") {(uri:String,promise:Promise) in
+   player.headphoneProfiles.imports.async {
+    do {promise.resolve(try player.json(player.headphoneProfiles.importFile(uri)))}
+    catch {promise.reject("ERR_HEADPHONE_IMPORT",error.localizedDescription)}
+   }
+  }
+  AsyncFunction("deleteHeadphoneProfile") {(id:String,promise:Promise) in
+   player.headphoneProfiles.imports.async {
+    do {promise.resolve(try player.json(player.headphoneProfiles.command("delete",["id":id])))}
+    catch {promise.reject("ERR_HEADPHONE_DELETE",error.localizedDescription)}
+   }
+  }
+  AsyncFunction("exportHeadphoneProfile") {(id:String,promise:Promise) in
+   player.headphoneProfiles.imports.async {
+    do {promise.resolve(try player.json(player.headphoneProfiles.exportFile(id)))}
+    catch {promise.reject("ERR_HEADPHONE_EXPORT",error.localizedDescription)}
+   }
+  }
   Function("hrtfStatus") { player.locked { player.hrtfState } }
   Function("playbackDiagnostics") { try player.locked { try player.json(player.playbackEvents) } }
   Function("playbackSnapshot") { (includeObjects:Bool) in try player.json(player.playbackSnapshot(includeObjects:includeObjects)) }

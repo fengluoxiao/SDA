@@ -9,6 +9,10 @@
 char *sda_ios_validate_hrtf(const char *path);
 void *sda_ios_create(const char *config, const char *hrtf, char **error);
 char *sda_ios_output_device_profile(const char *route);
+uint64_t sda_headphone_create(const char *root);
+void sda_headphone_destroy(uint64_t service);
+char *sda_headphone_command(uint64_t service, const char *operation, const char *args);
+void sda_headphone_string_free(char *text);
 void *sda_ios_prepare_cues(const char *path, const char *layout, float gain, char **error);
 void *sda_ios_prepare_reference(const char *path, const char *layout, const char *id, float gain, char **error);
 char *sda_ios_apply_cues(void *engine, void *prepared);

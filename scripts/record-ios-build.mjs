@@ -58,8 +58,14 @@ paths.push('scripts/patch-ios-tab-accessory-selection.cjs');
 paths.push('apps/mobile/src/joc-settings.ts','harletty-bridge/eac3/src/eac3dec/joc.rs','harletty-bridge/eac3/src/eac3dec/pcm.rs','packages/core/src/eac3_pipeline.rs');
 paths.push('apps/native-renderer/src/object_extent.rs');
 paths.push('apps/native-renderer/src/output_device.rs','apps/mobile/modules/sda-core/ios/OutputDeviceProfile.swift');
+paths.push('crates/sda-headphone/Cargo.toml','crates/sda-headphone/Cargo.lock','crates/sda-headphone/src/lib.rs','crates/sda-headphone/src/main.rs');
+paths.push('crates/sda-native/Cargo.toml','crates/sda-native/src/headphone.rs','crates/sda-native/src/headphone/debug.rs');
+paths.push('apps/native-renderer/Cargo.toml','apps/native-renderer/Cargo.lock');
+paths.push('apps/mobile/modules/sda-core/ios/HeadphoneProfiles.swift','apps/mobile/modules/sda-core/ios/SdaCore.podspec');
+paths.push('apps/mobile/src/headphone-profiles.ts','apps/mobile/src/headphone-debug.ts','apps/mobile/src/IOSHeadphoneDebugSettings.tsx');
+paths.push('apps/mobile/modules/sda-core/android/src/main/java/app/sda/mobile/sda/HeadphoneProfiles.kt','apps/mobile/modules/sda-core/android/src/main/java/app/sda/mobile/sda/SdaModule.kt','apps/mobile/modules/sda-core/android/src/main/java/com/sda/nativebridge/SdaEngine.kt');
 paths.push('apps/mobile/src/IOSOutputDeviceSettings.tsx');
-for(const name of ['NOTICE.md','LICENSE.txt','profile.json','AutoEq-oratory-ParametricEQ.txt']) paths.push('apps/native-renderer/assets/sony-wh1000xm5/'+name);
+for(const name of ['NOTICE.md','LICENSE.txt','profile.json','AutoEq-oratory-ParametricEQ.txt','profile-document.json','profile.sdaheadphone']) paths.push('apps/native-renderer/assets/sony-wh1000xm5/'+name);
 const sources=Object.fromEntries(paths.map(path=>[path,sha(readFileSync(join(root,path)))]));
 const sourceCheckoutCommit=execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim();
 const sourceCommit=process.env.SDA_SOURCE_COMMIT??process.env.GITHUB_SHA??sourceCheckoutCommit;
@@ -144,9 +150,15 @@ info.objectExtent={algorithm:objectExtentAlgorithm,scope:'shared-measured-48kHz-
 const outputDeviceProfile=JSON.parse(readFileSync(join(root,'apps/native-renderer/assets/sony-wh1000xm5/profile.json'),'utf8'));
 info.outputDeviceCompensation={algorithm:outputDeviceProfile.algorithm,sourceRevision:outputDeviceProfile.sourceRevision,
     sonyWh1000xm5:{preampDb:outputDeviceProfile.preampDb,strength:outputDeviceProfile.sourceStrength,bands:outputDeviceProfile.bands},
-    selection:'native-single-a2dp-explicit-uid-binding',unknownDevice:'reference',coldSelectionBeforePCM:true,
+    selection:'native-single-output-explicit-uid-binding',unknownDevice:'reference',coldSelectionBeforePCM:true,
     deviceDiscoveryAtFileOpen:false,deviceNameUsedForMatching:false,deviceSelectionEvents:'module-route-capability-foreground-settings',
     xm5SystemPathFallback:'native-binaural-on-file-open',programmeAnalysis:false,persistentAudioCache:false,
+    deviceListeningVerified:false};
+info.headphoneProfiles={format:'sdaheadphone/1',magic:'SDAHPF\r\n',sharedNativeCodec:true,sampleRate:48000,
+    maxFileBytes:262144,maxBands:32,mobileParametersReadOnly:true,importBeforeBinding:true,deviceIdentityInProfile:false,
+    selection:'native-prepared-profile-per-local-output-uid',deviceDiscoveryAtSongOpen:false,programmeAnalysis:false,persistentAudioCache:false,
+    desktopEditor:'native-authoring-tool',debug:{transport:'paired-tls-direct-ip',phoneApprovalRequired:true,previewInMemory:true,
+        requiresNativeBackend:true,stages:'accepted-prepared-active-sequences',restoreOnDisconnect:true,restoreOnRouteChange:true,stopOnBackground:true},
     deviceListeningVerified:false};
 writeFileSync(join(output,'build-info.json'),JSON.stringify(info,null,2)+'\n');
 console.log('Recorded device package source revision and library provenance.');
