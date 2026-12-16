@@ -131,8 +131,8 @@ class SdaMotionArtworkView(context: Context,appContext: AppContext): ExpoView(co
    }
   }
  }
- private fun canAnimate()=active && presented && foreground && isAttachedToWindow && windowVisibility==View.VISIBLE && prepared
- private fun resume(){if(canAnimate())player?.start()}
+ private fun canPlayArtwork()=active && presented && foreground && isAttachedToWindow && windowVisibility==View.VISIBLE && prepared
+ private fun resume(){if(canPlayArtwork())player?.start()}
  private fun rewind(){pause();if(prepared)player?.seekTo(0)}
  private fun stop(){generation++;starting=false;pause();prepared=false;player?.setOnPreparedListener(null);player?.setOnErrorListener(null);player?.setOnInfoListener(null);player?.setOnSeekCompleteListener(null);player?.setOnVideoSizeChangedListener(null);player?.release();player=null;surface?.release();surface=null;videoWidth=0;videoHeight=0}
  private fun pause(){if(prepared)try{player?.pause()}catch(_:IllegalStateException){}}

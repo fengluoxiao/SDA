@@ -32,6 +32,8 @@ import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.outlined.Chat
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.runtime.*
