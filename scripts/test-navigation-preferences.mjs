@@ -39,13 +39,13 @@ console.log('Side navigation preference: default off, save order, reload, late-r
 const sides=harness(Promise.resolve(JSON.stringify({landscapeSideTabs:true})));
 assert.equal(sides.render().sideTabPosition,'right');await tick();
 sides.render().setSideTabPosition('left');sides.render().setLandscapeSideTabs(false);await tick();
-assert.deepEqual(sides.writes.at(-1),{motionArtwork:false,cardboard:cardboardDefaults,landscapeSideTabs:false,tabletPortraitLayout:false,immersiveSpace:false,showChannelSpeakers:false,space120Fps:false,sideTabPosition:'left'});
+assert.deepEqual(sides.writes.at(-1),{onlineLyricsEnabled:true,motionArtwork:false,hideMotionArtworkHeader:false,lyricsShowRomanization:true,lyricsShowTranslation:true,cardboard:cardboardDefaults,landscapeSideTabs:false,tabletPortraitLayout:false,immersiveSpace:false,showChannelSpeakers:false,space120Fps:false,sideTabPosition:'left'});
 const sideReload=harness(Promise.resolve(JSON.stringify(sides.writes.at(-1))));sideReload.render();await tick();
 assert.equal(sideReload.render().sideTabPosition,'left');
 let releasePosition;const sideRace=harness(new Promise(resolve=>{releasePosition=resolve;}));
 sideRace.render().setSideTabPosition('right');releasePosition(JSON.stringify({landscapeSideTabs:true,sideTabPosition:'left'}));await tick();
 assert.equal(sideRace.render().sideTabPosition,'right');assert.equal(sideRace.render().landscapeSideTabs,true);
-assert.deepEqual(sideRace.writes.at(-1),{motionArtwork:false,cardboard:cardboardDefaults,landscapeSideTabs:true,tabletPortraitLayout:false,immersiveSpace:false,showChannelSpeakers:false,space120Fps:false,sideTabPosition:'right'});
+assert.deepEqual(sideRace.writes.at(-1),{onlineLyricsEnabled:true,motionArtwork:false,hideMotionArtworkHeader:false,lyricsShowRomanization:true,lyricsShowTranslation:true,cardboard:cardboardDefaults,landscapeSideTabs:true,tabletPortraitLayout:false,immersiveSpace:false,showChannelSpeakers:false,space120Fps:false,sideTabPosition:'right'});
 const invalidSide=harness(Promise.resolve(JSON.stringify({sideTabPosition:'top'})));invalidSide.render();await tick();assert.equal(invalidSide.render().sideTabPosition,'right');
 console.log('Side position: default right, migration, persistence, independent late-read protection passed.');
 
@@ -69,7 +69,7 @@ console.log('Phone portrait layout preference: default-off migration, enable/dis
 const stageDefaults=harness(Promise.resolve(JSON.stringify({landscapeSideTabs:true,tabletPortraitLayout:true,sideTabPosition:'left'})));
 assert.equal(stageDefaults.render().immersiveSpace,false);await tick();assert.equal(stageDefaults.render().immersiveSpace,false);
 stageDefaults.render().setImmersiveSpace(true);await tick();
-assert.deepEqual(stageDefaults.writes.at(-1),{motionArtwork:false,cardboard:cardboardDefaults,landscapeSideTabs:true,tabletPortraitLayout:true,immersiveSpace:true,showChannelSpeakers:false,space120Fps:false,sideTabPosition:'left'});
+assert.deepEqual(stageDefaults.writes.at(-1),{onlineLyricsEnabled:true,motionArtwork:false,hideMotionArtworkHeader:false,lyricsShowRomanization:true,lyricsShowTranslation:true,cardboard:cardboardDefaults,landscapeSideTabs:true,tabletPortraitLayout:true,immersiveSpace:true,showChannelSpeakers:false,space120Fps:false,sideTabPosition:'left'});
 const stageReload=harness(Promise.resolve(JSON.stringify(stageDefaults.writes.at(-1))));stageReload.render();await tick();assert.equal(stageReload.render().immersiveSpace,true);
 let releaseStage;const stageRace=harness(new Promise(resolve=>{releaseStage=resolve;}));
 stageRace.render().setImmersiveSpace(true);releaseStage(JSON.stringify({immersiveSpace:false,showChannelSpeakers:false,space120Fps:false,sideTabPosition:'left',tabletPortraitLayout:true}));await tick();

@@ -33,10 +33,17 @@ for(const accent of ['#7799CC','#FFEE55','#EE5577','#9977CC','#BB9955'])for(cons
  const items=native.props.children[0];assert.equal(items.length,3);
  const images=items.map(item=>item.props.ios.icon.templateSource);assert.equal(new Set(images).size,3);
  assert(images.every(image=>/side-tabs\/(play|library|space)-ccw.png$/.test(image)));
- for(const item of items) {
+ for(const [index,item] of items.entries()) {
   assert.equal(item.props.title,undefined,'icon-only native items must not reserve an invisible title');
   assert.equal(item.props.ios.icon.type,'templateSource');assert.equal(item.props.ios.standardAppearance,item.props.ios.scrollEdgeAppearance);
-  assert.deepEqual(item.props.ios.standardAppearance,{tabBarBackgroundColor:'transparent',tabBarShadowColor:'transparent',tabBarBlurEffect:'systemDefault'});
+  const appearance=item.props.ios.standardAppearance;
+  const base={tabBarBackgroundColor:'transparent',tabBarShadowColor:'transparent',tabBarBlurEffect:'systemDefault'};
+  if(index===0){
+   const normal={tabBarItemTitleFontColor:'#FFFFFF',tabBarItemIconColor:'#FFFFFF'};
+   const selected={tabBarItemTitleFontColor:accent,tabBarItemIconColor:accent};
+   const states={normal,selected,focused:selected,disabled:normal};
+   assert.deepEqual(appearance,{...base,stacked:states,inline:states,compactInline:states});
+  }else assert.deepEqual(appearance,base);
  }
  assert.deepEqual(items.map(item=>item.props.tabBarItemAccessibilityLabel),['播放','资料库','空间']);
  for(const key of ['', '9',String(selected)])native.props.onTabSelected({nativeEvent:{selectedScreenKey:key,provenance:1,actionOrigin:"user"}});
