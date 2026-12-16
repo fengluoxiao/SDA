@@ -48,10 +48,19 @@ export default function MonitorPanel({layout,speakers,comparisonActive=false,onC
   const numeric=(key:"levelDb"|"dimDb"|"crossoverHz"|"bassDb",label:string,min:number,max:number,unit:string)=><label className="cinema-number"><span>{label}</span><input type="number" aria-label={label} value={settings[key]} min={min} max={max} step={key==="crossoverHz"?1:.5} disabled={busy||readOnly} onChange={e=>{const n=e.currentTarget.valueAsNumber;if(Number.isFinite(n))setSettings(s=>({...s,[key]:Math.max(min,Math.min(max,n))}));}}/><small>{unit}</small></label>;
   const toggle=(key:"enabled"|"dim"|"muted"|"bassEnabled",label:string)=><label className="settings-switch"><span>{label}</span><input type="checkbox" role="switch" aria-label={label} checked={settings[key]} disabled={busy||(key==="bassEnabled"&&layout==="2.0")} onChange={e=>setSettings(s=>({...s,[key]:e.target.checked}))}/></label>;
   const changeOutput=(name:string,value:Partial<MonitorOutput>)=>setSettings(s=>({...s,outputs:{...s.outputs,[name]:{...output(),...s.outputs[name],...value}}}));
-  if(profileEditor)return <HeadphoneProfileEditor initialMonitor={settings} onBack={()=>setProfileEditor(false)} onClose={onClose??(()=>setProfileEditor(false))}/>;
+  const returnToMonitor=()=>{
+    setProfileEditor(false);
+    void window.sdaDesktop?.getCinemaSettings?.().then(state=>{
+      const actual=state.settings.monitor??defaults();
+      // Retain an unapplied menu draft, while refreshing the actual baseline.
+      if(JSON.stringify(settings)===saved)setSettings(actual);
+      setSaved(JSON.stringify(actual));
+    }).catch(e=>setError(String(e)));
+  };
+  if(profileEditor)return <HeadphoneProfileEditor initialMonitor={settings} onBack={returnToMonitor} onClose={onClose??returnToMonitor}/>;
   return <section className="panel float-panel cinema-panel monitor-panel desktop-sheet" aria-label="监听处理器">
     <SheetHeading title="监听" detail={`${layout} · 48 kHz`} onClose={onClose}/>
-    {window.sdaDesktop?.headphoneEditor&&<div className="cinema-actions"><button onClick={()=>setProfileEditor(true)}>制作耳机 / 监听配置</button><span className="cinema-source">将这份监听参数加入 .sdaheadphone，电脑编辑并发送到手机原生试听。</span></div>}
+    {window.sdaDesktop?.headphoneEditor&&<div className="cinema-actions"><button disabled={busy} onClick={()=>setProfileEditor(true)}>制作耳机 / 监听配置</button><span className="cinema-source">将这份监听参数加入 .sdaheadphone，电脑编辑并发送到手机原生试听。</span></div>}
     <fieldset className="monitor-controls">
     <div className="monitor-master">{toggle("enabled","启用监听处理器")}<p>管理监听电平、输出通道与硬件仿真</p></div>
     <details className="monitor-presets"><summary><Layers size={15}/>内置监听配置<span>{preset?MONITOR_PRESETS.find(p=>p.id===preset)?.name:"选择与载入"}</span></summary><div className="monitor-preset-body">
