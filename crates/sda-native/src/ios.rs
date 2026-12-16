@@ -27,6 +27,20 @@ struct IosEngineConfig {
     #[serde(flatten)]
     engine: EngineConfig,
     source_codec: Option<String>,
+    output_device_profile: Option<sda_native_renderer::output_device::Profile>,
+}
+
+#[derive(Default,serde::Deserialize)]
+#[serde(rename_all="camelCase")]
+struct OutputRoute {
+    #[serde(default)] uid:String,#[serde(default)] bound_uid:String,
+    #[serde(default)] profile:sda_native_renderer::output_device::Profile,
+    #[serde(default)] bluetooth_a2dp:bool,
+}
+impl OutputRoute {
+    fn profile(&self)->sda_native_renderer::output_device::Profile {
+        sda_native_renderer::output_device::profile_for_binding(&self.uid,&self.bound_uid,self.profile,self.bluetooth_a2dp)
+    }
 }
 struct Host {
     // Immutable contract for compressed readers. ALAC, MP3 and MPEG-H
@@ -103,6 +117,31 @@ fn guarded(f: impl FnOnce() -> EngineResult<Value>) -> *mut c_char {
             .unwrap_or_else(|_| Err("native engine panic".into())),
     )
 }
+/// Route classification before an engine, decoder or PCM queue is created.
+#[no_mangle]
+pub unsafe extern "C" fn sda_ios_output_device_profile(route:*const c_char)->*mut c_char {
+    guarded(|| {
+        let route:OutputRoute=serde_json::from_str(unsafe{text(route)?}).map_err(|e|e.to_string())?;
+        let profile=route.profile();
+        Ok(json!({"profile":profile.id(),"requiresNativeBinaural":profile==sda_native_renderer::output_device::Profile::SonyWh1000Xm5}))
+    })
+}
+
+#[cfg(test)]
+mod output_device_tests {
+    use super::*;
+    #[test]
+    fn output_device_route_is_classified_without_opening_or_analysing_audio() {
+        for (uid,bound_uid,bluetooth,expected) in [("a","a",true,true),("a","a",false,false),
+            ("b","a",true,false),("a","",true,false),("","",true,false)] {
+            let arg=CString::new(json!({"uid":uid,"boundUid":bound_uid,"profile":"sony-wh1000xm5-broad-v1","bluetoothA2dp":bluetooth}).to_string()).unwrap();
+            let pointer=unsafe{sda_ios_output_device_profile(arg.as_ptr())};
+            let reply:Value=serde_json::from_str(unsafe{CStr::from_ptr(pointer)}.to_str().unwrap()).unwrap();
+            unsafe{sda_ios_string_free(pointer)};
+            assert_eq!(reply["ok"],true);assert_eq!(reply["value"]["requiresNativeBinaural"],expected);
+        }
+    }
+}
 #[no_mangle]
 pub unsafe extern "C" fn sda_ios_string_free(p: *mut c_char) {
     if !p.is_null() {
@@ -135,6 +174,7 @@ pub unsafe extern "C" fn sda_ios_create(
             let mut engine = MobileEngine::new(config, None)?;
             if let Some(codec) = &source.source_codec { engine.select_compressed_codec(codec)?; }
             engine.load_hrtf(unsafe { text(hrtf)? })?;
+            engine.set_output_device_profile(source.output_device_profile.unwrap_or_default())?;
             let output = Arc::new(PullOutput::default());
             engine.start(output.clone())?;
             let start = Instant::now();
@@ -228,6 +268,10 @@ pub unsafe extern "C" fn sda_ios_command(
                 status["accelerators"] = sda_native_renderer::spectral_accelerator::status();
                 status["fftBackend"] = json!(if cfg!(target_vendor = "apple") { "Accelerate with RustFFT fallback" } else { "RustFFT" });
                 if let Some((_, telemetry)) = host.output.state.get() {
+                    let device=telemetry.output_device_profiles.load(Ordering::Acquire);
+                    use sda_native_renderer::output_device::Profile;
+                    status["outputDeviceCompensation"]=json!({"current":Profile::from_code(device as u8).id(),
+                        "target":Profile::from_code((device>>8) as u8).id(),"active":device&(1<<16)!=0});
                     let (blocks, total, maximum) = telemetry.render_timing();
                     status["callbackMissingFrames"] = json!(telemetry.callback_missing_frames());
                     status["renderBlocks"] = json!(blocks);
@@ -241,6 +285,11 @@ pub unsafe extern "C" fn sda_ios_command(
                 return serde_json::to_value(e.object_snapshot()).map_err(|e| e.to_string())
             }
             "pause" => e.set_paused(boolean("paused")?)?,
+            "outputDeviceProfile" => {
+                let profile:sda_native_renderer::output_device::Profile=serde_json::from_value(a["profile"].clone()).map_err(|e|e.to_string())?;
+                e.set_output_device_profile(profile)?;
+                return Ok(json!({"requestedProfile":profile.id(),"nativeAccepted":true}));
+            }
             "volume" => e.set_volume(number("volume")?)?,
             "masterPreamp" => e.set_master_preamp_db(number("gainDb")?)?,
             "spatialLayerGain" => e.set_spatial_layer_gain_db(number("gainDb")?)?,

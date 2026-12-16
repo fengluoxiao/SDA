@@ -57,6 +57,9 @@ paths.push('scripts/patch-ios-tab-accessory.cjs');
 paths.push('scripts/patch-ios-tab-accessory-selection.cjs');
 paths.push('apps/mobile/src/joc-settings.ts','harletty-bridge/eac3/src/eac3dec/joc.rs','harletty-bridge/eac3/src/eac3dec/pcm.rs','packages/core/src/eac3_pipeline.rs');
 paths.push('apps/native-renderer/src/object_extent.rs');
+paths.push('apps/native-renderer/src/output_device.rs','apps/mobile/modules/sda-core/ios/OutputDeviceProfile.swift');
+paths.push('apps/mobile/src/IOSOutputDeviceSettings.tsx');
+for(const name of ['NOTICE.md','LICENSE.txt','profile.json','AutoEq-oratory-ParametricEQ.txt']) paths.push('apps/native-renderer/assets/sony-wh1000xm5/'+name);
 const sources=Object.fromEntries(paths.map(path=>[path,sha(readFileSync(join(root,path)))]));
 const sourceCheckoutCommit=execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim();
 const sourceCommit=process.env.SDA_SOURCE_COMMIT??process.env.GITHUB_SHA??sourceCheckoutCommit;
@@ -138,5 +141,12 @@ if(!objectExtentAlgorithm)throw Error('Missing native object extent identity');
 info.objectExtent={algorithm:objectExtentAlgorithm,scope:'shared-measured-48kHz-enhanced-nondiffuse-3d-objects',
     filterTaps:value(extentSource,'TAPS'),preparationFftSize:value(extentSource,'FFT'),extraDelaySamples:0,runtimeConvolversPerObject:1,coefficientLossFallback:0.01,
     programmeAnalysis:false,persistentAudioCache:false,deviceListeningVerified:false};
+const outputDeviceProfile=JSON.parse(readFileSync(join(root,'apps/native-renderer/assets/sony-wh1000xm5/profile.json'),'utf8'));
+info.outputDeviceCompensation={algorithm:outputDeviceProfile.algorithm,sourceRevision:outputDeviceProfile.sourceRevision,
+    sonyWh1000xm5:{preampDb:outputDeviceProfile.preampDb,strength:outputDeviceProfile.sourceStrength,bands:outputDeviceProfile.bands},
+    selection:'native-single-a2dp-explicit-uid-binding',unknownDevice:'reference',coldSelectionBeforePCM:true,
+    deviceDiscoveryAtFileOpen:false,deviceNameUsedForMatching:false,deviceSelectionEvents:'module-route-capability-foreground-settings',
+    xm5SystemPathFallback:'native-binaural-on-file-open',programmeAnalysis:false,persistentAudioCache:false,
+    deviceListeningVerified:false};
 writeFileSync(join(output,'build-info.json'),JSON.stringify(info,null,2)+'\n');
 console.log('Recorded device package source revision and library provenance.');

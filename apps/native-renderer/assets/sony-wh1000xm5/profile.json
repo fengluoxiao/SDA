@@ -1,0 +1,53 @@
+{
+  "algorithm": "xm5-broad-measurement-compensation-v1",
+  "sourceRevision": "7ae0f56d53074872b028649617a22bbb4232feb7",
+  "sourceUrl": "https://github.com/jaakkopasanen/AutoEq/tree/7ae0f56d53074872b028649617a22bbb4232feb7/results/oratory1990/over-ear/Sony%20WH-1000XM5",
+  "validationUrl": "https://github.com/jaakkopasanen/AutoEq/tree/7ae0f56d53074872b028649617a22bbb4232feb7/results/Rtings/Bruel%20%26%20Kjaer%205128%20over-ear/Sony%20WH-1000XM5",
+  "measurementMode": "published-single-or-average-same-EQ-both-ears",
+  "sampleRate": 48000,
+  "sourceStrength": 0.6,
+  "preampDb": -2.0,
+  "bands": [
+    {
+      "type": "lowshelf",
+      "frequency": 105,
+      "q": 0.7,
+      "sourceGainDb": -3.2,
+      "gainDb": -1.92
+    },
+    {
+      "type": "peaking",
+      "frequency": 173,
+      "q": 0.96,
+      "sourceGainDb": -5.6,
+      "gainDb": -3.36
+    },
+    {
+      "type": "peaking",
+      "frequency": 1327,
+      "q": 0.58,
+      "sourceGainDb": 3.3,
+      "gainDb": 1.98
+    }
+  ],
+  "limits": [
+    "source assumes normal powered response; Sony app EQ, adaptive ANC and individual fit are not observable in AVAudioSession",
+    "not individual L/R calibration or personalized HRTF",
+    "no head-tracking capability is added",
+    "iPhone/XM5 listening remains required"
+  ],
+  "sourceSha256": {
+    "AutoEq-oratory-ParametricEQ.txt": "ab6bc078a3259f188867e084106b3b4194a5fbfd8e8df1d309ab6d8b0f297453",
+    "oratory.csv": "e6e0148ff24575611e83382c165a7ba897eb76f5d2c1858fddffc3e8190c781a",
+    "rtings.csv": "d7350df7dd2c60ef09d9ca79833cf55dc89f79570c0fe3fc6f45adef18abe266"
+  },
+  "automaticSelection": "explicit model preference bound to the exact iOS output-port UID; no name-based inference",
+  "selectionEvents": [
+    "native module creation",
+    "native audio route notification",
+    "native spatial capability notification",
+    "native app foreground",
+    "explicit settings selection"
+  ],
+  "fileOpenPerformsDeviceDiscovery": false
+}

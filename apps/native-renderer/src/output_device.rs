@@ -1,0 +1,359 @@
+//! Native, fixed output-device compensation after the stereo merge. No song
+//! measurement, delay line, PCM persistence or content-dependent gain.
+// Keep the short low-frequency cascade in f64 until the final stereo sample.
+// Rounding each section back to f32 accumulates different errors in delayed or
+// differently scaled ear signals; coefficients and histories remain native.
+#[derive(Clone, Copy)]
+struct FixedBiquad {
+    c: [f64; 5],
+    z1: f64,
+    z2: f64,
+}
+impl FixedBiquad {
+    fn new(rate: u32, f: f32, q: f32, g: f32, shelf: bool) -> Result<Self, String> {
+        if f <= 0.0 || f as f64 >= rate as f64 * 0.5 {
+            return Err("invalid output-device sample rate".into());
+        }
+        let a = 10.0_f64.powf(f64::from(g) / 40.0);
+        let w = std::f64::consts::TAU * f64::from(f) / f64::from(rate);
+        let co = w.cos();
+        let alpha = w.sin() / (2.0 * f64::from(q));
+        let beta = 2.0 * a.sqrt() * alpha;
+        let [b0, b1, b2, a0, a1, a2] = if shelf {
+            [
+                a * ((a + 1.0) - (a - 1.0) * co + beta),
+                2.0 * a * ((a - 1.0) - (a + 1.0) * co),
+                a * ((a + 1.0) - (a - 1.0) * co - beta),
+                (a + 1.0) + (a - 1.0) * co + beta,
+                -2.0 * ((a - 1.0) + (a + 1.0) * co),
+                (a + 1.0) + (a - 1.0) * co - beta,
+            ]
+        } else {
+            [
+                1.0 + alpha * a,
+                -2.0 * co,
+                1.0 - alpha * a,
+                1.0 + alpha / a,
+                -2.0 * co,
+                1.0 - alpha / a,
+            ]
+        };
+        Ok(Self {
+            c: [b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0],
+            z1: 0.0,
+            z2: 0.0,
+        })
+    }
+    fn process(&mut self, x: f64) -> f64 {
+        let [b0, b1, b2, a1, a2] = self.c;
+        let y = b0 * x + self.z1;
+        self.z1 = b1 * x - a1 * y + self.z2;
+        self.z2 = b2 * x - a2 * y;
+        if self.z1.abs() < 1e-30 {
+            self.z1 = 0.0;
+        }
+        if self.z2.abs() < 1e-30 {
+            self.z2 = 0.0;
+        }
+        y
+    }
+    #[cfg(test)]
+    fn frequency_response(&self, rate: u32, f: f64) -> [f64; 2] {
+        use rustfft::num_complex::Complex64 as C;
+        let [b0, b1, b2, a1, a2] = self.c;
+        let z = C::from_polar(1.0, -std::f64::consts::TAU * f / f64::from(rate));
+        let h = (C::new(b0, 0.0) + z * b1 + z * z * b2) / (C::new(1.0, 0.0) + z * a1 + z * z * a2);
+        [h.re, h.im]
+    }
+}
+
+pub const ALGORITHM: &str = "xm5-broad-measurement-compensation-v1";
+// Three broad AutoEq/oratory1990 bands at 60% strength. Narrow pinna-region
+// filters and the 10 kHz shelf are deliberately excluded; see the provenance.
+pub const XM5_BANDS: [(f32, f32, f32); 3] = [
+    (105.0, 0.70, -1.92),
+    (173.0, 0.96, -3.36),
+    (1327.0, 0.58, 1.98),
+];
+pub const XM5_PREAMP_DB: f32 = -2.0;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[repr(u8)]
+pub enum Profile {
+    #[default]
+    Reference = 0,
+    #[serde(rename = "sony-wh1000xm5-broad-v1")]
+    SonyWh1000Xm5 = 1,
+}
+impl Profile {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Reference => "reference",
+            Self::SonyWh1000Xm5 => "sony-wh1000xm5-broad-v1",
+        }
+    }
+    pub fn from_code(code: u8) -> Self {
+        if code == 1 {
+            Self::SonyWh1000Xm5
+        } else {
+            Self::Reference
+        }
+    }
+}
+
+/// Apply only an explicit configuration bound to this exact output-port UID.
+/// Display names never participate in identity or model selection.
+pub fn profile_for_binding(
+    uid: &str,
+    bound_uid: &str,
+    profile: Profile,
+    bluetooth_a2dp: bool,
+) -> Profile {
+    if bluetooth_a2dp && !uid.is_empty() && uid.len() <= 512 && uid == bound_uid {
+        profile
+    } else {
+        Profile::Reference
+    }
+}
+
+#[derive(Clone)]
+struct Bank {
+    profile: Profile,
+    filters: Option<[[FixedBiquad; 3]; 2]>,
+    gain: f64,
+}
+impl Bank {
+    fn new(profile: Profile, rate: u32) -> Result<Self, String> {
+        let filters = if profile == Profile::SonyWh1000Xm5 {
+            let [(f0, q0, g0), (f1, q1, g1), (f2, q2, g2)] = XM5_BANDS;
+            let stages = [
+                FixedBiquad::new(rate, f0, q0, g0, true)?,
+                FixedBiquad::new(rate, f1, q1, g1, false)?,
+                FixedBiquad::new(rate, f2, q2, g2, false)?,
+            ];
+            Some([stages; 2])
+        } else {
+            None
+        };
+        Ok(Self {
+            profile,
+            filters,
+            gain: if profile == Profile::Reference {
+                1.0
+            } else {
+                10.0_f64.powf(f64::from(XM5_PREAMP_DB) / 20.0)
+            },
+        })
+    }
+    fn process(&mut self, input: [f32; 2]) -> [f32; 2] {
+        let Some(filters) = &mut self.filters else {
+            return input;
+        };
+        std::array::from_fn(|ear| {
+            let mut x = f64::from(input[ear]);
+            for stage in &mut filters[ear] {
+                x = stage.process(x);
+            }
+            (x * self.gain) as f32
+        })
+    }
+}
+
+pub(crate) struct Processor {
+    current: Bank,
+    next: Option<Bank>,
+    queued: Option<Bank>,
+    frame: usize,
+    fade: usize,
+    rate: u32,
+}
+impl Processor {
+    pub(crate) fn new(rate: u32) -> Self {
+        Self {
+            current: Bank::new(Profile::Reference, rate).unwrap(),
+            next: None,
+            queued: None,
+            frame: 0,
+            fade: (rate as usize / 20).max(1),
+            rate,
+        }
+    }
+    pub(crate) fn current(&self) -> Profile {
+        self.current.profile
+    }
+    pub(crate) fn target(&self) -> Profile {
+        self.queued
+            .as_ref()
+            .or(self.next.as_ref())
+            .unwrap_or(&self.current)
+            .profile
+    }
+    pub(crate) fn set(&mut self, profile: Profile, immediate: bool) -> Result<(), String> {
+        if self.target() == profile {
+            return Ok(());
+        }
+        let bank = Bank::new(profile, self.rate)?;
+        if immediate {
+            self.current = bank;
+            self.next = None;
+            self.queued = None;
+            self.frame = 0;
+        } else if self.next.is_none() || self.frame == 0 {
+            self.next = Some(bank);
+            self.queued = None;
+            self.frame = 0;
+        } else {
+            self.queued = Some(bank);
+        }
+        Ok(())
+    }
+    pub(crate) fn process(&mut self, input: [f32; 2]) -> [f32; 2] {
+        let a = self.current.process(input);
+        let Some(next) = &mut self.next else { return a };
+        let b = next.process(input);
+        let mix = self.frame as f32 / self.fade as f32;
+        let result = std::array::from_fn(|ear| a[ear] * (1.0 - mix) + b[ear] * mix);
+        self.frame += 1;
+        if self.frame >= self.fade {
+            self.current = self.next.take().unwrap();
+            self.frame = 0;
+            self.next = self
+                .queued
+                .take()
+                .filter(|bank| bank.profile != self.current.profile);
+        }
+        result
+    }
+    pub(crate) fn reset(&mut self) {
+        self.current = Bank::new(self.target(), self.rate).unwrap();
+        self.next = None;
+        self.queued = None;
+        self.frame = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    #[ignore = "explicit coefficient/ear-timing audit; requires SDA_XM5_IMPULSE_FILE"]
+    fn measured_native_output_device_impulse() {
+        let mut p = Processor::new(48000);
+        p.set(Profile::SonyWh1000Xm5, true).unwrap();
+        let mut bytes = Vec::new();
+        let mut left = Vec::new();
+        let mut maximum = 0.0_f32;
+        for i in 0..8192 {
+            let output = p.process([
+                if i == 0 { 1.0 } else { 0.0 },
+                if i == 17 { 0.7 } else { 0.0 },
+            ]);
+            left.push(output[0]);
+            if i >= 17 {
+                maximum = maximum.max((output[1] - left[i - 17] * 0.7).abs());
+            }
+            for value in output {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        assert!(
+            maximum < 1e-6,
+            "device profile changed relative ear delay or gain: {maximum}"
+        );
+        std::fs::write(std::env::var_os("SDA_XM5_IMPULSE_FILE").unwrap(), bytes).unwrap();
+        println!("Native delayed-ear impulse maximum error: {maximum}");
+    }
+    #[test]
+    fn profile_selection_requires_the_exact_bound_uid_and_transport() {
+        let xm5 = Profile::SonyWh1000Xm5;
+        assert_eq!(profile_for_binding("device-a", "device-a", xm5, true), xm5);
+        for (uid, bound, a2dp) in [
+            ("device-a", "device-b", true),
+            ("device-a", "", true),
+            ("", "", true),
+            ("device-a", "device-a", false),
+            ("device-a-extra", "device-a", true),
+        ] {
+            assert_eq!(
+                profile_for_binding(uid, bound, xm5, a2dp),
+                Profile::Reference
+            );
+        }
+        assert_eq!(
+            profile_for_binding("device-a", "device-a", Profile::Reference, true),
+            Profile::Reference
+        );
+    }
+    #[test]
+    fn reference_is_sample_exact_and_xm5_preserves_independent_ear_histories() {
+        let mut reference = Processor::new(48000);
+        let mut xm5 = Processor::new(48000);
+        xm5.set(Profile::SonyWh1000Xm5, true).unwrap();
+        let mut solo = Processor::new(48000);
+        solo.set(Profile::SonyWh1000Xm5, true).unwrap();
+        for i in 0..16384 {
+            let x = [
+                (i as f32 * 0.13).sin() * 0.01,
+                (i as f32 * 0.07).cos() * 0.02,
+            ];
+            assert_eq!(reference.process(x), x);
+            let actual = xm5.process(x);
+            let left = solo.process([x[0], 0.0]);
+            assert_eq!(actual[0], left[0]);
+            assert_eq!(left[1], 0.0);
+            assert!(actual.iter().all(|v| v.is_finite()));
+        }
+        xm5.reset();
+        assert_eq!(xm5.process([0.0; 2]), [0.0; 2]);
+    }
+    #[test]
+    fn route_changes_are_idempotent_continuous_and_latest_route_wins() {
+        let mut p = Processor::new(48000);
+        let mut previous = [0.1; 2];
+        let mut maximum = 0.0_f32;
+        p.set(Profile::SonyWh1000Xm5, false).unwrap();
+        for i in 0..9600 {
+            if i == 1200 {
+                p.set(Profile::Reference, false).unwrap();
+            }
+            if i == 1800 {
+                p.set(Profile::SonyWh1000Xm5, false).unwrap();
+            }
+            if i == 4000 {
+                p.set(Profile::Reference, false).unwrap();
+            }
+            let target = p.target();
+            p.set(target, false).unwrap();
+            let out = p.process([0.1; 2]);
+            maximum = maximum.max((out[0] - previous[0]).abs());
+            assert_eq!(out[0], out[1]);
+            previous = out;
+        }
+        assert!(maximum < 0.001, "route switch transient: {maximum}");
+        assert_eq!(p.current(), Profile::Reference);
+        assert_eq!(p.process([0.12, -0.23]), [0.12, -0.23]);
+    }
+    #[test]
+    fn fixed_profile_reserves_headroom_and_keeps_the_same_complex_transfer_in_both_ears() {
+        let bank = Bank::new(Profile::SonyWh1000Xm5, 48000).unwrap();
+        let filters = bank.filters.unwrap();
+        for i in 1..24000 {
+            let f = i as f64;
+            let response = |ear: usize| {
+                filters[ear]
+                    .iter()
+                    .fold([f64::from(bank.gain), 0.0], |a, s| {
+                        let b = s.frequency_response(48000, f);
+                        [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]]
+                    })
+            };
+            let l = response(0);
+            assert_eq!(l, response(1));
+            assert!(
+                l[0].hypot(l[1]) <= 1.0001,
+                "fixed EQ exceeds reserved headroom at {f}Hz"
+            );
+        }
+    }
+}

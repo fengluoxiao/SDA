@@ -682,6 +682,11 @@ fn handle_command(
                 });
             }
         }
+        Command::SetOutputDeviceProfile { profile } => {
+            let result=state.set_output_device_profile(profile);
+            write_event(&Event::Ack {command:"setOutputDeviceProfile",accepted:result.is_ok(),
+                detail:Some(profile.id())});
+        }
         Command::ClearHeadphoneCompensation => match headphone::HeadphoneCompensation::bypass() {
             Ok(compensation) => {
                 state
@@ -1567,6 +1572,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::SetProgramGain { .. } => "setProgramGain",
         Command::SetBinauralEq { .. } => "setBinauralEq",
         Command::ClearHeadphoneCompensation => "clearHeadphoneCompensation",
+        Command::SetOutputDeviceProfile { .. } => "setOutputDeviceProfile",
         Command::ObjectEvents { .. } => "objectEvents",
         Command::HeadPose { .. } => "headPose",
         Command::SetHrtf { .. } => "setHrtf",

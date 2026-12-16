@@ -1,4 +1,5 @@
 import { showPersonalHrtfSettings } from "./personal-hrtf";
+import { IOSOutputDeviceSettings } from "./IOSOutputDeviceSettings";
 import { showListeningCalibration } from "./listening-calibration";
 import { sceneDisplayCapabilities } from "./scene-display";
 import { supportsIOSGlass } from "./ios-platform-version";
@@ -188,6 +189,7 @@ function NativeSettingsForm({ player: p, onClose }: { player: PlayerProps; onClo
     // The native navigation bar owns the scroll-edge appearance in both orientations.
     background(PlatformColor("systemGroupedBackground"), { ignoresSafeAreaEdges: "all" }),
   ]}>
+    <IOSOutputDeviceSettings />
     <Section title="播放操作">
       <HStack spacing={12}>
         <Button label="重新播放" systemImage="arrow.counterclockwise" onPress={() => { onClose(); p.play(); }} modifiers={[buttonStyle("borderless"), frame({ maxWidth: width, minHeight: 44 }), disabled(p.busy || !p.selectedUri)]} />

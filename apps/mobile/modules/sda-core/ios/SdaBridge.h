@@ -8,6 +8,7 @@
 #include <stdbool.h>
 char *sda_ios_validate_hrtf(const char *path);
 void *sda_ios_create(const char *config, const char *hrtf, char **error);
+char *sda_ios_output_device_profile(const char *route);
 void *sda_ios_prepare_cues(const char *path, const char *layout, float gain, char **error);
 void *sda_ios_prepare_reference(const char *path, const char *layout, const char *id, float gain, char **error);
 char *sda_ios_apply_cues(void *engine, void *prepared);

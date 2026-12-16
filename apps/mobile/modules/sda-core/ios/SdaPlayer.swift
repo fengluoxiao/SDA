@@ -15,6 +15,7 @@ enum SdaError: LocalizedError {
 
 final class SdaPlayer {
  var renderingSelectionEpoch = 0
+ var outputDeviceSelection=OutputDeviceSelection()
  let lock = NSRecursiveLock()
  let feeder = DispatchQueue(label: "sda.ios.decode", qos: .userInitiated)
  var handle: UnsafeMutableRawPointer?
@@ -174,6 +175,8 @@ final class SdaPlayer {
   status["audioSessionMode"] = session.mode.rawValue
   status["audioOutputPortTypes"] = session.currentRoute.outputs.map { $0.portType.rawValue }
   status["audioOutputUsesCallProfile"] = session.currentRoute.outputs.contains { $0.portType == .bluetoothHFP }
+  status["systemSpatialAudioSupported"] = outputDeviceSelection.systemSpatialSupported
+  status["deviceRequiresNativeSpatial"] = outputDeviceSelection.requiresNative
   return status
  }
  func assetRoot() throws -> URL {
@@ -295,6 +298,7 @@ final class SdaPlayer {
    "objectRendering":(s["direct"] as? Bool ?? true),"binauralEnabled":s["binauralEnabled"]!,"directObjectHrtf":s["direct"]!,"directionalHrtf":s["directional"]!,"hrtfWetWeight":s["hrtfWetWeight"]!, "referenceMonitor":s["roomId"]!]
   // Bind the source before exposing the engine or starting an audio callback.
   if let codec { configuration["sourceCodec"]=codec }
+  configuration["outputDeviceProfile"]=outputDeviceSelection.profile
   let config = try json(configuration)
   var error: UnsafeMutablePointer<CChar>?
   guard let h = sda_ios_create(config, try hrtfPath(s["hrtfSet"] as! String), &error) else {
@@ -490,6 +494,7 @@ final class SdaPlayer {
     sda_ios_acceleration_foreground(notification == UIApplication.didBecomeActiveNotification)
     self.locked {
      self.inBackground = notification == UIApplication.didEnterBackgroundNotification
+     if !self.inBackground { self.refreshOutputDeviceSelection() }
      if self.inBackground { self.backgroundTransitions += 1 }
      self.recordPlaybackEvent(self.inBackground ? "background" : "foreground")
      do { try self.recoverOutputIfNeeded("lifecycle") } catch { self.recordPlaybackEvent("outputRecoveryError",detail:String(describing:error)) }
@@ -534,11 +539,16 @@ final class SdaPlayer {
     }
    }
   })
+  observers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.spatialPlaybackCapabilitiesChangedNotification, object:nil, queue:nil) { [weak self] _ in
+   guard let self else { return }
+   self.locked { self.refreshOutputDeviceSelection() }
+  })
   observers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object:nil, queue:nil) { [weak self] note in
    guard let self else { return }
    self.locked {
     self.recordPlaybackEvent("routeChange",detail:String(describing:note.userInfo ?? [:]))
     self.stopHeadTracking()
+    self.refreshOutputDeviceSelection()
     if (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt) == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue { _ = try? self.setPaused(true) }
     else { do { try self.recoverOutputIfNeeded("routeChange") } catch { self.failure = error.localizedDescription; self.recordPlaybackEvent("outputRecoveryError",detail:String(describing:error)) } }
     self.startHeadTracking()
@@ -561,7 +571,7 @@ final class SdaPlayer {
    alacUpmixActive = input.isAlac && prefs.bool(forKey:"sda.alacStereoUpmix")
    layout = input.isAlac ? (alacUpmixActive ? "7.1.4" : "2.0") : (ext == "mhas" ? "360RA-13" : "7.1.4")
    do {
-    if !input.isSdar && (prefs.object(forKey:"sda.binauralEnabled") as? Bool ?? true) && (!input.isAv3a || input.av3aSpeakerBed) && ((["mhas", "av3a"].contains(ext) && prefs.bool(forKey:"sda.systemSpatial360RA")) || (input.isAlac && prefs.bool(forKey:"sda.systemSpatialStereo"))) {
+    if !input.isSdar && !outputDeviceSelection.requiresNative && (prefs.object(forKey:"sda.binauralEnabled") as? Bool ?? true) && (!input.isAv3a || input.av3aSpeakerBed) && ((["mhas", "av3a"].contains(ext) && prefs.bool(forKey:"sda.systemSpatial360RA")) || (input.isAlac && prefs.bool(forKey:"sda.systemSpatialStereo"))) {
      stopHeadTracking()
      let session = AVAudioSession.sharedInstance()
      try session.setCategory(.playback, mode:.default, options:[])

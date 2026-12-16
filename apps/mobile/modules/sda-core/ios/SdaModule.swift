@@ -43,7 +43,7 @@ public final class SdaModule: Module {
    MPNowPlayingInfoCenter.default().playbackState = .stopped
    player.configureDiagnostics(false)
    player.installSystemControls()
-   player.locked { player.startHeadTracking() }
+   player.locked { player.refreshOutputDeviceSelection(); player.startHeadTracking() }
    #if targetEnvironment(simulator)
    if let mode = ProcessInfo.processInfo.environment["SDA_IOS_BACKGROUND_SMOKE"] {
     DispatchQueue.global(qos:.userInitiated).async { [weak player] in player?.runCIBackgroundSmoke(mode) }
@@ -61,6 +61,10 @@ public final class SdaModule: Module {
    player.setMediaMetadata(hash,metadata)
   } }
   Function("renderingSettings") { try player.locked { try player.json(player.settings()) } }
+  Function("outputDeviceSettings") { try player.locked { try player.json(player.outputDeviceSelection.settings) } }
+  Function("bindOutputDeviceProfile") { (uid:String,profile:String) in try player.locked {
+   try player.json(player.bindOutputDeviceProfile(uid,profile))
+  } }
   Function("hrtfStatus") { player.locked { player.hrtfState } }
   Function("playbackDiagnostics") { try player.locked { try player.json(player.playbackEvents) } }
   Function("playbackSnapshot") { (includeObjects:Bool) in try player.json(player.playbackSnapshot(includeObjects:includeObjects)) }

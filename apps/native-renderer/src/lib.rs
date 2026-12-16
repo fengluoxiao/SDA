@@ -128,6 +128,7 @@ mod spatial_layer;
 pub mod hardware;
 #[allow(dead_code)]
 pub mod headphone;
+pub mod output_device;
 pub mod hrtf;
 pub mod monitor;
 pub mod near_field;
@@ -258,6 +259,7 @@ pub enum Command {
         low_cut: bool,
     },
     ClearHeadphoneCompensation,
+    SetOutputDeviceProfile { profile: output_device::Profile },
     RemoveSource {
         id: String,
         at: u64,
@@ -1055,6 +1057,7 @@ pub struct RuntimeTelemetry {
     listener_yaw_degrees_bits: AtomicU64,
     pub program_enabled: AtomicBool,
     pub spatial_enhancement_enabled: AtomicBool,
+    pub output_device_profiles: std::sync::atomic::AtomicU32,
     pub authored_playback: AtomicBool,
     pub auxiliary_balance_enabled: AtomicBool,
     pub temporal_detail_enabled: AtomicBool,
@@ -1141,6 +1144,10 @@ impl RuntimeTelemetry {
          &self.render_worst_bus_micros].map(|value| value.load(Ordering::Relaxed))
     }
     fn publish_rendering_state(&self, engine: &Engine) {
+        let current=engine.output_device.current();let target=engine.output_device.target();
+        let active=(current!=output_device::Profile::Reference || target!=output_device::Profile::Reference)
+            && !engine.authored.enabled && !engine.cinema.monitor.hardware.enabled;
+        self.output_device_profiles.store(current as u32 | ((target as u32)<<8) | ((active as u32)<<16),Ordering::Release);
         let yaw = engine.head_pose.and_then(spatial::normalize_quaternion).map_or(0.0, |q| {
             let [x,y,z,w]=q.map(f64::from);
             (2.0*(w*z+x*y)).atan2(1.0-2.0*(y*y+z*z)).to_degrees()
@@ -1329,6 +1336,7 @@ pub struct Engine {
     output_clarity: [dsp::Biquad; 2],
     listening: listening_profile::Processor,
     headphone: headphone::HeadphoneCompensation,
+    output_device: output_device::Processor,
     block_offset: usize,
     output_active: bool,
     render_epoch: u64,
@@ -1380,6 +1388,10 @@ impl Engine {
     /// hosts flip it directly at start.
     pub fn set_output_active(&mut self, active: bool) {
         self.output_active = active;
+    }
+
+    pub fn set_output_device_profile(&mut self,profile:output_device::Profile)->Result<(),String> {
+        self.output_device.set(profile,!self.output_active || self.sample_pos==0)
     }
 
     pub fn new(sample_rate: u32, channels: u16) -> Self {
@@ -1488,6 +1500,7 @@ impl Engine {
                 std::f32::consts::FRAC_1_SQRT_2, 0.0).expect("valid output shelf"); 2],
             headphone: headphone::HeadphoneCompensation::bypass()
                 .expect("bypass headphone FIR must be valid"),
+            output_device: output_device::Processor::new(sample_rate),
             block_offset: 0,
             output_active: false,
             render_epoch: 0,
@@ -2424,6 +2437,7 @@ impl Engine {
         self.output_dynamics.reset();
         self.peak_guard.reset();
         self.headphone.reset();
+        self.output_device.reset();
         for filter in &mut self.output_clarity { filter.reset(); }
         self.listening.reset();
         if let Some(bus_renderer) = &mut self.bus_renderer {
@@ -3647,7 +3661,9 @@ impl Engine {
             self.auxiliary_balance.observe_at(self.auxiliary_reference[block_index],
                 self.program_gain * self.spatial_preamp.gain(),at);
             self.auxiliary_reference[block_index] = Default::default();
-            let guarded = self.process_final_output(equalized);
+            let device_corrected=self.output_device.process(equalized);
+            let device_corrected=if self.authored.enabled || self.cinema.monitor.hardware.enabled {equalized} else {device_corrected};
+            let guarded = self.process_final_output(device_corrected);
             if channels >= 2 {
                 frame[0] = guarded[0];
                 frame[1] = guarded[1];
@@ -4783,6 +4799,35 @@ mod tests {
         let bypass = render(false, false, &[1.0]);
         let energy = |v: &[f32]| v.iter().map(|x| x * x).sum::<f32>();
         assert!(energy(&summed) < energy(&bypass) * 0.5);
+    }
+
+    #[test]
+    fn output_device_profile_preserves_reference_pcm_and_native_output_timing() {
+        let render=|profile:Option<output_device::Profile>| {
+            let mut engine=calibrated_engine();
+            if let Some(profile)=profile {engine.set_output_device_profile(profile).unwrap();}
+            assert_eq!(engine.output_device.current(),profile.unwrap_or_default());
+            let pcm:Vec<_>=(0..16384).map(|i|0.00005*((i*37%97)as f32-48.0)).collect();
+            let mut source=Source{kind:SourceKind::Object,gain:1.0,target_gain:1.0,
+                availability:1.0,availability_target:1.0,..Source::default()};
+            source.samples.write(0,0,&pcm);engine.sources.insert("obj:0".into(),source);
+            engine.route_source_now("obj:0",0).unwrap();
+            let mut out=vec![0.0;pcm.len()*2];engine.render_into(&mut out,2);
+            assert_eq!(engine.output_dynamics.gain_db(),0.0);assert_eq!(engine.peak_guard.diagnostic_gain(),1.0);
+            out
+        };
+        let reference=render(None);
+        assert_eq!(reference,render(Some(output_device::Profile::Reference)));
+        let xm5=render(Some(output_device::Profile::SonyWh1000Xm5));
+        let mut filter=output_device::Processor::new(48000);
+        filter.set(output_device::Profile::SonyWh1000Xm5,true).unwrap();
+        let mut maximum=0.0_f32;
+        for (a,b)in reference.chunks_exact(2).zip(xm5.chunks_exact(2)) {
+            let expected=filter.process([a[0],a[1]]);
+            for ear in 0..2 {maximum=maximum.max((expected[ear]-b[ear]).abs());}
+        }
+        assert!(reference.iter().any(|v|v.abs()>1e-6));
+        assert!(maximum<1e-6,"output routing changed the native sample timeline: {maximum}");
     }
 
     #[test]

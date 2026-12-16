@@ -328,6 +328,15 @@ impl MobileEngine {
         &self.config
     }
 
+    /// Install cold output-device coefficients before the worker/PCM starts;
+    /// live route changes stay in the same native renderer and sample clock.
+    pub fn set_output_device_profile(&mut self,profile:sda_native_renderer::output_device::Profile)->EngineResult<()> {
+        if let Some(renderer)=self.renderer.as_mut() {return renderer.set_output_device_profile(profile);}
+        let pipeline=self.pipeline.as_ref().ok_or("engine not started")?;
+        pipeline.commands.push(render_command::RenderCommand::Command(Command::SetOutputDeviceProfile{profile}))
+            .map_err(|_|"output device command queue full".into())
+    }
+
     /// Start the render worker and hand the FIFO to `output`. Call once,
     /// before playback. `output` implementations: `CpalOutput` (desktop),
     /// AAudio sink (Android, T2.2), `WavDumpOutput` (tests).
