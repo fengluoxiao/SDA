@@ -6,7 +6,7 @@ export type HeadphoneState = {
   route: { name: string; uid: string; transport: string; singleOutput: boolean };
   profiles: { id: string; name: string; model: string; builtin: boolean }[];
   selected: null | { id: string; profileId: string; name: string; preampDb: number; bands: { kind: string; frequencyHz: number; q: number; gainDb: number }[];
-    meta: { description: string; conditions: Record<string, string>; author: string }; sources: unknown; licenses: unknown };
+    meta: { description: string; conditions: Record<string, string>; author: string }; sources: unknown; licenses: unknown;monitor?:unknown };
   baseline: string; pendingUntilNextPlayback: boolean; loading: boolean; loadErrors: number; nativeBackend: boolean; parametersReadOnly: boolean;
   acceptedRevision: number; activeRevision: number; rejectedRevision: number; bypassed: boolean; error: string;
 };

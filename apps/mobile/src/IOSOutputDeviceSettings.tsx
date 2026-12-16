@@ -29,6 +29,7 @@ export function IOSOutputDeviceSettings() {
         <Text modifiers={[font({ textStyle: "caption" })]}>固定前级 {selected.preampDb.toFixed(2)} dB · {selected.bands.length} 个频段 · 参数只读</Text>
         {selected.bands.map((band, i) => <Text key={i} modifiers={[font({ textStyle: "caption" })]}>{`${band.kind} · ${band.frequencyHz.toFixed(0)} Hz · Q ${band.q.toFixed(2)} · ${band.gainDb.toFixed(2)} dB`}</Text>)}
         <Text modifiers={[font({ textStyle: "caption" })]}>{Object.entries(selected.meta.conditions).map(([key, value]) => `${key}: ${value}`).join("\n")}</Text>
+        {!!selected.monitor&&<Button label="监听参数（只读）" systemImage="slider.horizontal.3" onPress={()=>Alert.alert("监听参数（原生执行）",JSON.stringify(selected.monitor,null,2))}/>}
         <Button label="来源与许可" systemImage="info.circle" onPress={() => Alert.alert(selected.name, JSON.stringify({ profileId: selected.profileId, fileSha256: selected.id, sources: selected.sources, licenses: selected.licenses }, null, 2))} />
         <Button label="分享配置原文件" systemImage="square.and.arrow.up" onPress={() => { void p.exportFile(); }} modifiers={[disabled(p.busy)]} />
         {!p.state?.profiles.find(profile => profile.id === selected.id)?.builtin && <Button label="删除此配置" role="destructive" onPress={p.remove} modifiers={[disabled(p.busy)]} />}

@@ -198,6 +198,7 @@ class SdaModule : Module() {
         hrtfLoadStatus = "空间渲染资源已就绪，正在加载"
         val settings = renderingSettings()
         val config = JSONObject().put("sampleRate", 48000).put("outputChannels", 2)
+            .put("headphoneService", headphoneLibrary?.handle ?: 0L)
             .put("layout", layout).put("directObjectHrtf", settings.getBoolean("direct"))
             .put("directionalHrtf", settings.getBoolean("directional"))
             .put("binauralEnabled", settings.optBoolean("binauralEnabled", true))
@@ -776,7 +777,7 @@ class SdaModule : Module() {
             runCatching { RoomAssets.cleanStale(it) }
             // Retire all historical per-song loudness results; never read them.
             it.deleteSharedPreferences("sda-loudness")
-            headphoneLibrary = HeadphoneProfiles(it.applicationContext)
+            headphoneLibrary = HeadphoneProfiles(it.applicationContext) { synchronized(nativeLock) { discardIdleRenderer() } }
             importHeadphoneIntent(appContext.currentActivity?.intent)
             VendorNpuRuntime.prepare(it); startAudioPolicy(it.applicationContext) } }
         Name("SdaEngine")

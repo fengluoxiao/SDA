@@ -597,6 +597,7 @@ function nativeRendererBatch(start, entries, events) {
 }
 
 let outputDevicesState = null;
+let nativeMonitorState = null;
 let outputSettingsChain = Promise.resolve();
 function publishOutputDevices(value) {
   outputDevicesState = value;
@@ -629,6 +630,8 @@ function consumeNativeRendererOutput(chunk) {
         });
       } else if (message?.type === "filePlayback") {
         nativeFilePlayback.handle(message.data);
+      } else if (message?.type === "monitorState") {
+        nativeMonitorState = message;
       } else if (message?.type === "outputDevices") {
         publishOutputDevices({status:message.status,devices:message.devices});
         writeStartupLog(`audio output: ${JSON.stringify(message.status)}`);
@@ -736,6 +739,7 @@ function startNativeRenderer() {
     });
   } catch (error) {
     nativeRenderer = null;
+    nativeMonitorState = null;
     return setNativeRendererStatus(false, `native renderer 启动失败: ${error.message}`);
   }
   // The first prebuffer must not wait for the 30-second process-tree refresh.
@@ -767,6 +771,7 @@ function startNativeRenderer() {
   nativeRenderer.stdin.on("error", (error) => {
     if (nativeRenderer !== renderer) return;
     nativeRenderer = null;
+    nativeMonitorState = null;
     clearNativeRendererSession(`native renderer pipe error: ${error.code ?? error.message}`);
     setNativeRendererStatus(false, `native renderer 管道已关闭: ${error.code ?? error.message}`);
   });
@@ -779,12 +784,14 @@ function startNativeRenderer() {
   nativeRenderer.once("error", (error) => {
     if (nativeRenderer !== renderer) return;
     nativeRenderer = null;
+    nativeMonitorState = null;
     clearNativeRendererSession(`native renderer error: ${error.message}`);
     setNativeRendererStatus(false, `native renderer 异常: ${error.message}`);
   });
   nativeRenderer.once("exit", (code) => {
     if (nativeRenderer !== renderer) return;
     nativeRenderer = null;
+    nativeMonitorState = null;
     clearNativeRendererSession("native renderer exited");
     setNativeRendererStatus(false, `native renderer 已退出${code === null ? "" : ` (${code})`}，播放已停止`);
   });
@@ -807,6 +814,7 @@ function stopNativeRenderer() {
     });
     try { nativeRendererCommand({ type: "shutdown" }); } catch {}
     nativeRenderer = null;
+    nativeMonitorState = null;
   }
   clearNativeRendererSession("native renderer stopped");
   return setNativeRendererStatus(false, "已停止，桌面播放不可用");
@@ -1937,8 +1945,9 @@ ipcMain.handle("sda:cinema-settings", async event => {
     const shared = nativeRendererSelectedHrtf === "hrtf" || nativeRendererSelectedHrtf === "hrtf-dense";
     const value = shared ? builtinRooms().upgrade(stored) : stored;
     if(value !== stored)writeSettings({cinema:value});
-    if (!value) return { settings: defaultCinemaSettings(), profileId: null };
+    if (!value) return { settings: {...defaultCinemaSettings(),...(nativeRenderer?.stdin&&nativeMonitorState?{monitor:nativeMonitorState.settings}:{})}, profileId: null };
     const settings = cinemaProfiles.validateSettings(value.settings);
+    if(nativeRenderer?.stdin&&nativeMonitorState)settings.monitor=nativeMonitorState.settings;
     if (value.profileId) await roomInspection().inspect(value.profileId);
     return { settings, profileId: value.profileId ?? null };
   } catch (error) {

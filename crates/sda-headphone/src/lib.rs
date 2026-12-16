@@ -5,6 +5,9 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, sync::Arc};
 
+pub mod monitor;
+pub use monitor::Settings as MonitorSettings;
+
 pub const MAGIC: &[u8; 8] = b"SDAHPF\r\n";
 pub const MAX_BYTES: usize = 262144;
 pub const SAMPLE_RATE: u32 = 48000;
@@ -77,6 +80,8 @@ pub struct Document {
     pub bands: Vec<Band>,
     pub sources: Value,
     pub licenses: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor: Option<MonitorSettings>,
 }
 #[derive(Clone, Debug)]
 pub struct Prepared {
@@ -86,6 +91,7 @@ pub struct Prepared {
     pub gain: f64,
     pub preamp_db: f64,
     pub maximum_response_db: f64,
+    pub monitor: Option<MonitorSettings>,
 }
 impl Prepared {
     pub fn identity() -> Arc<Self> {
@@ -96,6 +102,7 @@ impl Prepared {
             gain: 1.0,
             preamp_db: 0.0,
             maximum_response_db: 0.0,
+            monitor: None,
         })
     }
     pub fn response_db(&self, f: f64) -> f64 {
@@ -113,7 +120,7 @@ impl Profile {
         json!({"id":self.prepared.file_sha256,"profileId":self.document.profile_id,
         "name":self.document.meta["name"],"meta":self.document.meta,"preampDb":self.prepared.preamp_db,
         "bands":self.document.bands,"sources":self.document.sources,"licenses":self.document.licenses,
-        "maximumResponseDb":self.prepared.maximum_response_db,"ready":true})
+        "maximumResponseDb":self.prepared.maximum_response_db,"monitor":self.document.monitor,"ready":true})
     }
     pub fn inspect(&self) -> Value {
         json!({"document":self.document,"summary":self.summary(),"response":(0..=160).map(|i| {
@@ -221,6 +228,7 @@ pub fn blank_document(name: &str) -> Result<Document> {
         profile_id: new_id()?,
         meta: json!({"schema":"sdaheadphone.meta/1","name":name,"manufacturer":"","model":"","author":"Personal profile","creationKind":"manual","scope":"model","rendererSampleRate":48000,"stereoMode":"shared-coefficients","conditions":{"anc":"unspecified","vendorEq":"off","padsOrTips":"stock","connection":"unspecified","firmware":"unspecified"},"description":"User-authored fixed equalizer; no headphone measurement is claimed."}),
         preamp_db: None,
+        monitor: None,
         bands: vec![],
         sources: json!({"schema":"sdaheadphone.sources/1","entries":[{"id":"author","kind":"manual","title":"User-authored equalizer"}]}),
         licenses: json!({"schema":"sdaheadphone.licenses/1","entries":[{"sourceIds":["author"],"license":"CC0-1.0","attribution":"Personal profile","text":"The author dedicates this original configuration to the public domain under CC0 1.0. No third-party measurement data is included.","url":"https://creativecommons.org/publicdomain/zero/1.0/"}]}),
@@ -315,6 +323,9 @@ fn text<'a>(v: &'a Value, k: &str, max: usize, empty: bool) -> Result<&'a str> {
     Ok(s)
 }
 fn metadata(d: &Document) -> Result<()> {
+    if let Some(m) = &d.monitor {
+        m.validate()?;
+    }
     let m = &d.meta;
     if text(m, "schema", 64, false)? != "sdaheadphone.meta/1"
         || m["rendererSampleRate"] != SAMPLE_RATE
@@ -548,6 +559,7 @@ fn prepare(d: &Document, hash: String) -> Result<Prepared> {
         gain: 10_f64.powf(preamp / 20.0),
         preamp_db: preamp,
         maximum_response_db: peak + preamp,
+        monitor: d.monitor.clone(),
     })
 }
 fn align(n: usize) -> usize {
@@ -596,18 +608,22 @@ pub fn encode(d: &Document) -> Result<Vec<u8>> {
         peq.extend(b.q.to_le_bytes());
         peq.extend(b.gain_db.to_le_bytes());
     }
-    let chunks = [
+    let mut chunks = vec![
         (*b"META", serde_json::to_vec(&d.meta).unwrap()),
         (*b"PEQP", peq),
         (*b"SRCS", serde_json::to_vec(&d.sources).unwrap()),
         (*b"LCNS", serde_json::to_vec(&d.licenses).unwrap()),
     ];
-    let mut bytes = vec![0_u8; 224];
+    if let Some(m) = &d.monitor {
+        chunks.push((*b"MONI", serde_json::to_vec(m).map_err(|e| e.to_string())?));
+    }
+    let mut bytes = vec![0_u8; 96 + chunks.len() * 32];
     bytes[..8].copy_from_slice(MAGIC);
     bytes[8..10].copy_from_slice(&1_u16.to_le_bytes());
+    bytes[10..12].copy_from_slice(&(if d.monitor.is_some() { 1_u16 } else { 0 }).to_le_bytes());
     bytes[12..16].copy_from_slice(&96_u32.to_le_bytes());
     bytes[24..32].copy_from_slice(&96_u64.to_le_bytes());
-    bytes[32..36].copy_from_slice(&4_u32.to_le_bytes());
+    bytes[32..36].copy_from_slice(&(chunks.len() as u32).to_le_bytes());
     bytes[40..56].copy_from_slice(&id);
     for (i, (kind, payload)) in chunks.iter().enumerate() {
         let at = 96 + i * 32;
@@ -637,7 +653,8 @@ pub fn decode(bytes: &[u8]) -> Result<Profile> {
     if &bytes[..8] != MAGIC {
         return Err("invalid_magic".into());
     }
-    if u16_at(bytes, 8) != 1 {
+    let minor = u16_at(bytes, 10);
+    if u16_at(bytes, 8) != 1 || minor > 1 {
         return Err("unsupported_version".into());
     }
     if u32_at(bytes, 12) != 96
@@ -661,6 +678,7 @@ pub fn decode(bytes: &[u8]) -> Result<Profile> {
     let mut parts = Vec::new();
     let mut seen = HashSet::new();
     let mut previous = None;
+    let mut monitor = None;
     for i in 0..count {
         let at = 96 + i * 32;
         let kind: &[u8] = &bytes[at..at + 4];
@@ -692,8 +710,18 @@ pub fn decode(bytes: &[u8]) -> Result<Profile> {
             if kind != known[i] || flags != 1 {
                 return Err("unsupported_chunk: required block order".into());
             }
+        } else if i == 4 && kind == b"MONI" && minor == 1 {
+            if flags != 1 || length > 16384 {
+                return Err("invalid_bounds: required MONI".into());
+            }
+            monitor = Some(
+                serde_json::from_value::<MonitorSettings>(strict_json(
+                    &bytes[offset as usize..end],
+                )?)
+                .map_err(|e| format!("invalid_monitor: {e}"))?,
+            );
         } else {
-            if flags == 1 {
+            if flags == 1 || kind == b"MONI" {
                 return Err("unsupported_chunk".into());
             }
             if previous.is_some_and(|p: &[u8]| p >= kind) {
@@ -708,6 +736,9 @@ pub fn decode(bytes: &[u8]) -> Result<Profile> {
             parts.push((&bytes[offset as usize..end], elements));
         }
         expected = next;
+    }
+    if (minor == 1) != monitor.is_some() {
+        return Err("invalid_bounds: missing MONI".into());
     }
     if expected != bytes.len() {
         return Err("invalid_bounds: trailing bytes".into());
@@ -749,6 +780,7 @@ pub fn decode(bytes: &[u8]) -> Result<Profile> {
         bands,
         sources: strict_json(parts[2].0)?,
         licenses: strict_json(parts[3].0)?,
+        monitor,
     };
     metadata(&document)?;
     let prepared = Arc::new(prepare(&document, sha256(bytes))?);
@@ -777,6 +809,7 @@ mod tests {
     use super::*;
     pub fn fixture() -> Document {
         Document {
+            monitor: None,
             profile_id: "12272f9e-a3f2-4f64-905b-24d9062b9f6f".into(),
             meta: json!({"schema":"sdaheadphone.meta/1","name":"Test headphones","manufacturer":"","model":"","author":"Test","creationKind":"manual","scope":"model","rendererSampleRate":48000,"stereoMode":"shared-coefficients","conditions":{"anc":"unspecified","vendorEq":"off","padsOrTips":"stock","connection":"unspecified","firmware":"unspecified"},"description":""}),
             preamp_db: Some(0.0),
@@ -784,6 +817,43 @@ mod tests {
             sources: json!({"schema":"sdaheadphone.sources/1","entries":[{"id":"author","kind":"manual","title":"Original configuration"}]}),
             licenses: json!({"schema":"sdaheadphone.licenses/1","entries":[{"sourceIds":["author"],"license":"CC0-1.0","attribution":"Test","text":"Original test data, CC0-1.0."}]}),
         }
+    }
+    #[test]
+    fn monitor_extension_is_required_validated_and_preserves_legacy_files() {
+        let mut d = fixture();
+        let legacy = encode(&d).unwrap();
+        assert_eq!(u16_at(&legacy, 10), 0);
+        let mut m = MonitorSettings::default();
+        m.enabled = true;
+        m.level_db = -6.0;
+        m.dim = true;
+        m.bass_enabled = true;
+        m.hardware.enabled = true;
+        m.hardware.input_db = 3.0;
+        m.outputs.insert(
+            "FrontLeft".into(),
+            monitor::Output {
+                trim_db: -2.0,
+                delay_ms: 1.5,
+                invert: true,
+                muted: false,
+            },
+        );
+        d.monitor = Some(m.clone());
+        let bytes = encode(&d).unwrap();
+        assert_eq!(u16_at(&bytes, 10), 1);
+        let parsed = decode(&bytes).unwrap();
+        assert_eq!(parsed.prepared.monitor, Some(m.clone()));
+        assert_eq!(encode(&parsed.document).unwrap(), bytes);
+        let mut unsupported = bytes.clone();
+        unsupported[224..228].copy_from_slice(b"MONX");
+        let hash = digest(&unsupported);
+        unsupported[56..88].copy_from_slice(&hash);
+        assert!(decode(&unsupported).is_err());
+        m.hardware.current_a = f32::INFINITY;
+        d.monitor = Some(m);
+        assert!(encode(&d).is_err());
+        assert_eq!(decode(&legacy).unwrap().prepared.monitor, None);
     }
     #[test]
     fn deterministic_round_trip_and_identity_vector() {

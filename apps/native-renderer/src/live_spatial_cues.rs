@@ -48,6 +48,14 @@ impl PreparedCueUpdate {
 impl Engine {
     pub fn apply_spatial_cue_update(&mut self, mut update: PreparedCueUpdate) -> Result<(), String> {
         if self.layout != update.layout { return Err("spatial cue layout changed; retry".into()); }
+        if self.profile_monitor_active {
+            // Preserve the imported monitor when an explicit HRTF/cue action
+            // prepares new filters. The native transaction owns both states.
+            let mut settings=update.set.cinema.clone();settings.monitor=self.cinema.monitor.clone();
+            update.set.configure_cinema(settings,update.set.room_profile.clone());
+            update.set.configure_spatial_cues(self.layout)?;
+            update.bus=crate::bus_renderer::BusRenderer::new(&update.set,&self.vbap,update.wet)?;
+        }
         let old = self.active_hrtf_set.as_ref().ok_or("HRTF not loaded")?;
         if old.simulation_shape() != update.set.simulation_shape() || (!update.reference_update && !update.set.uses_shared_measured_response() && old.speaker_filter_len() != update.set.speaker_filter_len()) { return Err("spatial cue asset shape changed".into()); }
         // No graph replacement, transport operation, PCM flush, or clock reset.

@@ -130,6 +130,7 @@ pub extern "system" fn Java_com_sda_nativebridge_SdaEngine_nativeInit(
         Ok(value) => value.into(),
         Err(_) => return 0,
     };
+    let headphone_id=serde_json::from_str::<serde_json::Value>(&config).ok().and_then(|v|v["headphoneService"].as_u64());
     let config: EngineConfig = match serde_json::from_str(&config) {
         Ok(value) => value,
         Err(error) => {
@@ -139,6 +140,7 @@ pub extern "system" fn Java_com_sda_nativebridge_SdaEngine_nativeInit(
     };
     match MobileEngine::new(config, None) {
         Ok(mut engine) => {
+            if let Some(id)=headphone_id {if let Err(error)=engine.connect_headphone_service(id){set_init_error(&error);return 0;}}
             if !hrtf.is_empty() {
                 if let Err(error) = engine.load_hrtf(&hrtf) {
                     android_log(&format!("hrtf load failed: {error}"));

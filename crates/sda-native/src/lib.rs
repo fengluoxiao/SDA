@@ -336,7 +336,9 @@ impl MobileEngine {
     }
 
     pub fn connect_headphone_service(&mut self,id:u64)->EngineResult<()> {
-        let service=headphone::get(id)?;let (profile,revision,intent)=service.cold_selection();
+        let service=headphone::get(id)?;
+        if self.headphone_service.as_ref().is_some_and(|(current,_)|Arc::ptr_eq(current,&service)){return Ok(());}
+        let (profile,revision,intent)=service.cold_selection();
         self.headphone_cold_intent=intent;
         self.headphone_cold_hash=profile.as_ref().map_or("reference".into(),|p|p.file_sha256.clone());
         let bank=profile.as_ref().map_or_else(||sda_native_renderer::output_device::Bank::identity(revision),|p|sda_native_renderer::output_device::Bank::prepared(p,revision));

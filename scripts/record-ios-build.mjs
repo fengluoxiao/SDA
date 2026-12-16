@@ -58,7 +58,8 @@ paths.push('scripts/patch-ios-tab-accessory-selection.cjs');
 paths.push('apps/mobile/src/joc-settings.ts','harletty-bridge/eac3/src/eac3dec/joc.rs','harletty-bridge/eac3/src/eac3dec/pcm.rs','packages/core/src/eac3_pipeline.rs');
 paths.push('apps/native-renderer/src/object_extent.rs');
 paths.push('apps/native-renderer/src/output_device.rs','apps/mobile/modules/sda-core/ios/OutputDeviceProfile.swift');
-paths.push('crates/sda-headphone/Cargo.toml','crates/sda-headphone/Cargo.lock','crates/sda-headphone/src/lib.rs','crates/sda-headphone/src/main.rs');
+paths.push('apps/native-renderer/src/monitor.rs','apps/native-renderer/src/hardware.rs');
+paths.push('crates/sda-headphone/Cargo.toml','crates/sda-headphone/Cargo.lock','crates/sda-headphone/src/lib.rs','crates/sda-headphone/src/monitor.rs','crates/sda-headphone/src/main.rs');
 paths.push('crates/sda-native/Cargo.toml','crates/sda-native/src/headphone.rs','crates/sda-native/src/headphone/debug.rs');
 paths.push('apps/native-renderer/Cargo.toml','apps/native-renderer/Cargo.lock');
 paths.push('apps/mobile/modules/sda-core/ios/HeadphoneProfiles.swift','apps/mobile/modules/sda-core/ios/SdaCore.podspec');
@@ -154,7 +155,7 @@ info.outputDeviceCompensation={algorithm:outputDeviceProfile.algorithm,sourceRev
     deviceDiscoveryAtFileOpen:false,deviceNameUsedForMatching:false,deviceSelectionEvents:'module-route-capability-foreground-settings',
     xm5SystemPathFallback:'native-binaural-on-file-open',programmeAnalysis:false,persistentAudioCache:false,
     deviceListeningVerified:false};
-info.headphoneProfiles={format:'sdaheadphone/1',magic:'SDAHPF\r\n',sharedNativeCodec:true,sampleRate:48000,
+info.headphoneProfiles={format:'sdaheadphone/1.1',monitorParameters:['level','outputs','bass','hardware'],nativeMonitorExecution:true,magic:'SDAHPF\r\n',sharedNativeCodec:true,sampleRate:48000,
     maxFileBytes:262144,maxBands:32,mobileParametersReadOnly:true,importBeforeBinding:true,deviceIdentityInProfile:false,
     selection:'native-prepared-profile-per-local-output-uid',deviceDiscoveryAtSongOpen:false,programmeAnalysis:false,persistentAudioCache:false,
     desktopEditor:'native-authoring-tool',debug:{transport:'paired-tls-direct-ip',phoneApprovalRequired:true,previewInMemory:true,

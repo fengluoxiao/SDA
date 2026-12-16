@@ -1,3 +1,4 @@
+import HeadphoneProfileEditor from "./HeadphoneProfileEditor";
 import SheetHeading from "./SheetHeading";
 import Select from "./Select";
 import {Layers, Volume2, Waves, CircuitBoard} from "lucide-react";
@@ -12,6 +13,7 @@ const defaults=():MonitorSettings=>({enabled:false,levelDb:0,dim:false,dimDb:-20
 const output=():MonitorOutput=>({trimDb:0,delayMs:0,invert:false,muted:false});
 const hardwareDefaults=()=>({enabled:false,inputDb:0,dacBits:24,lineRms:2,gainDb:26,railV:28,currentA:7,loadOhms:8,outputOhms:0.05,bandwidthHz:60000});
 export default function MonitorPanel({layout,speakers,comparisonActive=false,onClose}:{onClose?:()=>void;layout:string;speakers:readonly VirtualSpeaker[];comparisonActive?:boolean;onExitComparison?:()=>Promise<void>}) {
+  const [profileEditor,setProfileEditor]=useState(false);
   const [settings,setSettings]=useState(defaults),[saved,setSaved]=useState("");
   const [readOnly,setReadOnly]=useState(false);
   const [busy,setBusy]=useState(true),[error,setError]=useState("");
@@ -46,8 +48,10 @@ export default function MonitorPanel({layout,speakers,comparisonActive=false,onC
   const numeric=(key:"levelDb"|"dimDb"|"crossoverHz"|"bassDb",label:string,min:number,max:number,unit:string)=><label className="cinema-number"><span>{label}</span><input type="number" aria-label={label} value={settings[key]} min={min} max={max} step={key==="crossoverHz"?1:.5} disabled={busy||readOnly} onChange={e=>{const n=e.currentTarget.valueAsNumber;if(Number.isFinite(n))setSettings(s=>({...s,[key]:Math.max(min,Math.min(max,n))}));}}/><small>{unit}</small></label>;
   const toggle=(key:"enabled"|"dim"|"muted"|"bassEnabled",label:string)=><label className="settings-switch"><span>{label}</span><input type="checkbox" role="switch" aria-label={label} checked={settings[key]} disabled={busy||(key==="bassEnabled"&&layout==="2.0")} onChange={e=>setSettings(s=>({...s,[key]:e.target.checked}))}/></label>;
   const changeOutput=(name:string,value:Partial<MonitorOutput>)=>setSettings(s=>({...s,outputs:{...s.outputs,[name]:{...output(),...s.outputs[name],...value}}}));
+  if(profileEditor)return <HeadphoneProfileEditor initialMonitor={settings} onBack={()=>setProfileEditor(false)} onClose={onClose??(()=>setProfileEditor(false))}/>;
   return <section className="panel float-panel cinema-panel monitor-panel desktop-sheet" aria-label="监听处理器">
     <SheetHeading title="监听" detail={`${layout} · 48 kHz`} onClose={onClose}/>
+    {window.sdaDesktop?.headphoneEditor&&<div className="cinema-actions"><button onClick={()=>setProfileEditor(true)}>制作耳机 / 监听配置</button><span className="cinema-source">将这份监听参数加入 .sdaheadphone，电脑编辑并发送到手机原生试听。</span></div>}
     <fieldset className="monitor-controls">
     <div className="monitor-master">{toggle("enabled","启用监听处理器")}<p>管理监听电平、输出通道与硬件仿真</p></div>
     <details className="monitor-presets"><summary><Layers size={15}/>内置监听配置<span>{preset?MONITOR_PRESETS.find(p=>p.id===preset)?.name:"选择与载入"}</span></summary><div className="monitor-preset-body">

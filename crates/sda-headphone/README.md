@@ -22,3 +22,8 @@ AutoEq / EqualizerAPO 文本，支持 PK、LS/LSC、HS/HSC 及 Q，不支持左�
 完整格式和 IP 调试协议见 [规范](../../docs/sdaheadphone-format.md)。可编辑 XM5 示例与
 已制作文件位于 [资源目录](../../apps/native-renderer/assets/sony-wh1000xm5/)。示例只适用于
 来源注明的耳机及工作条件，不要简单改名当作其他型号的补偿。
+
+
+v1.1 可在制作 JSON 顶层加入 `monitor`，携带电脑“监听”菜单的电平、输出通道、
+低频管理和硬件链路。电脑菜单内的“制作耳机 / 监听配置”可直接带入当前参数；
+手机只读导入，由同一原生监听处理器执行，支持电脑 IP 调试。仅 EQ 的 v1.0 文件保持兼容。

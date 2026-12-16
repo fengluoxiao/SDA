@@ -122,6 +122,7 @@ pub struct Bank {
     profile: Profile,
     id: String,
     revision: u64,
+    monitor: Option<crate::monitor::Settings>,
     filters: Option<[Vec<FixedBiquad>; 2]>,
     gain: f64,
 }
@@ -142,6 +143,7 @@ impl Bank {
             profile,
             id: profile.id().into(),
             revision: 0,
+            monitor: None,
             filters,
             gain: if profile == Profile::Reference {
                 1.0
@@ -153,12 +155,13 @@ impl Bank {
     /// Called on the native control/preparation thread, never per sample.
     pub fn prepared(p:&sda_headphone::Prepared,revision:u64)->Self {
         let stages=p.coefficients.iter().map(|&c|FixedBiquad{c,z1:0.0,z2:0.0}).collect::<Vec<_>>();
-        Self{profile:Profile::Reference,id:p.file_sha256.clone(),revision,
+        Self{profile:Profile::Reference,id:p.file_sha256.clone(),revision,monitor:p.monitor.clone(),
             filters:if stages.is_empty() && p.gain==1.0{None}else{Some([stages.clone(),stages])},gain:p.gain}
     }
     pub fn identity(revision:u64)->Self {let mut bank=Self::new(Profile::Reference,48000).unwrap();bank.revision=revision;bank}
+    pub fn monitor(&self)->Option<&crate::monitor::Settings>{self.monitor.as_ref()}
     pub fn revision(&self)->u64{self.revision}
-    pub fn active(&self)->bool{self.filters.as_ref().is_some_and(|f|!f[0].is_empty()) || self.gain!=1.0}
+    pub fn active(&self)->bool{self.monitor.as_ref().is_some_and(|m|m.enabled) || self.filters.as_ref().is_some_and(|f|!f[0].is_empty()) || self.gain!=1.0}
     fn process(&mut self, input: [f32; 2]) -> [f32; 2] {
         let Some(filters) = &mut self.filters else {
             return input;

@@ -53,8 +53,11 @@ test("native phone TLS preview, A/B, commit and disconnect", { skip: !process.en
   const document = JSON.parse(await fs.readFile(source, "utf8")); document.profileId = (await editor.operation({ op: "new" })).profileId; document.meta.name = "Loopback imported headphone";
   async function applied(sequence) { const deadline = Date.now() + 5000; while (true) { const state = (await editor.operation({ op: "snapshot" })).snapshot;
     if (state.activeSequence === sequence) return state; assert.ok(Date.now() < deadline, "native render worker did not apply profile"); await delay(50); } }
-  const preview = await editor.operation({ op: "preview", document }); await applied(preview.remote.acceptedSequence);
-  const original = await editor.operation({ op: "compare", selection: "baseline" }); await applied(original.acceptedSequence);
+  document.monitor = { enabled: true, levelDb: -6, dim: false, dimDb: -20, muted: false, bassEnabled: false, crossoverHz: 80, bassDb: 0, outputs: {}, hardware: { enabled: true, inputDb: 0, dacBits: 24, lineRms: 2, gainDb: 26, railV: 28, currentA: 7, loadOhms: 8, outputOhms: .05, bandwidthHz: 60000 } };
+  const preview = await editor.operation({ op: "preview", document }); const audible = await applied(preview.remote.acceptedSequence);
+  assert.equal(audible.nativeMonitorEnabled, true); assert.equal(audible.nativeHardwareEnabled, true);
+  const original = await editor.operation({ op: "compare", selection: "baseline" }); const baseline = await applied(original.acceptedSequence);
+  assert.equal(baseline.nativeMonitorEnabled, false); assert.equal(baseline.nativeHardwareEnabled, false);
   const candidate = await editor.operation({ op: "compare", selection: "preview" }); await applied(candidate.acceptedSequence);
   const commit = await editor.operation({ op: "commit", document }); const state = await applied(commit.remote.acceptedSequence);
   assert.equal(state.baseline, commit.summary.id); assert.equal(state.preview, false);

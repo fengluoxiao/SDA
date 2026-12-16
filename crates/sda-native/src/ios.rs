@@ -174,9 +174,9 @@ pub unsafe extern "C" fn sda_ios_create(
             }
             let mut engine = MobileEngine::new(config, None)?;
             if let Some(codec) = &source.source_codec { engine.select_compressed_codec(codec)?; }
-            engine.load_hrtf(unsafe { text(hrtf)? })?;
             engine.set_output_device_profile(source.output_device_profile.unwrap_or_default())?;
             if let Some(id)=source.headphone_service {engine.connect_headphone_service(id)?;}
+            engine.load_hrtf(unsafe { text(hrtf)? })?;
             let output = Arc::new(PullOutput::default());
             engine.start(output.clone())?;
             let start = Instant::now();

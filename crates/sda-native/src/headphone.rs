@@ -488,6 +488,8 @@ impl Service {
                 )
             });
         json!({"route":s.route,"routeRevision":s.route_revision,"loading":s.loading,"loadErrors":s.load_errors,
+            "nativeMonitorEnabled":s.sink.as_ref().is_some_and(|x|x.telemetry.profile_monitor_enabled.load(Ordering::Acquire)),
+            "nativeHardwareEnabled":s.sink.as_ref().is_some_and(|x|x.telemetry.profile_hardware_enabled.load(Ordering::Acquire)),
             "profiles":s.profiles.values().map(|p|json!({"id":p.prepared.file_sha256,"profileId":p.document.profile_id,"name":p.document.meta["name"],"model":p.document.meta["model"],"builtin":p.prepared.file_sha256==s.builtin})).collect::<Vec<_>>(),
             "pendingUntilNextPlayback":s.sink.is_some() && s.last_sent.as_deref()!=Some(selected.as_ref().map_or("reference",|p|p.prepared.file_sha256.as_str())),
             "selected":selected.as_ref().map(|p|p.summary()),"baseline":baseline,"preview":s.preview.is_some(),"nativeBackend":s.sink.is_some(),

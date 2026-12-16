@@ -545,6 +545,7 @@ pub fn write_event(event: &Event) {
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Event<'a> {
+    MonitorState { settings: &'a monitor::Settings, #[serde(rename="profileOwned")] profile_owned:bool },
     FilePlayback { data: serde_json::Value },
     OutputDevices {
         status: output_manager::Status,
@@ -1063,6 +1064,8 @@ pub struct RuntimeTelemetry {
     pub output_device_rejected_revision: AtomicU64,
     pub headphone_fir_active: AtomicBool,
     pub output_device_bypassed: AtomicBool,
+    pub profile_monitor_enabled: AtomicBool,
+    pub profile_hardware_enabled: AtomicBool,
     pub authored_playback: AtomicBool,
     pub auxiliary_balance_enabled: AtomicBool,
     pub temporal_detail_enabled: AtomicBool,
@@ -1154,7 +1157,9 @@ impl RuntimeTelemetry {
         self.output_device_current_revision.store(applied,Ordering::Release);
         self.output_device_target_revision.store(requested,Ordering::Release);
         self.headphone_fir_active.store(engine.headphone.active(),Ordering::Release);
-        self.output_device_bypassed.store(engine.authored.enabled || engine.cinema.monitor.hardware.enabled,Ordering::Release);
+        self.profile_monitor_enabled.store(engine.cinema.monitor.enabled,Ordering::Release);
+        self.profile_hardware_enabled.store(engine.cinema.monitor.hardware.enabled,Ordering::Release);
+        self.output_device_bypassed.store(engine.authored.enabled || (engine.cinema.monitor.hardware.enabled && !engine.profile_monitor_active),Ordering::Release);
         let active=engine.output_device.active()
             && !engine.authored.enabled && !engine.cinema.monitor.hardware.enabled;
         self.output_device_profiles.store(current as u32 | ((target as u32)<<8) | ((active as u32)<<16),Ordering::Release);
@@ -1347,6 +1352,8 @@ pub struct Engine {
     listening: listening_profile::Processor,
     headphone: headphone::HeadphoneCompensation,
     output_device: output_device::Processor,
+    profile_monitor_baseline: Option<monitor::Settings>,
+    profile_monitor_active: bool,
     block_offset: usize,
     output_active: bool,
     render_epoch: u64,
@@ -1403,7 +1410,29 @@ impl Engine {
     pub fn set_output_profile_bank(&mut self,bank:output_device::Bank)->Result<(),String> {
         if bank.active() && self.output_sample_rate!=48000{return Err("unsupported_sample_rate".into());}
         if bank.active() && self.headphone.active(){return Err("headphone_fir_conflict: disable headphone simulation first".into());}
-        self.output_device.install(bank,!self.output_active || self.sample_pos==0);Ok(())
+        let requested=bank.monitor().cloned();
+        if requested.is_some() && self.authored.enabled{return Err("authored_profile_read_only".into());}
+        let baseline=self.profile_monitor_baseline.clone().or_else(||requested.as_ref().map(|_|self.cinema.monitor.clone()));
+        if let Some(mut monitor)=requested.clone().or_else(||baseline.clone()) {
+            monitor.validate()?;monitor.hardware.enabled &= monitor.enabled;
+            if monitor!=self.cinema.monitor {
+                let mut settings=self.cinema.clone();settings.monitor=monitor;
+                if let Some(candidate)=self.active_hrtf_set.clone(){
+                    let epoch=self.render_epoch;
+                    self.configure_room_with_hrtf(settings,self.room_profile.clone(),candidate,self.hrtf_wet_weight)?;
+                    self.render_epoch=epoch;
+                }else{
+                    // Cold selection precedes HRTF loading: build the graph once.
+                    self.cinema=settings.for_render();
+                    self.hardware_lfe=crate::hardware::Chain::new(&self.cinema.monitor.hardware);
+                    self.hardware_stereo=std::array::from_fn(|_|crate::hardware::Chain::new(&self.cinema.monitor.hardware));
+                }
+            }
+        }
+        self.profile_monitor_active=requested.is_some();
+        self.profile_monitor_baseline=if requested.is_some(){baseline}else{None};
+        self.output_device.install(bank,!self.output_active || self.sample_pos==0);
+        write_event(&Event::MonitorState{settings:&self.cinema.monitor,profile_owned:self.profile_monitor_active});Ok(())
     }
 
     pub fn set_output_device_profile(&mut self,profile:output_device::Profile)->Result<(),String> {
@@ -1517,6 +1546,8 @@ impl Engine {
             headphone: headphone::HeadphoneCompensation::bypass()
                 .expect("bypass headphone FIR must be valid"),
             output_device: output_device::Processor::new(sample_rate),
+            profile_monitor_baseline: None,
+            profile_monitor_active: false,
             block_offset: 0,
             output_active: false,
             render_epoch: 0,
@@ -3678,7 +3709,7 @@ impl Engine {
                 self.program_gain * self.spatial_preamp.gain(),at);
             self.auxiliary_reference[block_index] = Default::default();
             let device_corrected=self.output_device.process(equalized);
-            let device_corrected=if self.authored.enabled || self.cinema.monitor.hardware.enabled {equalized} else {device_corrected};
+            let device_corrected=if self.authored.enabled || (self.cinema.monitor.hardware.enabled && !self.profile_monitor_active) {equalized} else {device_corrected};
             let guarded = self.process_final_output(device_corrected);
             if channels >= 2 {
                 frame[0] = guarded[0];
@@ -4815,6 +4846,41 @@ mod tests {
         let bypass = render(false, false, &[1.0]);
         let energy = |v: &[f32]| v.iter().map(|x| x * x).sum::<f32>();
         assert!(energy(&summed) < energy(&bypass) * 0.5);
+    }
+
+    #[test]
+    fn sdaheadphone_monitor_matches_desktop_pcm_and_restores_manual_controls() {
+        let run=|portable:bool,hardware:bool,enabled:bool|{
+            let mut e=calibrated_engine();let mut m=monitor::Settings::default();m.enabled=enabled;
+            m.level_db=-6.0;m.dim=true;m.dim_db=-3.0;m.bass_enabled=true;m.bass_db=-2.0;
+            m.hardware.enabled=hardware;m.hardware.input_db=3.0;
+            m.outputs.insert("FrontLeft".into(),monitor::Output{trim_db:-2.0,delay_ms:1.0,invert:true,muted:false});
+            m.outputs.insert("FrontRight".into(),monitor::Output{trim_db:-3.0,delay_ms:2.0,invert:false,muted:false});
+            if portable {
+                let mut d=sda_headphone::blank_document("Native monitor integration").unwrap();d.preamp_db=Some(0.0);d.monitor=Some(m);
+                let p=sda_headphone::decode(&sda_headphone::encode(&d).unwrap()).unwrap();
+                let epoch=e.render_epoch;e.set_output_profile_bank(output_device::Bank::prepared(&p.prepared,91)).unwrap();assert_eq!(e.render_epoch,epoch);
+            }else{let mut c=e.cinema.clone();c.monitor=m;e.configure_room(c,None).unwrap();}
+            let pcm:Vec<_>=(0..16384).map(|i|0.00005*((i*37%97)as f32-48.0)).collect();
+            let mut source=Source{kind:SourceKind::Object,gain:1.0,target_gain:1.0,availability:1.0,availability_target:1.0,..Source::default()};
+            source.samples.write(0,0,&pcm);e.sources.insert("obj:0".into(),source);e.route_source_now("obj:0",0).unwrap();
+            let mut out=vec![0.0;pcm.len()*2];e.render_into(&mut out,2);out
+        };
+        for hardware in [false,true]{
+            let desktop=run(false,hardware,true);let imported=run(true,hardware,true);
+            let worst=desktop.iter().zip(&imported).map(|(a,b)|(a-b).abs()).fold(0.0_f32,f32::max);
+            assert!(worst<1e-7,"monitor import diverged from desktop PCM: {worst}");
+            assert!(imported.iter().any(|v|v.abs()>1e-7));
+            let bypass=run(false,hardware,false);assert!(bypass.iter().zip(&imported).any(|(a,b)|(a-b).abs()>1e-6),"saved settings did not affect actual PCM");
+        }
+        let mut e=calibrated_engine();let baseline=e.cinema.monitor.clone();let mut d=sda_headphone::blank_document("Restoration").unwrap();
+        let mut m=baseline.clone();m.enabled=true;m.level_db=-12.0;d.monitor=Some(m);d.preamp_db=Some(0.0);
+        let p=sda_headphone::decode(&sda_headphone::encode(&d).unwrap()).unwrap();e.set_output_profile_bank(output_device::Bank::prepared(&p.prepared,101)).unwrap();
+        assert_eq!(e.cinema.monitor.level_db,-12.0);let clock=e.sample_pos;let epoch=e.render_epoch;
+        e.set_output_profile_bank(output_device::Bank::identity(102)).unwrap();assert_eq!(e.cinema.monitor,baseline);assert_eq!((e.sample_pos,e.render_epoch),(clock,epoch));
+        e.set_output_profile_bank(output_device::Bank::prepared(&p.prepared,103)).unwrap();
+        let mut manual=e.cinema.clone();manual.monitor.level_db=-4.0;e.configure_room(manual,None).unwrap();
+        assert!(!e.profile_monitor_active);e.set_output_profile_bank(output_device::Bank::identity(104)).unwrap();assert_eq!(e.cinema.monitor.level_db,-4.0);
     }
 
     #[test]

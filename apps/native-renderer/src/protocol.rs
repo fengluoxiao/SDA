@@ -2371,7 +2371,10 @@ mod mobile_frame_ack_tests {
 impl Engine {
     pub fn configure_room(&mut self, settings: cinema::Settings, room: Option<Arc<cinema::RoomProfile>>) -> Result<(), String> {
         let candidate = self.active_hrtf_set.clone().ok_or("HRTF is not ready")?;
-        self.configure_room_with_hrtf(settings, room, candidate, self.hrtf_wet_weight)
+        self.configure_room_with_hrtf(settings, room, candidate, self.hrtf_wet_weight)?;
+        // An explicit desktop menu action supersedes the portable override.
+        self.profile_monitor_active=false;self.profile_monitor_baseline=None;
+        write_event(&Event::MonitorState{settings:&self.cinema.monitor,profile_owned:false});Ok(())
     }
 
     /// Existing mobile presets all disable room/near-field. Build the complete
@@ -2382,7 +2385,9 @@ impl Engine {
             return Err("invalid HRTF wet weight".into());
         }
         let epoch = self.render_epoch;
-        self.configure_room_with_hrtf(cinema::Settings::default(), None, candidate, wet)?;
+        let mut settings=cinema::Settings::default();
+        if self.profile_monitor_active{settings.monitor=self.cinema.monitor.clone();}
+        self.configure_room_with_hrtf(settings, None, candidate, wet)?;
         // A preset swap is not a seek: do not flush PCM or rebase callback clocks.
         self.render_epoch = epoch;
         self.near_field.enabled = false;

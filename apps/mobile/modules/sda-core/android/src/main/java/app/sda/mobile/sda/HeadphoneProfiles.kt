@@ -16,7 +16,8 @@ import java.io.File
 import java.util.UUID
 
 /** Native configuration lifecycle. No device lookup is called from song open. */
-class HeadphoneProfiles(private val context: Context) {
+class HeadphoneProfiles(private val context: Context, private val onSelectionChanged: () -> Unit = {}) {
+    private var selectionKey = ""
     val handle = SdaEngine.nativeHeadphoneCreate(File(context.filesDir, "HeadphoneProfiles").absolutePath)
     private val audio = context.getSystemService(AudioManager::class.java)
     private var sessionId = UUID.randomUUID().toString()
@@ -60,14 +61,18 @@ class HeadphoneProfiles(private val context: Context) {
         val stable = address.isNotBlank() && address.length <= 384 && address != "02:00:00:00:00:00" && address != "00:00:00:00:00:00"
         val uid = if (device != null && stable) "android-address:${device.type}:$address"
             else "session:$sessionId:${device?.type ?: 0}:${device?.id ?: 0}"
-        command("route", JSONObject().put("platform", "android").put("uid", uid)
+        val state = command("route", JSONObject().put("platform", "android").put("uid", uid)
             .put("transport", device?.type?.toString() ?: "manual-session")
             .put("name", device?.productName?.toString()?.take(128) ?: if (routed.size > 1) "多个音频输出" else "当前媒体输出（仅本次会话）")
             .put("singleOutput", routed.size <= 1))
+        val key = uid + ":" + (state.optJSONObject("selected")?.optString("id") ?: "reference")
+        if (key != selectionKey) { selectionKey = key; onSelectionChanged() }
     }
     fun bind(uid: String, id: String): JSONObject {
         refreshRoute()
-        return command("bind", JSONObject().put("uid", uid).put("id", id))
+        val state = command("bind", JSONObject().put("uid", uid).put("id", id))
+        if (selectionKey != "$uid:$id") { selectionKey = "$uid:$id"; onSelectionChanged() }
+        return state
     }
     fun importFile(uriString: String): JSONObject {
         val uri = Uri.parse(uriString)

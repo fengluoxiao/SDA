@@ -1,3 +1,5 @@
+import MonitorProfileFields, {blankMonitor} from "./MonitorProfileFields";
+import type {MonitorSettings} from "../vite-env";
 import { useEffect, useRef, useState } from "react";
 import SheetHeading from "./SheetHeading";
 import "./HeadphoneProfileEditor.css";
@@ -8,7 +10,7 @@ type License = { sourceIds: string[]; license: string; attribution: string; text
 export type HeadphoneDocument = {
   profileId: string; meta: { schema: string; name: string; manufacturer: string; model: string; author: string; creationKind: string; scope: string;
     rendererSampleRate: number; stereoMode: string; conditions: Record<string, string>; description: string };
-  preampDb: number | null; bands: Band[];
+  preampDb: number | null; bands: Band[]; monitor?:MonitorSettings|null;
   sources: { schema: string; entries: Source[] }; licenses: { schema: string; entries: License[] };
 };
 type Inspection = { document: HeadphoneDocument; summary: { id: string; preampDb: number; maximumResponseDb: number }; response: [number, number][] };
@@ -19,7 +21,7 @@ function empty(profileId: string): HeadphoneDocument {
     preampDb: null, bands: [], sources: { schema: "sdaheadphone.sources/1", entries: [{ id: "author", kind: "manual", title: "User-authored equalizer" }] },
     licenses: { schema: "sdaheadphone.licenses/1", entries: [{ sourceIds: ["author"], license: "CC0-1.0", attribution: "Personal profile", text: "The author dedicates this original configuration to the public domain under CC0 1.0. No third-party measurement data is included.", url: "https://creativecommons.org/publicdomain/zero/1.0/" }] } };
 }
-export default function HeadphoneProfileEditor({ onClose, importPath }: { onClose(): void; importPath?: string | null }) {
+export default function HeadphoneProfileEditor({ onClose, importPath,initialMonitor,onBack }: { onClose(): void; importPath?: string | null;initialMonitor?:MonitorSettings;onBack?:()=>void }) {
   const api = window.sdaDesktop?.headphoneEditor;
   const [document, setDocument] = useState<HeadphoneDocument | null>(null);
   const [inspection, setInspection] = useState<Inspection | null>(null), [dirty, setDirty] = useState(true);
@@ -28,7 +30,7 @@ export default function HeadphoneProfileEditor({ onClose, importPath }: { onClos
   const [address, setAddress] = useState(""), [fingerprint, setFingerprint] = useState(""), [code, setCode] = useState("");
   const [live, setLive] = useState(false); const revision = useRef(0), running = useRef(false), lastPreview = useRef(-1);
   const update = (next: HeadphoneDocument) => { revision.current++; setDocument(next); setDirty(true); };
-  useEffect(() => { if (!api) return; let alive = true; void api(importPath ? { op: "openPath", path: importPath } : { op: "new" }).then(result => { if (alive) { revision.current++; if (result.document) { setDocument(result.document); setInspection(result); setDirty(false); } else setDocument(empty(result.profileId)); } }).catch(e => setError(String(e)));
+  useEffect(() => { if (!api) return; let alive = true; void api(importPath ? { op: "openPath", path: importPath } : { op: "new" }).then(result => { if (alive) { revision.current++; if (result.document) { setDocument(result.document); setInspection(result); setDirty(false); } else setDocument({...empty(result.profileId),...(initialMonitor?{monitor:structuredClone(initialMonitor)}:{})}); } }).catch(e => setError(String(e)));
     return () => { alive = false; }; }, [api, importPath]);
   useEffect(() => () => { void api?.({ op: "disconnect" }).catch(() => {}); }, [api]);
   const run = async (op: string, extra: Record<string, unknown> = {}) => {
@@ -72,7 +74,7 @@ export default function HeadphoneProfileEditor({ onClose, importPath }: { onClos
   };
   return <div className="panel float-panel desktop-sheet headphone-profile-editor">
     <SheetHeading title="sdaheadphone 耳机适配" detail="电脑编辑 · 手机只读导入 · IP 真机调试" onClose={onClose} />
-    <div className="hp-actions"><button disabled={busy} onClick={() => { void run("new"); }}>新建</button><button disabled={busy} onClick={() => { void run("import"); }}>导入配置</button>
+    <div className="hp-actions">{onBack&&<button onClick={onBack}>返回监听</button>}<button disabled={busy} onClick={() => { void run("new"); }}>新建</button><button disabled={busy} onClick={() => { void run("import"); }}>导入配置</button>
       <button disabled={busy || !document} onClick={() => { void run("validate"); }}>验证并查看曲线</button><button disabled={busy || !document} onClick={() => { void run("save"); }}>导出 .sdaheadphone</button></div>
     {document && <>
       <div className="hp-grid">{field("配置名称", document.meta.name, v => setMeta("name", v))}{field("作者", document.meta.author, v => setMeta("author", v))}
@@ -83,6 +85,10 @@ export default function HeadphoneProfileEditor({ onClose, importPath }: { onClos
         <label>适用范围<select value={document.meta.scope} onChange={e => update({ ...document, meta: { ...document.meta, scope: e.target.value } })}><option value="model">型号</option><option value="individual">个人</option></select></label>
         {Object.entries(document.meta.conditions).map(([key, value]) => <div key={key}>{field(key, value, v => update({ ...document, meta: { ...document.meta, conditions: { ...document.meta.conditions, [key]: v } } }))}</div>)}</div>
       {field("适用说明", document.meta.description, v => setMeta("description", v))}
+      <h3>监听处理器</h3>
+      <div className="hp-actions"><label className="hp-check"><input type="checkbox" checked={!!document.monitor} onChange={e=>update({...document,monitor:e.target.checked?blankMonitor():null})}/>在文件中包含监听参数</label>
+        <button disabled={busy} onClick={()=>{void window.sdaDesktop?.getCinemaSettings?.().then(state=>update({...document,monitor:structuredClone(state.settings.monitor??blankMonitor())})).catch(e=>setError(String(e)));}}>读取当前监听参数</button></div>
+      {document.monitor&&<MonitorProfileFields value={document.monitor} onChange={monitor=>update({...document,monitor})}/>}
       <h3>固定均衡</h3><p className="dim">两耳相同系数、独立历史。固定前级由滤波器响应确定，不分析歌曲、不动态补偿音量。</p>
       <div className="hp-actions"><label className="hp-check"><input type="checkbox" checked={document.preampDb === null} onChange={e => update({ ...document, preampDb: e.target.checked ? null : inspection?.summary.preampDb ?? 0 })} />自动计算固定余量</label>
         {document.preampDb !== null && <label>前级 dB<input type="number" min={-30} max={0} step={0.1} value={document.preampDb} onChange={e => update({ ...document, preampDb: Number(e.target.value) })} /></label>}

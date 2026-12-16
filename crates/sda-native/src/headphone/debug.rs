@@ -492,6 +492,7 @@ fn remote_snapshot(service: &Service) -> Value {
     });
     let bypassed = t.is_some_and(|t| t.output_device_bypassed.load(Ordering::Acquire));
     json!({"route":s.route,"routeRevision":s.route_revision,"baseline":s.route.key().and_then(|k|s.bindings.get(&k)).map_or("reference",String::as_str),
+        "nativeMonitorEnabled":t.is_some_and(|t|t.profile_monitor_enabled.load(Ordering::Acquire)),"nativeHardwareEnabled":t.is_some_and(|t|t.profile_hardware_enabled.load(Ordering::Acquire)),
         "nativeBackend":s.sink.is_some(),"sessionEpoch":s.debug.epoch,"acceptedSequence":s.debug.accepted,"preparedSequence":s.debug.prepared,
         "activeSequence":if rejected || bypassed{0}else{s.debug.sequence_for(active)},"preview":s.preview.is_some(),"error":if rejected{"native_profile_rejected"}else if bypassed{"current_render_path_bypasses_headphone_profile"}else{s.last_error.as_str()}})
 }
@@ -555,7 +556,7 @@ fn handle(service: &Service, request: Request) -> Result<(u16, Value)> {
     match (request.method.as_str(), path) {
         ("GET", "/v1/capabilities") => Ok((
             200,
-            json!({"version":1,"sampleRate":48000,"maxBytes":sda_headphone::MAX_BYTES,"algorithm":1,"mobileParametersReadOnly":true}),
+            json!({"version":1,"formatMinor":1,"monitorParameters":true,"sampleRate":48000,"maxBytes":sda_headphone::MAX_BYTES,"algorithm":1,"mobileParametersReadOnly":true}),
         )),
         ("GET", "/v1/snapshot") => {
             let mut s = lock(&service.state);

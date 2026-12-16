@@ -40,7 +40,7 @@ assert.match(player, /func stopNative\(keepMotion: Bool = false\)/);
 assert.match(player, /if !keepMotion \{ stopHeadTracking\(\) \}/);
 assert.match(player, /handle = h\s*prepareHeadTrackingForPlayback\(\)/);
 assert.match(tracking, /now-sample.time <= 0.5/);
-assert.match(module, /player.locked \{ player.startHeadTracking\(\) \}/);
+assert.match(module, /player.locked \{ (?:player.refreshOutputDeviceSelection\(\); )?player.startHeadTracking\(\) \}/);
 assert.match(module, /Function\("setHeadTracking"\)/);
 assert.match(module, /player.recenterHeadTracking\(\)/);
 assert.match(read('crates/sda-native/src/ios.rs'), /"pose" => e.set_head_orientation/);
