@@ -52,6 +52,7 @@ assert.match(main, /sda:native-renderer-hrtf/);
 assert.match(main, /sda:native-renderer-layout/);
 assert.match(main, /type: "setLayout", layout/);
 assert.match(main, /nativeRendererCommandAck\(\{ type: "setLayout", layout \}, "setLayout"\)/);
+assert.match(main, /nativeRendererCommand\(\{ type: "setListeningProfile", settings: require\("\.\/listening-profile\.cjs"\)\.read\(readSettings\(\)\.listeningProfile\) \}\);/);
 assert.match(main, /SDA_HRTF_ROOT/);
 assert.match(main, /sda:native-renderer-output-active/);
 assert.match(main, /sda:native-renderer-start-at/);

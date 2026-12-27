@@ -932,17 +932,27 @@ class SdaModule : Module() {
         Function("setListeningProfile") { json: String ->
             synchronized(nativeLock) {
                 val value = org.json.JSONObject(json)
-                require(value.length() == 4 && listOf("rear", "height", "bassDb", "trebleDb").all { value.has(it) }) { "试听参数无效" }
-                for (key in listOf("rear", "height", "bassDb", "trebleDb")) {
+                val numericKeys = listOf("rear", "height", "bassDb", "trebleDb")
+                val allowedKeys = numericKeys + "diffuseFieldTuning"
+                require(numericKeys.all { value.has(it) } && value.keys().asSequence().all { it in allowedKeys }) { "试听参数无效" }
+                require(!value.has("diffuseFieldTuning") || value.get("diffuseFieldTuning") is Boolean) { "试听参数无效" }
+                for (key in numericKeys) {
                     val v = value.getDouble(key)
                     require(v.isFinite() && if (key == "rear" || key == "height") v in 0.5..1.5 else v in -3.0..3.0) { "试听参数超出范围" }
                 }
+                val normalized = org.json.JSONObject()
+                    .put("rear", value.getDouble("rear"))
+                    .put("height", value.getDouble("height"))
+                    .put("bassDb", value.getDouble("bassDb"))
+                    .put("trebleDb", value.getDouble("trebleDb"))
+                    .put("diffuseFieldTuning", value.optBoolean("diffuseFieldTuning", false))
+                val normalizedJson = normalized.toString()
                 if (handle != 0L && pipelineHandle == handle) {
-                    val error = SdaEngine.nativeSetListeningProfile(handle, json)
+                    val error = SdaEngine.nativeSetListeningProfile(handle, normalizedJson)
                     check(error.isEmpty()) { error }
                 }
                 val context = appContext.reactContext ?: error("no react context")
-                check(context.getSharedPreferences("sda-rendering", 0).edit().putString("listeningProfile", json).commit()) { "无法保存试听设置" }
+                check(context.getSharedPreferences("sda-rendering", 0).edit().putString("listeningProfile", normalizedJson).commit()) { "无法保存试听设置" }
             }
         }
 

@@ -19,6 +19,7 @@ import { AndroidGlassSettingsButton } from "./AndroidGlassSettingsButton";
 import { isPresetSelected } from "./ios-ui-model";
 import renderingPresets from "../rendering-presets.json";
 import { PLAYBACK_MODES, PLAYBACK_MODE_LABELS } from "../../web/src/playbackOrder";
+import { DIFFUSE_FIELD_DESCRIPTION, DIFFUSE_FIELD_DETAIL, DIFFUSE_FIELD_LABEL, withDiffuseFieldTuning } from "./listening-profile";
 const compose: typeof import("@expo/ui/jetpack-compose") | null = Platform.OS === "android" && (globalThis as any).expo?.modules?.ExpoUI
   ? require("@expo/ui/jetpack-compose") : null;
 
@@ -58,6 +59,11 @@ export function AndroidSettings({ player: p, dark, onClose, phoneLayoutOptions =
   const preset = renderingPresets.find(profile => isPresetSelected(p, profile));
   const audioDisabled = p.busy || p.systemSpatial360RAActive || p.authoredPlayback===true;
   const presetDisabled = audioDisabled || p.roomBusy || p.nearFieldBusy;
+  const setDiffuseFieldTuning = (enabled: boolean) => {
+    if (!p.setListeningProfile) return;
+    void p.setListeningProfile(withDiffuseFieldTuning(p.listeningProfile, enabled))
+      .catch(error => Alert.alert("扩散场调音未应用", error instanceof Error ? error.message : String(error)));
+  };
   const text = (value: string, muted = false, style: object = {}) => <Text style={[{ color: muted ? c.muted : c.ink }, style]}>{value}</Text>;
   const separator = () => null;
   const section = (title: string, children: React.ReactNode, footer?: string) => <View style={s.section}>
@@ -134,8 +140,8 @@ export function AndroidSettings({ player: p, dark, onClose, phoneLayoutOptions =
         {menu("播放模式", PLAYBACK_MODE_LABELS[p.playbackMode], PLAYBACK_MODES.map(id => ({ id, label: PLAYBACK_MODE_LABELS[id] })), p.playbackMode,
           id => { if (PLAYBACK_MODES.includes(id as typeof p.playbackMode)) p.setPlaybackMode(id as typeof p.playbackMode); })}
       </>, p.authoredPlayback?"当前 SDAR 由文件混音参数控制，已写入音频的处理不重复执行。":"节目参考只衰减；已识别的空间节目另含 +1.8 dB 输出校准，仍受峰值保护。Audio Vivid 在导入时完成整曲响度分析，播放、定位和重复播放使用同一参考。")}
-      {section("声音增强", <>{toggle("空间平衡", p.authoredPlayback?false:p.spatialEnhancementEnabled, p.setSpatialEnhancement, audioDisabled)}{separator()}{menu("耳机与个人试听校准", "四步试听与前后对比", [{id:"start",label:"开始试听"}], "", () => showListeningCalibration(p), audioDisabled || !p.setListeningProfile)}</>,
-        "根据位置与可用余量调整空间细节，分离直达声与反射、保留声源宽高，并增强环境包围感。开启头部追踪后补偿转头响应延迟；仅对 SDA 共享渲染生效，可配合音量平衡。")}
+      {section("声音增强", <>{menu("耳机与个人试听校准", "四步试听与前后对比", [{id:"start",label:"开始试听"}], "", () => showListeningCalibration(p), audioDisabled || !p.setListeningProfile)}{separator()}{toggle(DIFFUSE_FIELD_LABEL, p.listeningProfile?.diffuseFieldTuning === true, setDiffuseFieldTuning, audioDisabled || !p.setListeningProfile, DIFFUSE_FIELD_DETAIL)}{separator()}{toggle("空间平衡", p.authoredPlayback?false:p.spatialEnhancementEnabled, p.setSpatialEnhancement, audioDisabled)}</>,
+        `根据位置与可用余量调整空间细节，分离直达声与反射、保留声源宽高，并增强环境包围感。开启头部追踪后补偿转头响应延迟；仅对 SDA 共享渲染生效，可配合音量平衡。${DIFFUSE_FIELD_DESCRIPTION}`)}
       {section("360 Reality Audio", <View style={s.row}><View style={s.copy}>{text("系统空间音频", false, s.title)}{text("Android 系统多声道输出尚未接通", true, s.subtitle)}</View></View>,
         "360RA 文件仍可通过 SDA Spatial 双耳渲染播放。此项不是 Apple 系统空间音频的等价实现。")}
       {section("ALAC 立体声", toggle("立体声上混 · 7.1.4", p.alacStereoUpmix, p.setAlacStereoUpmix, audioDisabled),

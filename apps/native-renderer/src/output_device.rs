@@ -10,7 +10,7 @@ struct FixedBiquad {
     z2: f64,
 }
 impl FixedBiquad {
-    fn new(rate: u32, f: f32, q: f32, g: f32, shelf: bool) -> Result<Self, String> {
+    fn new(rate: u32, f: f32, q: f32, g: f32, kind: sda_headphone::Kind) -> Result<Self, String> {
         if f <= 0.0 || f as f64 >= rate as f64 * 0.5 {
             return Err("invalid output-device sample rate".into());
         }
@@ -19,24 +19,31 @@ impl FixedBiquad {
         let co = w.cos();
         let alpha = w.sin() / (2.0 * f64::from(q));
         let beta = 2.0 * a.sqrt() * alpha;
-        let [b0, b1, b2, a0, a1, a2] = if shelf {
-            [
+        let [b0, b1, b2, a0, a1, a2] = match kind {
+            sda_headphone::Kind::LowShelf => [
                 a * ((a + 1.0) - (a - 1.0) * co + beta),
                 2.0 * a * ((a - 1.0) - (a + 1.0) * co),
                 a * ((a + 1.0) - (a - 1.0) * co - beta),
                 (a + 1.0) + (a - 1.0) * co + beta,
                 -2.0 * ((a - 1.0) + (a + 1.0) * co),
                 (a + 1.0) + (a - 1.0) * co - beta,
-            ]
-        } else {
-            [
+            ],
+            sda_headphone::Kind::Peaking => [
                 1.0 + alpha * a,
                 -2.0 * co,
                 1.0 - alpha * a,
                 1.0 + alpha / a,
                 -2.0 * co,
                 1.0 - alpha / a,
-            ]
+            ],
+            sda_headphone::Kind::HighShelf => [
+                a * ((a + 1.0) + (a - 1.0) * co + beta),
+                -2.0 * a * ((a - 1.0) + (a + 1.0) * co),
+                a * ((a + 1.0) + (a - 1.0) * co - beta),
+                (a + 1.0) - (a - 1.0) * co + beta,
+                2.0 * ((a - 1.0) - (a + 1.0) * co),
+                (a + 1.0) - (a - 1.0) * co - beta,
+            ],
         };
         Ok(Self {
             c: [b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0],
@@ -77,6 +84,19 @@ pub const XM5_BANDS: [(f32, f32, f32); 3] = [
 ];
 pub const XM5_PREAMP_DB: f32 = -2.0;
 
+/// Fixed tonal signature of the measured HE 1 relative to the AutoEq GRAS
+/// KEMAR diffuse-field target. This is a device-independent layer: it is
+/// neither an official Sennheiser curve nor a per-headphone correction.
+/// Fit to the 20 Hz–20 kHz smoothed difference: 0.090 dB RMS, 0.234 dB max.
+pub const DIFFUSE_FIELD_REFERENCE_PREAMP_DB: f32 = -5.8;
+pub const DIFFUSE_FIELD_REFERENCE_BANDS: [(sda_headphone::Kind, f32, f32, f32); 5] = [
+    (sda_headphone::Kind::LowShelf, 100.0, 0.66, 5.1),
+    (sda_headphone::Kind::Peaking, 215.0, 0.40, 2.0),
+    (sda_headphone::Kind::Peaking, 2030.0, 0.89, -4.3),
+    (sda_headphone::Kind::Peaking, 8980.0, 1.50, -2.6),
+    (sda_headphone::Kind::HighShelf, 10160.0, 1.15, -2.3),
+];
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[repr(u8)]
@@ -85,19 +105,22 @@ pub enum Profile {
     Reference = 0,
     #[serde(rename = "sony-wh1000xm5-broad-v1")]
     SonyWh1000Xm5 = 1,
+    #[serde(rename = "diffuse-field-reference-v1")]
+    DiffuseFieldReference = 3,
 }
 impl Profile {
     pub fn id(self) -> &'static str {
         match self {
             Self::Reference => "reference",
             Self::SonyWh1000Xm5 => "sony-wh1000xm5-broad-v1",
+            Self::DiffuseFieldReference => "diffuse-field-reference-v1",
         }
     }
     pub fn from_code(code: u8) -> Self {
-        if code == 1 {
-            Self::SonyWh1000Xm5
-        } else {
-            Self::Reference
+        match code {
+            1 => Self::SonyWh1000Xm5,
+            3 => Self::DiffuseFieldReference,
+            _ => Self::Reference,
         }
     }
 }
@@ -128,16 +151,27 @@ pub struct Bank {
 }
 impl Bank {
     fn new(profile: Profile, rate: u32) -> Result<Self, String> {
-        let filters = if profile == Profile::SonyWh1000Xm5 {
-            let [(f0, q0, g0), (f1, q1, g1), (f2, q2, g2)] = XM5_BANDS;
-            let stages = [
-                FixedBiquad::new(rate, f0, q0, g0, true)?,
-                FixedBiquad::new(rate, f1, q1, g1, false)?,
-                FixedBiquad::new(rate, f2, q2, g2, false)?,
-            ];
-            Some([stages.to_vec(),stages.to_vec()])
-        } else {
+        let stages = match profile {
+            Profile::Reference => Vec::new(),
+            Profile::SonyWh1000Xm5 => {
+                let [(f0, q0, g0), (f1, q1, g1), (f2, q2, g2)] = XM5_BANDS;
+                vec![
+                    FixedBiquad::new(rate, f0, q0, g0, sda_headphone::Kind::LowShelf)?,
+                    FixedBiquad::new(rate, f1, q1, g1, sda_headphone::Kind::Peaking)?,
+                    FixedBiquad::new(rate, f2, q2, g2, sda_headphone::Kind::Peaking)?,
+                ]
+            }
+            Profile::DiffuseFieldReference => DIFFUSE_FIELD_REFERENCE_BANDS
+                .iter()
+                .map(|&(kind, frequency_hz, q, gain_db)| {
+                    FixedBiquad::new(rate, frequency_hz, q, gain_db, kind)
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        };
+        let filters = if stages.is_empty() {
             None
+        } else {
+            Some([stages.clone(), stages])
         };
         Ok(Self {
             profile,
@@ -145,10 +179,12 @@ impl Bank {
             revision: 0,
             monitor: None,
             filters,
-            gain: if profile == Profile::Reference {
-                1.0
-            } else {
-                10.0_f64.powf(f64::from(XM5_PREAMP_DB) / 20.0)
+            gain: match profile {
+                Profile::Reference => 1.0,
+                Profile::SonyWh1000Xm5 => 10.0_f64.powf(f64::from(XM5_PREAMP_DB) / 20.0),
+                Profile::DiffuseFieldReference => {
+                    10.0_f64.powf(f64::from(DIFFUSE_FIELD_REFERENCE_PREAMP_DB) / 20.0)
+                }
             },
         })
     }
@@ -399,5 +435,62 @@ mod tests {
                 "fixed EQ exceeds reserved headroom at {f}Hz"
             );
         }
+    }
+    #[test]
+    fn diffuse_field_reference_is_a_generic_bounded_fixed_transfer() {
+        for rate in [44100, 48000, 96000] {
+            let bank = Bank::new(Profile::DiffuseFieldReference, rate).unwrap();
+            assert_eq!(bank.filters.as_ref().unwrap()[0].len(), 5);
+            let filters = bank.filters.unwrap();
+            let mut maximum = 0.0_f64;
+            let response_at = |f: f64| {
+                let response = filters[0].iter().fold([f64::from(bank.gain), 0.0], |a, s| {
+                    let b = s.frequency_response(rate, f);
+                    [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]]
+                });
+                assert_eq!(
+                    response,
+                    filters[1].iter().fold([f64::from(bank.gain), 0.0], |a, s| {
+                        let b = s.frequency_response(rate, f);
+                        [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]]
+                    })
+                );
+                response
+            };
+            for i in 1..(rate / 2) {
+                let response = response_at(i as f64);
+                maximum = maximum.max(response[0].hypot(response[1]));
+                assert!(
+                    maximum <= 1.0001,
+                    "diffuse-field reference exceeded fixed headroom at {rate} Hz"
+                );
+            }
+            assert!(20.0 * maximum.log10() > -1.0);
+            for (hz, expected_db, tolerance) in [(40., -0.565, 0.03), (8000., -8.143, 0.35)] {
+                let response = response_at(hz);
+                let actual_db = 20.0 * response[0].hypot(response[1]).log10();
+                assert!(
+                    (actual_db - expected_db).abs() < tolerance,
+                    "rate={rate} hz={hz} expected={expected_db} actual={actual_db}"
+                );
+            }
+        }
+    }
+    #[test]
+    fn diffuse_field_reference_can_be_enabled_and_disabled_without_changing_the_ear_delay() {
+        let mut p = Processor::new(48000);
+        p.set(Profile::SonyWh1000Xm5, true).unwrap();
+        p.set(Profile::DiffuseFieldReference, false).unwrap();
+        for _ in 0..3000 {
+            let out = p.process([0.01, 0.01]);
+            assert_eq!(out[0], out[1]);
+        }
+        assert_eq!(p.current(), Profile::DiffuseFieldReference);
+        p.set(Profile::SonyWh1000Xm5, false).unwrap();
+        for _ in 0..3000 {
+            let out = p.process([0.01, 0.01]);
+            assert_eq!(out[0], out[1]);
+        }
+        assert_eq!(p.current(), Profile::SonyWh1000Xm5);
     }
 }

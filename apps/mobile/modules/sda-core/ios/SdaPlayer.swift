@@ -213,12 +213,25 @@ final class SdaPlayer {
   }
  }
  func saveListeningProfile(_ json: String) throws {
-  guard let data=json.data(using:.utf8), let values=try JSONSerialization.jsonObject(with:data) as? [String:Double],
-   Set(values.keys)==Set(["rear","height","bassDb","trebleDb"]),
-   ["rear","height"].allSatisfy({ values[$0]!.isFinite && (0.5...1.5).contains(values[$0]!) }),
-   ["bassDb","trebleDb"].allSatisfy({ values[$0]!.isFinite && (-3.0...3.0).contains(values[$0]!) }) else { throw SdaError.message("试听参数超出范围") }
-  if handle != nil && systemSpatial == nil { _ = try command("listeningProfile", ["json":json]) }
-  prefs.set(json,forKey:"sda.listeningProfile")
+  guard let data=json.data(using:.utf8), let object=try JSONSerialization.jsonObject(with:data) as? [String:Any],
+   Set(["rear","height","bassDb","trebleDb"]).isSubset(of:Set(object.keys)),
+   Set(object.keys).isSubset(of:Set(["rear","height","bassDb","trebleDb","diffuseFieldTuning"])) else { throw SdaError.message("试听参数超出范围") }
+  func number(_ key:String)->Double? {
+   guard let raw=object[key], CFGetTypeID(raw as CFTypeRef) != CFBooleanGetTypeID(), let value=raw as? NSNumber else { return nil }
+   return value.doubleValue
+  }
+  guard let rear=number("rear"), let height=number("height"), let bassDb=number("bassDb"), let trebleDb=number("trebleDb"),
+   rear.isFinite && (0.5...1.5).contains(rear), height.isFinite && (0.5...1.5).contains(height),
+   bassDb.isFinite && (-3.0...3.0).contains(bassDb), trebleDb.isFinite && (-3.0...3.0).contains(trebleDb) else { throw SdaError.message("试听参数超出范围") }
+  let diffuseFieldTuning: Bool
+  if let raw=object["diffuseFieldTuning"] {
+   guard CFGetTypeID(raw as CFTypeRef)==CFBooleanGetTypeID(), let value=raw as? Bool else { throw SdaError.message("试听参数超出范围") }
+   diffuseFieldTuning=value
+  } else { diffuseFieldTuning=false }
+  let normalized:[String:Any]=["rear":rear,"height":height,"bassDb":bassDb,"trebleDb":trebleDb,"diffuseFieldTuning":diffuseFieldTuning]
+  let normalizedJSON=String(data:try JSONSerialization.data(withJSONObject:normalized),encoding:.utf8)!
+  if handle != nil && systemSpatial == nil { _ = try command("listeningProfile", ["json":normalizedJSON]) }
+  prefs.set(normalizedJSON,forKey:"sda.listeningProfile")
  }
  func saveSpatialEnhancement(_ enabled: Bool) throws {
   if handle != nil && systemSpatial == nil { _ = try command("spatialEnhancement", ["enabled":enabled]) }

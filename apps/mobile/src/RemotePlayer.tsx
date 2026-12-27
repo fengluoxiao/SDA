@@ -9,7 +9,8 @@ import renderExperiment from "../ios-experiments/active.json";
 import { PLAYBACK_MODES, followingPlaybackMode, PLAYBACK_MODE_LABELS, type PlaybackMode } from "../../web/src/playbackOrder";
 import renderingPresets from "../rendering-presets.json";
 import React, { useMemo, useRef, useState } from "react";
-import { Animated, Image, Modal, PanResponder, Pressable, Platform, ScrollView, StatusBar, StyleSheet, Switch, Text, View, useColorScheme, useWindowDimensions } from "react-native";
+import { Alert, Animated, Image, Modal, PanResponder, Pressable, Platform, ScrollView, StatusBar, StyleSheet, Switch, Text, View, useColorScheme, useWindowDimensions } from "react-native";
+import { DIFFUSE_FIELD_DESCRIPTION, DIFFUSE_FIELD_LABEL, withDiffuseFieldTuning } from "./listening-profile";
 import { hasNativeIOSChrome, IOSIconButton, IOSGlassTabs, IOSMaterialSurface, IOSAction, IOSVolumeSlider } from "./IOSNativeChrome";
 import { MobileObjectScene, type MobileObjectPoint } from "./MobileObjectScene";
 import { IOSPlayer } from "./IOSPlayer";
@@ -166,6 +167,11 @@ function LegacyRemotePlayer(p: PlayerProps) {
   }, [p.setVolume, volumeWidth]);
   const material = materialSchemes[appTheme.id][isLight ? "light" : "dark"];
   const c = { ...material, accent: material.primary, field: material.container, soft: material.container };
+  const setDiffuseFieldTuning = (enabled: boolean) => {
+    if (!p.setListeningProfile) return;
+    void p.setListeningProfile(withDiffuseFieldTuning(p.listeningProfile, enabled))
+      .catch(error => Alert.alert("扩散场调音未应用", error instanceof Error ? error.message : String(error)));
+  };
   const pageWidth = width - 32;
   const cardHeight = Math.max(440, height - 235);
   const coverSize = Math.min(Math.max(160, width - 104), 460);
@@ -338,6 +344,7 @@ function LegacyRemotePlayer(p: PlayerProps) {
           </View>
           {label("声音增强", true, s.groupTitle)}
           <View style={[s.settingsCard, { backgroundColor: c.panel }]}>
+            <View style={s.settingRow}><View style={s.settingCopy}>{label(DIFFUSE_FIELD_LABEL, false, s.settingTitle)}{label(DIFFUSE_FIELD_DESCRIPTION, true, s.settingDescription)}</View><Switch accessibilityLabel={DIFFUSE_FIELD_LABEL} trackColor={{ false: c.line, true: c.accent }} thumbColor="#ffffff" value={p.listeningProfile?.diffuseFieldTuning === true} disabled={p.busy || p.systemSpatial360RAActive || p.authoredPlayback || !p.setListeningProfile} onValueChange={setDiffuseFieldTuning} /></View>
             <View style={s.settingRow}><View style={s.settingCopy}>{label("空间平衡", false, s.settingTitle)}{label("根据位置与可用余量调整空间细节，分离直达声与反射、保留声源宽高，并增强环境包围感。开启头部追踪后补偿转头响应延迟；仅对 SDA 共享渲染生效，可配合音量平衡。", true, s.settingDescription)}</View><Switch accessibilityLabel="空间平衡" trackColor={{ false: c.line, true: c.accent }} thumbColor="#ffffff" value={p.authoredPlayback?false:p.spatialEnhancementEnabled} disabled={p.busy || p.systemSpatial360RAActive || p.authoredPlayback} onValueChange={p.setSpatialEnhancement} /></View>
           </View>
           {Platform.OS === "ios" && <>

@@ -39,6 +39,7 @@ import { Alert, Animated, BackHandler, Image, Platform, PlatformColor, Pressable
 import { SafeAreaProvider, SafeAreaView, SafeAreaInsetsContext, initialWindowMetrics } from "react-native-safe-area-context";
 import { followingPlaybackMode, PLAYBACK_MODE_LABELS } from "../../web/src/playbackOrder";
 import renderingPresets from "../rendering-presets.json";
+import { DIFFUSE_FIELD_DESCRIPTION, DIFFUSE_FIELD_LABEL, withDiffuseFieldTuning } from "./listening-profile";
 import type { PlayerProps } from "./RemotePlayer";
 import { MobileObjectScene } from "./MobileObjectScene";
 import { hasNativeIOSChrome, IOSGlassTabs, IOSMaterialSurface } from "./IOSNativeChrome";
@@ -305,6 +306,11 @@ function ThemedPlayer(p: PlayerProps) {
     <Switch accessibilityLabel={name} value={value} onValueChange={onValueChange} disabled={disabled} trackColor={{ false: c.line, true: c.accent }} />
   </View>;
   const actionRow = (symbol: string, name: string, description: string, action: () => void, disabled = false, selected = false) => <Pressable accessibilityRole="button" accessibilityLabel={name} accessibilityState={{ disabled, selected }} disabled={disabled} onPress={action} style={[s.settingRow, { opacity: disabled ? .4 : 1 }]}><View style={s.settingCopy}>{label(name, false, s.settingTitle)}{!!description && label(description, true, s.settingHint)}</View>{label(selected ? "✓" : "›", true)}</Pressable>;
+  const setDiffuseFieldTuning = (enabled: boolean) => {
+    if (!p.setListeningProfile) return;
+    void p.setListeningProfile(withDiffuseFieldTuning(p.listeningProfile, enabled))
+      .catch(error => Alert.alert("扩散场调音未应用", error instanceof Error ? error.message : String(error)));
+  };
   const cover = (size: number) => p.metadata.coverUri
     ? <Image source={{ uri: p.metadata.coverUri }} resizeMode="cover" accessibilityLabel={(p.metadata.album || title) + " 封面"} style={{ width: size, height: size, borderRadius: size > 100 ? 18 : 8 }} />
     : <View accessibilityLabel="无专辑封面" style={[s.emptyCover, { width: size, height: size, borderRadius: size > 100 ? 18 : 8, backgroundColor: c.field }]}>{label("♫", true, { fontSize: size > 100 ? 56 : 23 })}</View>;
@@ -564,6 +570,8 @@ function ThemedPlayer(p: PlayerProps) {
             {actionRow("person.crop.square", "个人 HRTF · 头耳扫描", "前置 TrueDepth", showPersonalHrtfSettings, p.busy || !!p.authoredPlayback)}
             {divider()}
             {actionRow("ear", "耳机与个人试听校准", "四步试听", () => showListeningCalibration(p), p.busy || !!p.authoredPlayback || p.systemSpatial360RAActive || !p.setListeningProfile)}
+            {divider()}
+            {toggle(DIFFUSE_FIELD_LABEL, DIFFUSE_FIELD_DESCRIPTION, p.listeningProfile?.diffuseFieldTuning === true, setDiffuseFieldTuning, p.busy || !!p.authoredPlayback || p.systemSpatial360RAActive || !p.setListeningProfile)}
             {divider()}
             {toggle("空间平衡", "按位置平滑调整辅助声部，保留前方基准电平；可单独开启或配合音量平衡", p.spatialEnhancementEnabled, p.setSpatialEnhancement, p.busy || p.systemSpatial360RAActive)}
           </View>

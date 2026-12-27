@@ -1,14 +1,18 @@
 import { useRef, useState } from "react";
-type Profile = { rear: number; height: number; bassDb: number; trebleDb: number };
-const defaults: Profile = { rear: 1, height: 1, bassDb: 0, trebleDb: 0 };
-const rows: {key:keyof Profile;label:string;min:number;max:number;step:number;description:string}[] = [
+type Profile = { rear: number; height: number; bassDb: number; trebleDb: number; diffuseFieldTuning: boolean };
+type NumericKey = "rear" | "height" | "bassDb" | "trebleDb";
+const defaults: Profile = { rear: 1, height: 1, bassDb: 0, trebleDb: 0, diffuseFieldTuning: false };
+const rows: {key:NumericKey;label:string;min:number;max:number;step:number;description:string}[] = [
   {key:"rear",label:"后方辨识",min:.5,max:1.5,step:.1,description:"只调整原有细节，保留声源位置"},
   {key:"height",label:"上下辨识",min:.5,max:1.5,step:.1,description:"头顶和底部方向连续变化"},
   {key:"bassDb",label:"耳机低频",min:-3,max:3,step:.5,description:"宽频段低架调整，dB"},
   {key:"trebleDb",label:"耳机高频",min:-3,max:3,step:.5,description:"宽频段高架调整，dB"},
 ];
-export function ListeningProfilePanel() {
-  const [original] = useState(() => window.sdaDesktop?.getListeningProfile?.() ?? {...defaults});
+export function ListeningProfilePanel({ calibrationDisabled = false, diffuseFieldDisabled = false }: {
+  calibrationDisabled?: boolean;
+  diffuseFieldDisabled?: boolean;
+}) {
+  const [original,setOriginal] = useState(() => window.sdaDesktop?.getListeningProfile?.() ?? {...defaults});
   const [candidate,setCandidate]=useState(original), draft=useRef(original);
   const [comparing,setComparing]=useState(false),[error,setError]=useState("");
   const serial=useRef(0);
@@ -20,7 +24,27 @@ export function ListeningProfilePanel() {
       if(token===serial.current){setComparing(compare);setError("");}
     }catch(e){if(token===serial.current)setError(String(e));}
   };
-  return <fieldset className="settings-group">
+  const setDiffuseFieldTuning=(enabled:boolean)=>{
+    const next={...draft.current,diffuseFieldTuning:enabled};
+    draft.current=next;setCandidate(next);
+    setOriginal(current=>({...current,diffuseFieldTuning:enabled}));
+    void apply(next);
+  };
+  const resetCalibration=()=>{
+    const next={...defaults,diffuseFieldTuning:draft.current.diffuseFieldTuning};
+    draft.current=next;setCandidate(next);void apply(next);
+  };
+  return <>
+  <fieldset className="settings-group" disabled={diffuseFieldDisabled}>
+    <legend>通用调音</legend>
+    <label className="settings-switch" title="对任意耳机或扬声器的 SDA 输出使用同一组固定修正，并叠加在现有耳机补偿之后。不读取耳机型号或 .sdaheadphone，也不等同逐耳机校准。固定前级，不分析歌曲或创建缓存。">
+      <span>使用完全扩散场调音 <small>通用固定调音 · 不绑定耳机或 .sdaheadphone</small></span>
+      <input type="checkbox" role="switch" checked={candidate.diffuseFieldTuning}
+        onChange={e=>setDiffuseFieldTuning(e.target.checked)} />
+    </label>
+    <p className="dim">使用 HE 1 实测相对 GRAS 扩散场目标的固定偏差，不是 Sennheiser 官方曲线，也不替代对当前耳机的个体测量；它会对任意耳机或扬声器的 SDA 输出使用同一组修正，并叠加在现有输出配置之后。文件混音参数和硬件监听旁路时不生效。</p>
+  </fieldset>
+  <fieldset className="settings-group" disabled={calibrationDisabled}>
     <legend>耳机与个人试听校准</legend>
     <p className="dim">戴好常用耳机，播放熟悉且包含后方、上下声源的片段，再逐项试听。这些是听感偏好，不是个人 HRTF 或耳机频响测量；主音量与峰值保护仍然生效。</p>
     {rows.map(row=><label key={row.key} className="settings-row" style={{display:"block",marginBottom:14}}>
@@ -32,9 +56,10 @@ export function ListeningProfilePanel() {
     <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
       <button onClick={()=>void apply(comparing?draft.current:original,!comparing)}>{comparing?"听本次选择":"听进入前设置"}</button>
       <button onClick={()=>void apply(draft.current)}>保存本次选择</button>
-      <button onClick={()=>{draft.current={...defaults};setCandidate(draft.current);void apply(draft.current);}}>恢复默认</button>
+      <button onClick={resetCalibration}>恢复默认</button>
       <button onClick={()=>{draft.current=original;setCandidate(original);void apply(original);}}>取消并恢复</button>
     </div>
     <p role="status">{error || (comparing?"正在听进入前的设置":"正在听本次选择；调整会自动保存")}</p>
-  </fieldset>;
+  </fieldset>
+  </>;
 }

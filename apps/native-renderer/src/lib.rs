@@ -1352,6 +1352,7 @@ pub struct Engine {
     listening: listening_profile::Processor,
     headphone: headphone::HeadphoneCompensation,
     output_device: output_device::Processor,
+    diffuse_field: output_device::Processor,
     profile_monitor_baseline: Option<monitor::Settings>,
     profile_monitor_active: bool,
     block_offset: usize,
@@ -1546,6 +1547,7 @@ impl Engine {
             headphone: headphone::HeadphoneCompensation::bypass()
                 .expect("bypass headphone FIR must be valid"),
             output_device: output_device::Processor::new(sample_rate),
+            diffuse_field: output_device::Processor::new(sample_rate),
             profile_monitor_baseline: None,
             profile_monitor_active: false,
             block_offset: 0,
@@ -2185,6 +2187,15 @@ impl Engine {
     pub fn set_listening_profile(&mut self, settings: listening_profile::Settings) -> Result<(), String> {
         let settings=settings.validate()?;
         if self.authored.enabled { return Err("文件调优播放不允许覆盖试听参数".into()); }
+        let profile = if settings.diffuse_field_tuning {
+            output_device::Profile::DiffuseFieldReference
+        } else {
+            output_device::Profile::Reference
+        };
+        self.diffuse_field.set(
+            profile,
+            !self.output_active || self.paused || self.sample_pos == 0,
+        )?;
         self.listening.set(settings)?;
         self.auxiliary_balance.listening=settings;
         Ok(())
@@ -2485,6 +2496,7 @@ impl Engine {
         self.peak_guard.reset();
         self.headphone.reset();
         self.output_device.reset();
+        self.diffuse_field.reset();
         for filter in &mut self.output_clarity { filter.reset(); }
         self.listening.reset();
         if let Some(bus_renderer) = &mut self.bus_renderer {
@@ -3709,6 +3721,10 @@ impl Engine {
                 self.program_gain * self.spatial_preamp.gain(),at);
             self.auxiliary_reference[block_index] = Default::default();
             let device_corrected=self.output_device.process(equalized);
+            // Keep both fixed filters advancing while authored playback or hardware
+            // monitoring bypasses their result, so leaving the bypass cannot resume
+            // from stale filter history.
+            let device_corrected=self.diffuse_field.process(device_corrected);
             let device_corrected=if self.authored.enabled || (self.cinema.monitor.hardware.enabled && !self.profile_monitor_active) {equalized} else {device_corrected};
             let guarded = self.process_final_output(device_corrected);
             if channels >= 2 {

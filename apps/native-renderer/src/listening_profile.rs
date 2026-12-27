@@ -10,6 +10,11 @@ pub struct Settings {
     pub height: f32,
     pub bass_db: f32,
     pub treble_db: f32,
+    /// Optional device-independent diffuse-field reference layer (derived
+    /// from the published HE 1 measurement). Kept in this small preference
+    /// document so every host can persist and restore it through the existing
+    /// native command.
+    pub diffuse_field_tuning: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -18,6 +23,7 @@ impl Default for Settings {
             height: 1.,
             bass_db: 0.,
             treble_db: 0.,
+            diffuse_field_tuning: false,
         }
     }
 }
@@ -94,6 +100,16 @@ impl Processor {
             self.pending = Some(s);
             return Ok(());
         }
+        // The diffuse-field layer has its own processor. Updating only that
+        // switch must not restart the unrelated tonal-preference fade.
+        if self.settings.rear == s.rear
+            && self.settings.height == s.height
+            && self.settings.bass_db == s.bass_db
+            && self.settings.treble_db == s.treble_db
+        {
+            self.settings = s;
+            return Ok(());
+        }
         self.settings = s;
         self.target = Self::filters(self.rate, s);
         self.mix = 0.;
@@ -152,6 +168,22 @@ mod tests {
                 .validate()
                 .is_err());
         }
+        let old: Settings = serde_json::from_str(
+            r#"{"rear":1,"height":1,"bassDb":0,"trebleDb":0}"#,
+        )
+        .unwrap();
+        assert!(!old.diffuse_field_tuning);
+        let enabled: Settings = serde_json::from_str(
+            r#"{"rear":1,"height":1,"bassDb":0,"trebleDb":0,"diffuseFieldTuning":true}"#,
+        )
+        .unwrap();
+        assert!(enabled.diffuse_field_tuning);
+        p.set(enabled).unwrap();
+        assert_eq!(p.mix, 1.);
+        assert_eq!(p.process([0.03, -0.02]), [0.03, -0.02]);
+        p.set(Default::default()).unwrap();
+        assert_eq!(p.mix, 1.);
+        assert_eq!(p.process([0.03, -0.02]), [0.03, -0.02]);
     }
     #[test]
     fn corner_weights_are_continuous_and_do_not_stack() {
@@ -246,7 +278,7 @@ mod audio_response_tests {
 #[cfg(test)]
 mod renderer_tests {
     use crate::*;
-    fn render(gain: f32, fast: bool) -> Vec<f32> {
+    fn render_settings(settings: super::Settings, fast: bool) -> Vec<f32> {
         let mut e = Engine::new(48000, 2);
         e.set_layout(vbap::LayoutId::Dolby7_1_4).unwrap();
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -262,11 +294,6 @@ mod renderer_tests {
         e.direct_mix = 1.;
         e.output_active = true;
         e.paused = false;
-        let settings = super::Settings {
-            bass_db: gain,
-            treble_db: gain,
-            ..Default::default()
-        };
         e.set_listening_profile(settings).unwrap();
         let mut source = Source {
             kind: SourceKind::Object,
@@ -301,6 +328,115 @@ mod renderer_tests {
         assert!(e.set_listening_profile(Default::default()).is_err());
         assert_eq!(e.auxiliary_balance.listening, settings);
         pcm
+    }
+    fn render(gain: f32, fast: bool) -> Vec<f32> {
+        render_settings(
+            super::Settings {
+                bass_db: gain,
+                treble_db: gain,
+                ..Default::default()
+            },
+            fast,
+        )
+    }
+    #[test]
+    fn diffuse_field_tuning_is_generic_keeps_the_output_bank_and_survives_reset() {
+        let mut e = Engine::new(48000, 2);
+        let enabled = super::Settings {
+            diffuse_field_tuning: true,
+            ..Default::default()
+        };
+        e.set_output_profile_bank(output_device::Bank::identity(41))
+            .unwrap();
+        e.set_listening_profile(enabled).unwrap();
+        assert_eq!(
+            e.output_device.current(),
+            output_device::Profile::Reference,
+            "the generic layer must not replace the existing output bank"
+        );
+        assert_eq!(e.output_device.revisions(), (41, 41));
+        assert_eq!(
+            e.diffuse_field.current(),
+            output_device::Profile::DiffuseFieldReference
+        );
+        e.reset_session(0);
+        assert_eq!(
+            e.diffuse_field.current(),
+            output_device::Profile::DiffuseFieldReference,
+            "seek/session reset must keep the selected fixed transfer"
+        );
+        assert!(e.listening.settings.diffuse_field_tuning);
+
+        e.set_listening_profile(Default::default()).unwrap();
+        assert_eq!(
+            e.diffuse_field.current(),
+            output_device::Profile::Reference
+        );
+        assert_eq!(e.output_device.revisions(), (41, 41));
+    }
+    #[test]
+    fn diffuse_field_tuning_fades_independently_of_output_bank_changes() {
+        let mut e = Engine::new(48000, 2);
+        e.set_output_profile_bank(output_device::Bank::identity(17))
+            .unwrap();
+        e.output_active = true;
+        e.paused = false;
+        e.sample_pos = 4800;
+
+        let enabled = super::Settings {
+            diffuse_field_tuning: true,
+            ..Default::default()
+        };
+        e.set_listening_profile(enabled).unwrap();
+        assert_eq!(
+            e.diffuse_field.target(),
+            output_device::Profile::DiffuseFieldReference
+        );
+        e.set_listening_profile(Default::default()).unwrap();
+        assert_eq!(
+            e.diffuse_field.target(),
+            output_device::Profile::Reference
+        );
+        for _ in 0..3000 {
+            e.diffuse_field.process([0.01, 0.01]);
+        }
+        assert_eq!(
+            e.diffuse_field.current(),
+            output_device::Profile::Reference
+        );
+
+        e.set_output_profile_bank(output_device::Bank::identity(18))
+            .unwrap();
+        e.set_listening_profile(enabled).unwrap();
+        assert_eq!(
+            e.diffuse_field.target(),
+            output_device::Profile::DiffuseFieldReference
+        );
+        assert_eq!(e.output_device.revisions(), (18, 18));
+    }
+    #[test]
+    fn diffuse_field_selection_survives_hrtf_loading() {
+        let mut e = Engine::new(48000, 2);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/hrtf/apple-hrtfhq-v1/hrtf-dense/hrtf-set.json");
+        e.set_listening_profile(super::Settings {
+            diffuse_field_tuning: true,
+            ..Default::default()
+        })
+        .unwrap();
+        e.replace_hrtf(
+            hrtf::NativeHrtfSet::load_calibrated(&path).unwrap(),
+            0.04,
+        )
+        .unwrap();
+        assert_eq!(
+            e.diffuse_field.current(),
+            output_device::Profile::DiffuseFieldReference
+        );
+        assert_eq!(
+            e.diffuse_field.target(),
+            output_device::Profile::DiffuseFieldReference
+        );
     }
     fn tone(pcm: &[f32], hz: f64, ear: usize) -> f64 {
         let (mut re, mut im) = (0., 0.);
@@ -343,6 +479,29 @@ mod renderer_tests {
                         "test tone must exercise a substantial shelf"
                     );
                     assert!(db.iter().all(|v|(*v-expected).abs()<0.06),"shelves missing in actual mixer: fast={fast} hz={hz} expected={expected} actual={db:?}");
+                }
+            }
+        }
+    }
+    #[test]
+    fn diffuse_field_tuning_applies_its_fixed_transfer_to_the_final_mix() {
+        for fast in [false, true] {
+            let baseline = render_settings(Default::default(), fast);
+            let tuned = render_settings(
+                super::Settings {
+                    diffuse_field_tuning: true,
+                    ..Default::default()
+                },
+                fast,
+            );
+            for (hz, expected_db) in [(40., -0.565), (8000., -8.143)] {
+                for ear in 0..2 {
+                    let db = 20.
+                        * (tone(&tuned, hz, ear) / tone(&baseline, hz, ear)).log10();
+                    assert!(
+                        (db - expected_db).abs() < 0.15,
+                        "fast={fast} hz={hz} ear={ear} expected={expected_db} actual={db}"
+                    );
                 }
             }
         }

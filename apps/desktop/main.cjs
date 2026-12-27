@@ -797,6 +797,11 @@ function startNativeRenderer() {
   });
   nativeRendererCommand({ type: "hello", protocol: NATIVE_RENDERER_PROTOCOL });
   writeStartupLog("native renderer hello sent");
+  // Restore global listening preferences before the first HRTF is selected.
+  // Waiting for a shared-HRTF load would leave KU100, D2, hN and personal
+  // HRTF sessions at native defaults while the settings UI showed the saved
+  // values.
+  nativeRendererCommand({ type: "setListeningProfile", settings: require("./listening-profile.cjs").read(readSettings().listeningProfile) });
   return setNativeRendererStatus(false, "native renderer 启动中，等待 HRTF");
 }
 
