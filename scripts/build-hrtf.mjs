@@ -187,6 +187,12 @@ const manifest = {
   },
   azimuthConvention: "target and source positive azimuth = left (counter-clockwise, ADM/ITU)",
   processing: {
+    diffuseField: {
+      state: "publisher-equalized",
+      preparation: "none",
+      method: "sadie-ii-two-stage-dfe",
+      perEar: true,
+    },
     dryTapLimit: DRY_TAPS,
     wetTapLimit: WET_TAPS,
     peakNormalized: true,

@@ -10,8 +10,8 @@ use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     io::{self, Read, Write},
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, RwLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -105,7 +105,7 @@ mod triangle_support;
 #[cfg(feature = "pcm-diagnostic")]
 pub use front_common::audit_reference_meter;
 mod auxiliary_balance;
-mod diffuse_field_direction;
+mod diffuse_field;
 mod directional_detail;
 pub mod listening_profile;
 mod master_preamp;
@@ -892,10 +892,6 @@ pub struct Source {
     fast_mixed: bool,
     near_target: [f32; 2],
     samples: pcm_ring::AbsolutePcmRing,
-    /// Per-channel/per-object diffuse-field filter. Lazy so test and protocol
-    /// constructions that never enable this mode pay no coefficient setup.
-    diffuse_field: output_device::MonoProcessor,
-    diffuse_field_direction: Option<([f32; 3], f32)>,
     kind: SourceKind,
     /// Canonical decoder bed label retained so a layout change can re-resolve it.
     bed_label: Option<String>,
@@ -979,8 +975,6 @@ impl Default for Source {
             perf_mix_ns: 0,
             perf_mix_samples: 0,
             samples: pcm_ring::AbsolutePcmRing::new(MAX_PENDING_SAMPLES),
-            diffuse_field: output_device::MonoProcessor::default(),
-            diffuse_field_direction: None,
             bass_split: None,
             direct: None,
             continuous: None,
@@ -1098,6 +1092,9 @@ pub struct RuntimeTelemetry {
     pub output_device_performance_mode: std::sync::atomic::AtomicI32,
     /// Applied renderer state, published for mobile UI/diagnostics (not requested settings).
     pub hrtf_ready: AtomicBool,
+    /// Renderer-applied diffuse-field selection, read by the control thread
+    /// before it prepares replacement spatial-cue banks.
+    pub diffuse_field_tuning: AtomicBool,
     pub direct_object_hrtf: AtomicBool,
     pub directional_hrtf: AtomicBool,
     pub near_field_enabled: AtomicBool,
@@ -1308,6 +1305,10 @@ impl RuntimeTelemetry {
         );
         self.hrtf_ready
             .store(engine.active_hrtf_set.is_some(), Ordering::Release);
+        self.diffuse_field_tuning.store(
+            engine.listening.settings().diffuse_field_tuning,
+            Ordering::Release,
+        );
         self.direct_object_hrtf
             .store(engine.direct_objects, Ordering::Release);
         self.directional_hrtf
@@ -1516,14 +1517,6 @@ pub struct Engine {
     listening: listening_profile::Processor,
     headphone: headphone::HeadphoneCompensation,
     output_device: output_device::Processor,
-    diffuse_field: output_device::Processor,
-    /// Native transition target. Per-source filtering only starts after the
-    /// final-mix diffuse-field layer has faded completely to Reference.
-    per_source_diffuse_field_target: bool,
-    /// A live handoff from the final layer must fade each existing source
-    /// into its independent filter. Session-start enablement starts wet
-    /// immediately because there is no prior output state to crossfade from.
-    per_source_diffuse_field_ramp_in: bool,
     profile_monitor_baseline: Option<monitor::Settings>,
     profile_monitor_active: bool,
     block_offset: usize,
@@ -1790,9 +1783,6 @@ impl Engine {
             headphone: headphone::HeadphoneCompensation::bypass()
                 .expect("bypass headphone FIR must be valid"),
             output_device: output_device::Processor::new(sample_rate),
-            diffuse_field: output_device::Processor::new(sample_rate),
-            per_source_diffuse_field_target: false,
-            per_source_diffuse_field_ramp_in: false,
             profile_monitor_baseline: None,
             profile_monitor_active: false,
             block_offset: 0,
@@ -2064,104 +2054,38 @@ impl Engine {
         Ok(())
     }
 
-    /// Apply the bounded HDF/DTF contrast of the active HRTF bank to one
-    /// source. The same common-ear curve reaches both ears before the HRTF, so
-    /// the measured ITD and ILD remain untouched. Bed routes are converted
-    /// back from their head-rotated speaker gains to a world direction first.
-    pub(crate) fn set_source_diffuse_field_curve(
-        source: &mut Source,
-        model: Option<&diffuse_field_direction::Model>,
-        solver: &vbap::VbapSolver,
-        head: Option<[f32; 4]>,
-    ) {
-        let Some(model) = model else {
-            source.diffuse_field_direction = None;
-            source.diffuse_field.set_direction_curve(None);
-            return;
-        };
-        let key = match source.kind {
-            SourceKind::Object => {
-                let extent = source.extent.iter().copied().fold(0.0_f32, f32::max);
-                let spread = source
-                    .diffuse
-                    .max(source.spread)
-                    .max(extent)
-                    .clamp(0.0, 1.0);
-                let mut position = source.render_position();
-                if source.horizontal_only {
-                    position[2] = 0.0;
-                }
-                let direction = spatial::head_relative_adm(position, head);
-                normalize_diffuse_field_direction(direction, 1.0 - spread)
-            }
-            SourceKind::Bed => {
-                let mut vector = [0.0_f32; 3];
-                let mut total = 0.0_f32;
-                let gains = if source.bus_ramp_remaining > 0 {
-                    &source.bus_targets
-                } else {
-                    &source.bus_gains
-                };
-                for bus in 0..vbap::speakers(solver.layout()).len() {
-                    let gain = gains[bus];
-                    if gain <= 0.0 || !gain.is_finite() {
-                        continue;
-                    }
-                    let (azimuth, elevation) = solver.speaker_direction(bus);
-                    let direction = static_bed_position(azimuth, elevation);
-                    let weight = gain * gain;
-                    total += weight;
-                    for axis in 0..3 {
-                        vector[axis] += direction[axis] * weight;
-                    }
-                }
-                let norm = vector.iter().map(|v| v * v).sum::<f32>().sqrt();
-                if total > 1e-12 && norm > 1e-8 {
-                    let direction = vector.map(|v| v / norm);
-                    // Bed routes are already rotated into head-relative
-                    // speaker coordinates by `bed_route_custom`.
-                    normalize_diffuse_field_direction(direction, norm.clamp(0.0, 1.0))
-                } else {
-                    None
-                }
-            }
-        };
-        let Some(key) = key else {
-            source.diffuse_field_direction = None;
-            source.diffuse_field.set_direction_curve(None);
-            return;
-        };
-        if source.diffuse_field_direction == Some(key) {
-            return;
-        }
-        source.diffuse_field_direction = Some(key);
-        let curve = model
-            .curve_for_direction(key.0, key.1)
-            .filter(|curve| curve.iter().any(|value| value.abs() > f32::EPSILON));
-        source.diffuse_field.set_direction_curve(curve);
-    }
-
-    fn request_diffuse_field_model(&self) {
-        let Some(set) = &self.active_hrtf_set else {
-            return;
-        };
-        set.request_diffuse_field_model();
-        #[cfg(test)]
-        {
-            let _ = set.prepare_diffuse_field_model_for_test();
-        }
-    }
-
     pub(crate) fn publish_hrtf_set(&mut self, set: hrtf::NativeHrtfSet) {
         self.active_hrtf_set = Some(set);
-        for source in self.sources.values_mut() {
-            source.diffuse_field_direction = None;
-            source.diffuse_field.set_direction_curve(None);
+    }
+
+    fn set_hrtf_diffuse_field(&mut self, enabled: bool) -> Result<bool, String> {
+        let Some(current) = self.active_hrtf_set.as_ref() else {
+            return Ok(false);
+        };
+        if current.diffuse_field_enabled() == enabled {
+            return Ok(false);
         }
-        let listening = self.listening.settings();
-        if listening.diffuse_field_tuning && listening.per_source_diffuse_field {
-            self.request_diffuse_field_model();
+        let mut candidate = current.clone();
+        if !candidate.set_diffuse_field_enabled(enabled)? {
+            // Publisher-equalized banks already contain their diffuse-field
+            // correction. Persist the preference without rebuilding the graph.
+            self.publish_hrtf_set(candidate);
+            return Ok(false);
         }
+        let (bus, wet) = self.prepare_bus_renderer(&mut candidate)?;
+        let stereo_dry_bus = self
+            .stereo_dry_bus
+            .as_ref()
+            .map(|_| bus_renderer::BusRenderer::new(&candidate, &self.vbap, 0.0))
+            .transpose()?;
+        self.publish_diffuse_field_transition(candidate, bus, stereo_dry_bus, wet)?;
+        Ok(true)
+    }
+
+    pub fn hrtf_diffuse_field_enabled(&self) -> bool {
+        self.active_hrtf_set
+            .as_ref()
+            .is_some_and(hrtf::NativeHrtfSet::diffuse_field_enabled)
     }
 
     fn configure_shared_front_presentation(&mut self, shared: bool) -> Result<(), String> {
@@ -2175,6 +2099,7 @@ impl Engine {
     }
 
     pub fn replace_hrtf(&mut self, mut set: hrtf::NativeHrtfSet, wet: f32) -> Result<(), String> {
+        set.set_diffuse_field_enabled(self.listening.settings().diffuse_field_tuning)?;
         set.configure_cinema(self.cinema.clone(), self.room_profile.clone());
         set.configure_spatial_cues(self.layout)?;
         let wet = set.effective_wet(wet);
@@ -2194,8 +2119,6 @@ impl Engine {
         self.refresh_stereo_bass();
         self.stereo_dry_bus = None;
         for source in self.sources.values_mut() {
-            source.diffuse_field.disable_immediately();
-            source.diffuse_field_direction = None;
             source.direct = None;
             source.continuous = None;
             source.continuous_mix = 0.0;
@@ -2205,30 +2128,36 @@ impl Engine {
         Ok(())
     }
 
-    fn rebuild_bus_renderer(&mut self) -> Result<(), String> {
+    /// Build every fallible part of a bus-graph replacement from a candidate
+    /// HRTF set. Callers publish only after this returns successfully, so a
+    /// rejected diffuse-field bank cannot leave the engine half-switched.
+    fn prepare_bus_renderer(
+        &self,
+        candidate: &mut hrtf::NativeHrtfSet,
+    ) -> Result<(bus_renderer::BusRenderer, f32), String> {
+        candidate.configure_cinema(self.cinema.clone(), self.room_profile.clone());
+        candidate.configure_spatial_cues(self.layout)?;
+        let wet = candidate.effective_wet(self.hrtf_wet_weight);
+        direct_renderer::warm_banks(candidate, &self.vbap, wet)?;
+        let mut bus = bus_renderer::BusRenderer::new(candidate, &self.vbap, wet)?;
+        bus.set_presentation(
+            self.spatial_presentation_active(),
+            !self.output_active || self.paused,
+        );
+        Ok((bus, wet))
+    }
+
+    fn publish_prepared_bus_renderer(
+        &mut self,
+        candidate: hrtf::NativeHrtfSet,
+        (bus, wet): (bus_renderer::BusRenderer, f32),
+    ) {
         self.front_common.reset();
         self.spatial_balance.reset();
         self.stereo_dry_bus = None;
-        if let Some(set) = &mut self.active_hrtf_set {
-            set.configure_cinema(self.cinema.clone(), self.room_profile.clone());
-            set.configure_spatial_cues(self.layout)?;
-            self.hrtf_wet_weight = set.effective_wet(self.hrtf_wet_weight);
-            direct_renderer::warm_banks(set, &self.vbap, self.hrtf_wet_weight)?;
-        }
-        let set = self
-            .active_hrtf_set
-            .as_ref()
-            .ok_or("native HRTF set is not configured")?;
-        self.bus_renderer = Some(bus_renderer::BusRenderer::new(
-            set,
-            &self.vbap,
-            self.hrtf_wet_weight,
-        )?);
-        let presentation = self.spatial_presentation_active();
-        self.bus_renderer
-            .as_mut()
-            .unwrap()
-            .set_presentation(presentation, !self.output_active || self.paused);
+        self.publish_hrtf_set(candidate);
+        self.hrtf_wet_weight = wet;
+        self.bus_renderer = Some(bus);
         self.refresh_stereo_bass();
         for source in self.sources.values_mut() {
             source.direct = None;
@@ -2236,6 +2165,55 @@ impl Engine {
             source.continuous_mix = 0.0;
         }
         self.direct_mix = 0.0;
+        self.lfe_path.reset();
+    }
+
+    /// Switch only the HRTF tuning bank. The active bus, object convolvers,
+    /// room graph and LFE path retain their input/overlap history; their
+    /// filters transition to the selected raw or diffuse-field responses.
+    fn publish_diffuse_field_transition(
+        &mut self,
+        candidate: hrtf::NativeHrtfSet,
+        bus: bus_renderer::BusRenderer,
+        stereo_dry_bus: Option<bus_renderer::BusRenderer>,
+        wet: f32,
+    ) -> Result<(), String> {
+        let mut candidate = candidate;
+        for source in self.sources.values_mut() {
+            if let Some(direct) = source.direct.as_mut() {
+                direct.refresh_cue_filters(&mut candidate, &self.vbap, wet)?;
+                if let Some(reference) = direct.near_reference.as_mut() {
+                    reference.refresh_cue_filters(&mut candidate, &self.vbap, 0.0)?;
+                }
+            }
+            if let Some(continuous) = source.continuous.as_mut() {
+                continuous.refresh_diffuse_field(&candidate)?;
+            }
+        }
+        if let Some(current) = self.bus_renderer.as_mut() {
+            current.transition_filters_from(&bus);
+        } else {
+            self.bus_renderer = Some(bus);
+        }
+        if let (Some(current), Some(replacement)) =
+            (self.stereo_dry_bus.as_mut(), stereo_dry_bus)
+        {
+            current.transition_filters_from(&replacement);
+        }
+        self.publish_hrtf_set(candidate);
+        self.hrtf_wet_weight = wet;
+        self.refresh_stereo_bass();
+        Ok(())
+    }
+
+    fn rebuild_bus_renderer(&mut self) -> Result<(), String> {
+        let mut candidate = self
+            .active_hrtf_set
+            .as_ref()
+            .cloned()
+            .ok_or("native HRTF set is not configured")?;
+        let prepared = self.prepare_bus_renderer(&mut candidate)?;
+        self.publish_prepared_bus_renderer(candidate, prepared);
         Ok(())
     }
 
@@ -2668,83 +2646,6 @@ impl Engine {
     pub fn spatial_layer_gain_db(&self) -> f32 {
         self.spatial_layer.db
     }
-    /// Keep the final-mix and per-source fixed filters mutually exclusive.
-    /// Switching modes first fades one layer fully out, then fades the other
-    /// in; no sample is intentionally filtered twice during the handoff.
-    fn reconcile_diffuse_field_mode(&mut self, immediate: bool) -> Result<(), String> {
-        let listening = self.listening.settings();
-        let parent = listening.diffuse_field_tuning;
-        let per_source = parent && listening.per_source_diffuse_field;
-        if !parent {
-            self.per_source_diffuse_field_target = false;
-            self.per_source_diffuse_field_ramp_in = false;
-            for source in self.sources.values_mut() {
-                source.diffuse_field_direction = None;
-                if immediate {
-                    source.diffuse_field.disable_immediately();
-                }
-            }
-            self.diffuse_field
-                .set(output_device::Profile::Reference, immediate)?;
-            return Ok(());
-        }
-        if !output_device::supports_diffuse_field(self.output_sample_rate) {
-            return Err("invalid output-device sample rate".into());
-        }
-        if per_source {
-            if self.diffuse_field.current() != output_device::Profile::Reference
-                || self.diffuse_field.target() != output_device::Profile::Reference
-            {
-                self.per_source_diffuse_field_target = false;
-                for source in self.sources.values_mut() {
-                    source.diffuse_field_direction = None;
-                }
-                let reversed = !immediate
-                    && self.diffuse_field.current() == output_device::Profile::Reference
-                    && self.diffuse_field.target() == output_device::Profile::DiffuseFieldReference
-                    && self.diffuse_field.reverse_transition();
-                if !reversed {
-                    self.diffuse_field
-                        .set(output_device::Profile::Reference, immediate)?;
-                }
-            } else {
-                if immediate {
-                    self.per_source_diffuse_field_ramp_in = false;
-                } else if !self.per_source_diffuse_field_target {
-                    self.per_source_diffuse_field_ramp_in = true;
-                }
-                self.per_source_diffuse_field_target = true;
-            }
-            return Ok(());
-        }
-        self.per_source_diffuse_field_target = false;
-        self.per_source_diffuse_field_ramp_in = false;
-        for source in self.sources.values_mut() {
-            source.diffuse_field_direction = None;
-            let inactive = source.suspended
-                || source
-                    .remove_at
-                    .is_some_and(|remove_at| remove_at <= self.sample_pos);
-            if immediate || inactive {
-                source.diffuse_field.disable_immediately();
-            }
-        }
-        if self
-            .sources
-            .values()
-            .all(|source| source.diffuse_field.mix() == 0.0)
-        {
-            let reversed = !immediate
-                && self.diffuse_field.current() == output_device::Profile::DiffuseFieldReference
-                && self.diffuse_field.target() == output_device::Profile::Reference
-                && self.diffuse_field.reverse_transition();
-            if !reversed {
-                self.diffuse_field
-                    .set(output_device::Profile::DiffuseFieldReference, immediate)?;
-            }
-        }
-        Ok(())
-    }
     pub fn set_listening_profile(
         &mut self,
         settings: listening_profile::Settings,
@@ -2753,19 +2654,9 @@ impl Engine {
         if self.authored.enabled {
             return Err("文件调优播放不允许覆盖试听参数".into());
         }
-        if settings.diffuse_field_tuning
-            && !output_device::supports_diffuse_field(self.output_sample_rate)
-        {
-            return Err("invalid output-device sample rate".into());
-        }
+        self.set_hrtf_diffuse_field(settings.diffuse_field_tuning)?;
         self.listening.set(settings)?;
         self.auxiliary_balance.listening = settings;
-        if settings.diffuse_field_tuning && settings.per_source_diffuse_field {
-            self.request_diffuse_field_model();
-        }
-        self.reconcile_diffuse_field_mode(
-            !self.output_active || self.paused || self.sample_pos == 0,
-        )?;
         Ok(())
     }
     /// Source-local directional contrast. The approved common 4 kHz shelf is
@@ -3153,7 +3044,6 @@ impl Engine {
         self.peak_guard.reset();
         self.headphone.reset();
         self.output_device.reset();
-        self.diffuse_field.reset();
         for filter in &mut self.output_clarity {
             filter.reset();
         }
@@ -3356,23 +3246,7 @@ impl Engine {
         auto_sky_directional: bool,
         effective_direct: bool,
         near_active: bool,
-        diffuse_field_rate: u32,
-        per_source_diffuse_field: bool,
-        diffuse_field_ramp_in: bool,
     ) {
-        let source_was_dry = source.diffuse_field.mix() == 0.0;
-        let prepared = source
-            .diffuse_field
-            .prepare(diffuse_field_rate, per_source_diffuse_field);
-        if prepared.is_err() {
-            // Public settings validation rejects unsupported rates before this
-            // path. Keep release rendering dry if an internal caller violates
-            // that contract instead of panicking on the audio thread.
-            source.diffuse_field.disable_immediately();
-            source.diffuse_field_direction = None;
-        } else if diffuse_field_ramp_in && source_was_dry {
-            source.diffuse_field.begin_fade_in();
-        }
         // Codec-provided metres enable the same dry-reference path as the
         // manual near-field switch. Applying the correction to the full BRIR
         // would also filter room residuals and alter the authored ambience.
@@ -3529,14 +3403,6 @@ impl Engine {
             bass_mix += (bass_target - bass_mix) / 256.0;
             controls.push((levels, background, mix, bass_mix));
         }
-        let diffuse_field_model = if self.per_source_diffuse_field_target {
-            self.active_hrtf_set
-                .as_ref()
-                .and_then(|set| set.diffuse_field_model())
-                .cloned()
-        } else {
-            None
-        };
         let ctx = object_mixer::Context {
             normalize_direct_routes: self.direct_route_normalization(),
             layout: self.layout,
@@ -3557,10 +3423,6 @@ impl Engine {
             auxiliary_gains: &self.auxiliary_balance.gains,
             temporal: self.auxiliary_balance.temporal_control(),
             downmix_trims: &self.downmix_trims,
-            diffuse_field_bypass: self.authored.enabled
-                || (self.cinema.monitor.hardware.enabled && !self.profile_monitor_active),
-            diffuse_field_model: diffuse_field_model.as_deref(),
-            per_source_diffuse_field: self.per_source_diffuse_field_target,
         };
         let mut sources: Vec<_> = self.sources.values_mut().filter(|s| eligible(s)).collect();
         for source in &mut sources {
@@ -3646,7 +3508,6 @@ impl Engine {
         if self.paused || !self.output_active || self.bus_renderer.is_none() {
             return;
         }
-        let _ = self.reconcile_diffuse_field_mode(false);
         // A final throttled pose may never be followed by another message:
         // mobile providers suppress unchanged orientations. Consume the latest
         // accepted pose on the render worker at a convolution-block boundary.
@@ -3795,14 +3656,6 @@ impl Engine {
         let head_pose = self.head_pose;
         let normalize_direct_routes = self.direct_route_normalization();
         let presentation_active = self.spatial_presentation_active();
-        let diffuse_field_bypass = self.authored.enabled
-            || (self.cinema.monitor.hardware.enabled && !self.profile_monitor_active);
-        let per_source_diffuse_in_use = self.per_source_diffuse_field_target
-            || self
-                .sources
-                .values()
-                .any(|source| source.diffuse_field.mix() > 0.0);
-        let use_per_source_plain = per_source_diffuse_in_use && !diffuse_field_bypass;
         if let Some(bus) = &mut self.bus_renderer {
             bus.set_presentation(
                 presentation_active,
@@ -3841,9 +3694,6 @@ impl Engine {
                 auto_sky_directional,
                 base_effective_direct || auto_sky_directional,
                 near_active,
-                self.output_sample_rate,
-                self.per_source_diffuse_field_target,
-                self.per_source_diffuse_field_ramp_in,
             );
             if performance::enabled() {
                 if let Some(c) = &mut source.continuous {
@@ -3858,7 +3708,6 @@ impl Engine {
                 }
             }
         }
-        self.per_source_diffuse_field_ramp_in = false;
         self.front_common.prepare_reflection_tracking(
             &mut self.sources,
             self.sample_pos + (convolution::DEFAULT_PARTITION - self.block_offset) as u64,
@@ -3874,7 +3723,7 @@ impl Engine {
             .compatible_pcm
             .as_ref()
             .is_some_and(|plain| plain.available(self.sample_pos, output.len() / channels));
-        if (self.binaural_enabled || compatible_block) && !(use_per_source_plain && plain_needed) {
+        if self.binaural_enabled || compatible_block {
             self.mix_continuous_objects(
                 output.len() / channels,
                 speaker_targets,
@@ -3919,14 +3768,6 @@ impl Engine {
         let mut directional_micros = 0;
         let mut direct_micros = 0;
         let mut bus_micros = 0;
-        let diffuse_field_model = if self.per_source_diffuse_field_target {
-            self.active_hrtf_set
-                .as_ref()
-                .and_then(|set| set.diffuse_field_model())
-                .cloned()
-        } else {
-            None
-        };
         for frame in output.chunks_exact_mut(channels) {
             let at = self.sample_pos;
             let block_index = self.block_offset;
@@ -3992,7 +3833,6 @@ impl Engine {
                     direct_sum[0] += direct.left[block_index];
                     direct_sum[1] += direct.right[block_index];
                 }
-                let mut update_diffuse_field_direction = block_index == 0;
                 if let Some(label) = source.bed_events.remove(&at) {
                     let route =
                         bed_route_custom(&label, &vbap, head_pose, source.authored_bed_position);
@@ -4000,11 +3840,8 @@ impl Engine {
                     source.dolby_trim = Default::default();
                     source.auxiliary_route_at = u64::MAX;
                     Self::set_source_route(source, route, 0);
-                    update_diffuse_field_direction = true;
                 }
                 if source.remove_at.is_some_and(|remove_at| at >= remove_at) {
-                    source.diffuse_field.disable_immediately();
-                    source.diffuse_field_direction = None;
                     continue;
                 }
                 // Mute/unmute events must land even while suspended: an unmute
@@ -4036,9 +3873,6 @@ impl Engine {
                                 auto_sky,
                                 base_effective_direct || auto_sky,
                                 near_active,
-                                self.output_sample_rate,
-                                self.per_source_diffuse_field_target,
-                                false,
                             );
                         }
                     }
@@ -4073,7 +3907,6 @@ impl Engine {
                             self.profile_ms[0] += profile_start.elapsed().as_secs_f64() * 1000.0;
                         }
                         self.route_update_count = self.route_update_count.saturating_add(1);
-                        update_diffuse_field_direction = true;
                     } else if changed {
                         Self::set_source_route(
                             source,
@@ -4104,19 +3937,7 @@ impl Engine {
                             0,
                         );
                         self.route_update_count = self.route_update_count.saturating_add(1);
-                        update_diffuse_field_direction = true;
                     }
-                }
-                if self.per_source_diffuse_field_target
-                    && update_diffuse_field_direction
-                    && !diffuse_field_bypass
-                {
-                    Self::set_source_diffuse_field_curve(
-                        source,
-                        diffuse_field_model.as_deref(),
-                        &vbap,
-                        head_pose,
-                    );
                 }
                 if let Some(event) = source.gain_events.remove(&at) {
                     source.target_gain = event.gain;
@@ -4203,26 +4024,12 @@ impl Engine {
                     && source.spatial_events.is_empty()
                 {
                     source.suspended = true;
-                    source.diffuse_field.reset_history();
                 }
                 let dry_source = raw.unwrap_or(0.0)
                     * source.availability
                     * source.gain
                     * if source.muted { 0.0 } else { 1.0 };
-                if diffuse_field_bypass
-                    && (block_index == 0
-                        || !source.diffuse_field.is_idle()
-                        || source.diffuse_field_direction.is_some())
-                {
-                    source.diffuse_field.disable_immediately();
-                    source.diffuse_field_direction = None;
-                }
-                let source_sample = if diffuse_field_bypass {
-                    dry_source
-                } else {
-                    source.diffuse_field.process(dry_source)
-                };
-                let mut sample = source_sample * Self::distance_gain(source);
+                let mut sample = dry_source * Self::distance_gain(source);
                 sample *=
                     dolby_trim_render::source_gain(&self.downmix_trims, source, self.layout, at);
                 sample *= self.spatial_layer.source_gain(source, at);
@@ -4617,11 +4424,7 @@ impl Engine {
                 .compatible_pcm
                 .as_mut()
                 .and_then(|plain| plain.take(at));
-            self.plain_delay[block_index] = if use_per_source_plain {
-                plain_sum
-            } else {
-                carried_plain.unwrap_or(plain_sum)
-            };
+            self.plain_delay[block_index] = carried_plain.unwrap_or(plain_sum);
             let target = if self.binaural_enabled || self.plain_warmup > 0 {
                 1.0
             } else {
@@ -4646,15 +4449,6 @@ impl Engine {
             );
             self.auxiliary_reference[block_index] = Default::default();
             let device_corrected = self.output_device.process(equalized);
-            // Keep both fixed filters advancing while authored playback or hardware
-            // monitoring bypasses their result, so leaving the bypass cannot resume
-            // from stale filter history.
-            let device_corrected = self.diffuse_field.process(device_corrected);
-            let device_corrected = if diffuse_field_bypass {
-                equalized
-            } else {
-                device_corrected
-            };
             let guarded = self.process_final_output(device_corrected);
             if channels >= 2 {
                 frame[0] = guarded[0];
@@ -4797,31 +4591,6 @@ fn static_bed_position(azimuth: f32, elevation: f32) -> [f32; 3] {
         elevation.cos() * azimuth.cos(),
         elevation.sin(),
     ]
-}
-
-fn normalize_diffuse_field_direction(
-    direction: [f32; 3],
-    confidence: f32,
-) -> Option<([f32; 3], f32)> {
-    if !direction.iter().all(|value| value.is_finite()) {
-        return None;
-    }
-    let length = direction
-        .iter()
-        .map(|value| value * value)
-        .sum::<f32>()
-        .sqrt();
-    let direction = if length > 1e-10 {
-        direction.map(|value| value / length)
-    } else {
-        [0.0, 1.0, 0.0]
-    };
-    let confidence = if confidence.is_finite() {
-        confidence.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    Some((direction, confidence))
 }
 
 /// Mirrors master label aliases, snapping a bed to the selected room's exact
@@ -5756,9 +5525,9 @@ mod tests {
         };
         let mut engine = Engine::new(48_000, 2);
         engine.source_occlusion_enabled = true; // Explicit legacy artistic scene.
-                                                // The nearer silent placeholder has the same bearing as the audible
-                                                // far object. Before the activity gate it incorrectly shaded the far
-                                                // object's left ear, making a mono stem appear right-biased.
+        // The nearer silent placeholder has the same bearing as the audible
+        // far object. Before the activity gate it incorrectly shaded the far
+        // object's left ear, making a mono stem appear right-biased.
         let mut far = source([1.0, 0.0, 0.0], vec![0.1; convolution::DEFAULT_PARTITION]);
         far.object_id = Some(1);
         let mut silent_near = source([0.25, 0.0, 0.0], vec![0.0; convolution::DEFAULT_PARTITION]);
@@ -5782,10 +5551,12 @@ mod tests {
         );
         engine.set_binaural_enabled(false);
         engine.update_occlusion(None);
-        assert!(engine
-            .sources
-            .values()
-            .all(|source| source.occlusion_targets == [1.0; 2]));
+        assert!(
+            engine
+                .sources
+                .values()
+                .all(|source| source.occlusion_targets == [1.0; 2])
+        );
         engine.set_binaural_enabled(true);
         engine.update_occlusion(None);
         assert_eq!(engine.sources["far"].occlusion_targets, openness);
@@ -5843,11 +5614,13 @@ mod tests {
             openness[0] < 1.0 && openness[0] == openness[1],
             "front harmony must be shaded equally in both ears: {openness:?}"
         );
-        assert!(engine
-            .sources
-            .iter()
-            .filter(|(id, _)| id.starts_with("a-silent"))
-            .all(|(_, source)| source.occlusion_targets == [1.0; 2]));
+        assert!(
+            engine
+                .sources
+                .iter()
+                .filter(|(id, _)| id.starts_with("a-silent"))
+                .all(|(_, source)| source.occlusion_targets == [1.0; 2])
+        );
     }
 
     #[test]
@@ -5881,10 +5654,12 @@ mod tests {
         }
         engine.source_occlusion_enabled = false;
         engine.update_occlusion(None);
-        assert!(engine
-            .sources
-            .values()
-            .all(|s| s.occlusion_targets == [1.0; 2]));
+        assert!(
+            engine
+                .sources
+                .values()
+                .all(|s| s.occlusion_targets == [1.0; 2])
+        );
         engine
             .configure_authored_processing(Default::default())
             .unwrap();
@@ -5915,10 +5690,12 @@ mod tests {
         engine.sources.insert("obj:9".into(), source);
         engine.route_source_now("obj:9", 0).unwrap();
         engine.render_into(&mut vec![0.0; 8192], 2);
-        assert!(engine.sources["obj:9"]
-            .near_target
-            .iter()
-            .any(|v| (*v - 1.0).abs() > 0.05));
+        assert!(
+            engine.sources["obj:9"]
+                .near_target
+                .iter()
+                .any(|v| (*v - 1.0).abs() > 0.05)
+        );
         engine.set_binaural_enabled(false);
         engine.render_into(&mut vec![0.0; 4096], 2);
         assert_eq!(
@@ -6492,18 +6269,24 @@ mod tests {
         }
         let dry = render(StereoMode::Dry, 0.04, false);
         let dry_reference = render(StereoMode::Room, 0.0, false);
-        assert!(dry[8192..]
-            .iter()
-            .zip(&dry_reference[8192..])
-            .all(|(a, b)| (a - b).abs() < 2e-6));
+        assert!(
+            dry[8192..]
+                .iter()
+                .zip(&dry_reference[8192..])
+                .all(|(a, b)| (a - b).abs() < 2e-6)
+        );
         let room = render(StereoMode::Room, 0.04, false);
-        assert!(dry[8192..]
-            .iter()
-            .zip(&room[8192..])
-            .any(|(a, b)| (a - b).abs() > 1e-6));
-        assert!(dry[8192..]
-            .chunks_exact(2)
-            .any(|frame| frame[1].abs() > 1e-5));
+        assert!(
+            dry[8192..]
+                .iter()
+                .zip(&room[8192..])
+                .any(|(a, b)| (a - b).abs() > 1e-6)
+        );
+        assert!(
+            dry[8192..]
+                .chunks_exact(2)
+                .any(|frame| frame[1].abs() > 1e-5)
+        );
         let immersive = render(StereoMode::Original, 0.04, true);
         let immersive_reference = render(StereoMode::Room, 0.04, true);
         assert_eq!(
@@ -6977,9 +6760,11 @@ mod tests {
     fn legacy_ku100_subject_hybrid_is_rejected() {
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../web/public/hrtf-ku100-d2/hrtf-set.json");
-        assert!(hrtf::NativeHrtfSet::load_calibrated(&root)
-            .unwrap_err()
-            .contains("complete-subject"));
+        assert!(
+            hrtf::NativeHrtfSet::load_calibrated(&root)
+                .unwrap_err()
+                .contains("complete-subject")
+        );
     }
 
     #[test]
@@ -7069,12 +6854,16 @@ mod tests {
         engine.mix(&mut output, 2);
         assert_eq!(engine.sample_pos, total_frames as u64);
         let delay_frames = convolution::DEFAULT_PARTITION + 240;
-        assert!(output[..delay_frames * 2]
-            .iter()
-            .all(|sample| *sample == 0.0));
-        assert!(output[delay_frames * 2..]
-            .iter()
-            .any(|sample| *sample != 0.0));
+        assert!(
+            output[..delay_frames * 2]
+                .iter()
+                .all(|sample| *sample == 0.0)
+        );
+        assert!(
+            output[delay_frames * 2..]
+                .iter()
+                .any(|sample| *sample != 0.0)
+        );
         assert!(engine.underrun_samples >= convolution::DEFAULT_PARTITION as u64);
     }
 
@@ -7944,10 +7733,12 @@ mod tests {
                         error < 2e-6,
                         "layout={layout:?}, target={target_label}, direct={direct}, error={error}"
                     );
-                    assert!(engine
-                        .sources
-                        .values()
-                        .all(|source| source.direct.is_none()));
+                    assert!(
+                        engine
+                            .sources
+                            .values()
+                            .all(|source| source.direct.is_none())
+                    );
                 }
             }
         }

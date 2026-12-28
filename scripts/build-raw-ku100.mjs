@@ -34,7 +34,7 @@ for (const name of ['hrtf','hrtf-dense']) {
   writeFileSync(resolve(out,'hrtf-set.json'),JSON.stringify({
     schemaVersion:2,calibrationVersion:0,completeSubject:name==='hrtf',subjectId:'ku100',sampleRate:48000,
     source:baseline.source,azimuthConvention:baseline.azimuthConvention,
-    processing:{calibrated:false,preserveMeasurements:true,peakNormalized:false,runtimeEnergyNormalization:false,
+    processing:{diffuseField:{state:'publisher-equalized',preparation:'none',method:'sadie-ii-two-stage-dfe',perEar:true},calibrated:false,preserveMeasurements:true,peakNormalized:false,runtimeEnergyNormalization:false,
       note:'Original complete 48 kHz WAV samples packed as float32. No crop, arrival alignment, gain matching, symmetry, EQ, room gate or decorrelation. Direction mapping retained from the calibrated set.'},positions,
   },null,2)+'\n');
   console.log(`${name}-raw: ${positions.length} original measurement pairs`);

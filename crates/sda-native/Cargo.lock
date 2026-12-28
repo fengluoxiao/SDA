@@ -1216,6 +1216,7 @@ dependencies = [
  "sda-render-metadata",
  "serde",
  "serde_json",
+ "sha2",
  "windows",
 ]
 

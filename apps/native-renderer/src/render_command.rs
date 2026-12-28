@@ -35,6 +35,13 @@ pub enum RenderCommand {
         directional: bool,
         reply: std::sync::mpsc::Sender<Result<(), String>>,
     },
+    /// Mobile listening preferences need an acknowledgement after the render
+    /// worker has accepted any diffuse-field bank switch. A queue-only ACK
+    /// could let the host persist a preference the engine rejected.
+    ListeningProfile {
+        settings: crate::listening_profile::Settings,
+        reply: std::sync::mpsc::Sender<Result<(), String>>,
+    },
     ReferenceMonitor { update: Box<crate::live_spatial_cues::PreparedCueUpdate> },
     SpatialCueGain {
         update: Box<crate::live_spatial_cues::PreparedCueUpdate>,

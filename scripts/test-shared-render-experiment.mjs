@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,readFileSync,writeFileSync,rmSync,realpathSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,sep,basename} from 'node:path';
-import {stageSharedExperiment,verifySharedExperiment,activeExperiment} from './stage-shared-render-experiment.mjs';
+import {stageSharedExperiment,verifySharedExperiment,activeExperiment,validateMeasuredDiffuseFieldSource} from './stage-shared-render-experiment.mjs';
 const temporary=mkdtempSync(join(tmpdir(),'sda-shared-experiment-'));
 try {
  const roots=['ios','android','windows','macos'].map(name=>join(temporary,name));
@@ -30,6 +30,9 @@ try {
   assert.equal(activeExperiment().experiment.userFacingName,"SDA Spatial");
   assert.equal(fallback.sharedDepthVersion,1);
   assert.equal(manifest.processing.frontEarIsolation,false);
+  const tamperedSource=structuredClone(manifest);
+  tamperedSource.processing.diffuseFieldFilter.sourceSha256='0'.repeat(64);
+  assert.throws(()=>validateMeasuredDiffuseFieldSource(tamperedSource,join(roots[0],'hrtf-dense')),/sourceSha256 mismatch/);
  }
  assert.equal(manifest.triangleSupportFile,'triangle-grid.json');
  writeFileSync(join(roots[0],'hrtf-dense',manifest.positions[0].dry),'broken');

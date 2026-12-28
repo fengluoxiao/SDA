@@ -318,6 +318,12 @@ impl StereoPartitionedConvolver {
         };
         let mut target = recycle;
         self.prepare_pair_into(left, right, &mut target);
+        // Live tuning banks may cross a convolution-partition boundary in
+        // either direction. Preserve all existing input spectra, allocate any
+        // new partition, and zero-pad a shorter target so both the active and
+        // transition paths always cover the same history length.
+        self.extend_history(target.filters_left.len());
+        self.pad_filter(&mut target);
         self.transition = Some((target, 0, samples.max(1)));
     }
     fn prepare_pair_into(

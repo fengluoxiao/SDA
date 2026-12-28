@@ -97,6 +97,12 @@ pub struct EngineConfig {
     pub hrtf_wet_weight: f32,
     #[serde(default)]
     pub reference_monitor: String,
+    /// Select the prepared per-ear diffuse-field HRTF bank before the first
+    /// convolution filter is warmed. The full listening profile still arrives
+    /// through its existing command; this avoids rebuilding the HRTF graph
+    /// when playback starts with diffuse-field tuning already enabled.
+    #[serde(default)]
+    pub diffuse_field_tuning: bool,
 }
 
 fn default_binaural_enabled() -> bool { true }
@@ -109,7 +115,7 @@ fn default_layout() -> String {
 
 impl Default for EngineConfig {
     fn default() -> Self {
-        Self { sample_rate: 48000, output_channels: 2, layout: default_layout(), direct_object_hrtf: false, directional_hrtf: false, binaural_enabled: true, object_rendering: true, hrtf_wet_weight: default_hrtf_wet_weight(), reference_monitor: String::new() }
+        Self { sample_rate: 48000, output_channels: 2, layout: default_layout(), direct_object_hrtf: false, directional_hrtf: false, binaural_enabled: true, object_rendering: true, hrtf_wet_weight: default_hrtf_wet_weight(), reference_monitor: String::new(), diffuse_field_tuning: false }
     }
 }
 
@@ -297,8 +303,15 @@ impl MobileEngine {
                 config.output_channels
             ));
         }
+        let mut renderer = Engine::new(config.sample_rate, config.output_channels);
+        if config.diffuse_field_tuning {
+            renderer.set_listening_profile(sda_native_renderer::listening_profile::Settings {
+                diffuse_field_tuning: true,
+                ..Default::default()
+            })?;
+        }
         Ok(MobileEngine {
-            renderer: Some(Box::new(Engine::new(config.sample_rate, config.output_channels))),
+            renderer: Some(Box::new(renderer)),
             decoder: StreamingDecoder::new("auto")?,
             compressed_input_bytes: 0,
             config,
@@ -489,7 +502,14 @@ impl MobileEngine {
     /// the calling/control thread, then preserve native audio histories at apply.
     pub fn set_reference_monitor(&mut self, path: &str, id: &str, gain: f32) -> EngineResult<()> {
         if self.sdar_source.is_some() { return Ok(()); }
-        let update = sda_native_renderer::live_spatial_cues::PreparedCueUpdate::load_reference(path, &self.config.layout, id, gain)?;
+        let update =
+            sda_native_renderer::live_spatial_cues::PreparedCueUpdate::load_reference_with_diffuse_field(
+                path,
+                &self.config.layout,
+                id,
+                gain,
+                self.config.diffuse_field_tuning,
+            )?;
         self.apply_spatial_cue_update(update)?;
         self.config.reference_monitor = id.to_owned();
         self.config.direct_object_hrtf = true;
@@ -501,9 +521,20 @@ impl MobileEngine {
     pub fn set_spatial_cue_gain(&mut self, path: &str, gain: f32) -> EngineResult<()> {
         if self.sdar_source.is_some(){return Ok(());}
         let update = if self.config.reference_monitor.is_empty() {
-            sda_native_renderer::live_spatial_cues::PreparedCueUpdate::load(path, &self.config.layout, gain)?
+            sda_native_renderer::live_spatial_cues::PreparedCueUpdate::load_with_diffuse_field(
+                path,
+                &self.config.layout,
+                gain,
+                self.config.diffuse_field_tuning,
+            )?
         } else {
-            sda_native_renderer::live_spatial_cues::PreparedCueUpdate::load_reference(path, &self.config.layout, &self.config.reference_monitor, gain)?
+            sda_native_renderer::live_spatial_cues::PreparedCueUpdate::load_reference_with_diffuse_field(
+                path,
+                &self.config.layout,
+                &self.config.reference_monitor,
+                gain,
+                self.config.diffuse_field_tuning,
+            )?
         };
         self.apply_spatial_cue_update(update)
     }
@@ -942,12 +973,31 @@ impl MobileEngine {
     }
 
     /// Selected spatial recipe and source-group control; independent of programme volume balance.
-    pub fn set_listening_profile(&self, json: &str) -> EngineResult<()> {
-        let settings: sda_native_renderer::listening_profile::Settings = serde_json::from_str(json).map_err(|e|e.to_string())?;
-        let settings=settings.validate()?;
+    pub fn set_listening_profile(&mut self, json: &str) -> EngineResult<()> {
+        let settings: sda_native_renderer::listening_profile::Settings =
+            serde_json::from_str(json).map_err(|e| e.to_string())?;
+        let settings = settings.validate()?;
         if self.sdar_source.is_some(){return Err("文件调优播放不允许覆盖试听参数".into());}
-        let pipeline=self.pipeline.as_ref().ok_or("engine not started")?;
-        pipeline.commands.push(render_command::RenderCommand::Command(Command::SetListeningProfile {settings})).map_err(|_|"command queue full".into())
+        if let Some(pipeline) = &self.pipeline {
+            let (reply, received) = std::sync::mpsc::channel();
+            pipeline
+                .commands
+                .push(render_command::RenderCommand::ListeningProfile { settings, reply })
+                .map_err(|_| "listening profile command queue full")?;
+            renderer_ack::wait(
+                &received,
+                &pipeline.telemetry,
+                Duration::from_secs(30),
+                "listening profile acknowledgement timed out",
+            )??;
+        } else {
+            self.renderer
+                .as_mut()
+                .ok_or("renderer unavailable")?
+                .set_listening_profile(settings)?;
+        }
+        self.config.diffuse_field_tuning = settings.diffuse_field_tuning;
+        Ok(())
     }
 
     pub fn set_spatial_enhancement(&self, enabled: bool) -> EngineResult<()> {
@@ -1418,6 +1468,46 @@ mod tests {
     }
 
     #[test]
+    fn mobile_listening_profile_waits_for_renderer_rejection() {
+        let source = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/hrtf/apple-hrtfhq-v1/hrtf/hrtf-set.json");
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&source).unwrap()).unwrap();
+        let source_root = source.parent().unwrap();
+        for position in manifest["positions"].as_array_mut().unwrap() {
+            for key in ["dry", "wet"] {
+                let relative = position[key].as_str().unwrap();
+                position[key] =
+                    serde_json::Value::String(source_root.join(relative).to_string_lossy().into());
+            }
+        }
+        let processing = manifest["processing"].as_object_mut().unwrap();
+        processing.remove("diffuseField");
+        processing.remove("diffuseFieldFilter");
+        let path = std::env::temp_dir().join(format!(
+            "sda-dfe-missing-filter-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let mut engine = MobileEngine::new(EngineConfig::default(), None).unwrap();
+        engine
+            .load_hrtf(path.to_str().unwrap())
+            .unwrap();
+        engine.start(Arc::new(MobileTestOutput)).unwrap();
+        wait_mobile_status(&engine, |status| status.hrtf_ready);
+        let before = engine.config.diffuse_field_tuning;
+        let error = engine
+            .set_listening_profile(
+                r#"{"rear":1,"height":1,"bassDb":0,"trebleDb":0,"diffuseFieldTuning":true}"#,
+            )
+            .unwrap_err();
+        assert!(error.contains("diffuse-field"), "{error}");
+        assert_eq!(engine.config.diffuse_field_tuning, before);
+        engine.stop();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn native_reference_roundtrip_keeps_the_playing_pipeline_and_layout() {
         let path=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/hrtf/apple-hrtfhq-v1/hrtf-dense/hrtf-set.json");
         for layout in ["7.1.4","360RA-13","2.0"] {
@@ -1458,6 +1548,27 @@ mod tests {
             let result = MobileEngine::new(EngineConfig { hrtf_wet_weight: wet, ..EngineConfig::default() }, None);
             assert!(matches!(result, Err(error) if error.contains("wet weight")));
         }
+    }
+
+    #[test]
+    fn mobile_diffuse_field_config_is_applied_before_hrtf_preparation() {
+        let legacy: EngineConfig =
+            serde_json::from_str(r#"{"sampleRate":48000,"outputChannels":2}"#).unwrap();
+        assert!(!legacy.diffuse_field_tuning);
+        let configured: EngineConfig = serde_json::from_str(
+            r#"{"sampleRate":48000,"outputChannels":2,"directObjectHrtf":true,"directionalHrtf":true,"hrtfWetWeight":0,"diffuseFieldTuning":true}"#,
+        )
+        .unwrap();
+        assert!(configured.diffuse_field_tuning);
+        let mut engine = MobileEngine::new(configured, None).unwrap();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/mobile/assets/hrtf-mobile-direct/hrtf-set.json");
+        engine.load_hrtf(path.to_str().unwrap()).unwrap();
+        assert!(engine
+            .renderer
+            .as_ref()
+            .unwrap()
+            .hrtf_diffuse_field_enabled());
     }
 
     #[test]

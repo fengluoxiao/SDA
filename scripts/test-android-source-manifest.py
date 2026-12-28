@@ -19,11 +19,26 @@ verify = load('mobile_package_verify', 'verify-mobile-lyrics-package.py')
 
 class AndroidSourceManifestTests(unittest.TestCase):
     def test_manifest_covers_every_required_packaged_source(self):
-        names = list(verify.SOURCES)
+        names = list(verify.SOURCES + verify.ANDROID_DIFFUSE_FIELD_SOURCES)
         hashes = record.source_hashes(names)
         self.assertEqual(set(names) - hashes.keys(), set(), 'Stage omitted required package sources')
         for name in names:
             self.assertEqual(hashes[name], hashlib.sha256((ROOT / name).read_bytes()).hexdigest())
+
+    def test_android_diffuse_field_boundary_is_required(self):
+        required = {
+            'apps/mobile/modules/sda-core/android/src/main/java/app/sda/mobile/sda/SdaModule.kt',
+            'apps/mobile/modules/sda-core/android/src/main/java/com/sda/nativebridge/SdaEngine.kt',
+            'crates/sda-native/src/jni.rs',
+            'apps/native-renderer/src/diffuse_field.rs',
+            'apps/native-renderer/src/hrtf.rs',
+            'apps/native-renderer/src/direct_renderer.rs',
+            'apps/native-renderer/src/listening_profile.rs',
+            'apps/native-renderer/examples/prepare_diffuse_field_filter.rs',
+            'scripts/prepare-diffuse-field-filters.mjs',
+        }
+        packaged = set(verify.SOURCES + verify.ANDROID_DIFFUSE_FIELD_SOURCES)
+        self.assertLessEqual(required, packaged)
 
     def test_headphone_documents_resolve_from_native_activity(self):
         mime = 'application/vnd.sda.headphone'

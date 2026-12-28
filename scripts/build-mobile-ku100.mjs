@@ -37,7 +37,7 @@ const positions=selected.sort((a,b)=>a.elevation-b.elevation||a.azimuth-b.azimut
 });
 writeFileSync(join(out,'hrtf-set.json'),JSON.stringify({schemaVersion:2,calibrationVersion:0,completeSubject:true,subjectId:'ku100',sampleRate:48000,
  source:{...reference.source,name:'SADIE II KU100 mobile direct-only (128 measured directions)',brPath:null},azimuthConvention:reference.azimuthConvention,
- processing:{calibrated:false,preserveMeasurements:true,mobileDirectOnly:true,peakNormalized:false,runtimeEnergyNormalization:false,dryTapLimit:256,wetTapLimit:1,
+ processing:{diffuseField:{state:'publisher-equalized',preparation:'none',method:'sadie-ii-two-stage-dfe',perEar:true},calibrated:false,preserveMeasurements:true,mobileDirectOnly:true,peakNormalized:false,runtimeEnergyNormalization:false,dryTapLimit:256,wetTapLimit:1,
  note:'Original HRIR samples only. No BRIR, room residual, room EQ, early reflections, decorrelation or synthetic tail. Same direct HRIR grid serves objects and bed channels; inter-ear timing and level retained.'},positions},null,2)+'\n');
 cpSync(resolve('apps/desktop/builtin-rooms/LICENSE-SADIE.txt'),join(out,'LICENSE-SADIE.txt'));
 writeFileSync(join(out,'NOTICE.txt'),`SDA Mobile Direct KU100 HRIR

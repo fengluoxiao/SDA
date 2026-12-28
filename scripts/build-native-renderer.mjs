@@ -17,7 +17,7 @@ process.env.MACINDECODE_AC4_SPEC_DIR ??= join(root,'tmp','MacinDecode-AC4-Core',
 process.env.SDA_SOURCE_COMMIT ??= execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim();
 
 await new Promise((resolveRun, reject) => {
-  const child = spawn(process.env.CARGO ?? "cargo", ["build", "--release", "--locked", "--offline", "--example", "room_hrtf", ...(targetTriple?["--target",targetTriple]:[])], {
+  const child = spawn(process.env.CARGO ?? "cargo", ["build", "--release", "--locked", "--offline", "--example", "room_hrtf", "--example", "prepare_diffuse_field_filter", ...(targetTriple?["--target",targetTriple]:[])], {
     cwd: renderer,
     stdio: "inherit",
     windowsHide: true,
@@ -56,10 +56,13 @@ const target = join(destination, targetName);
 await copyFile(source, target);
 const roomHelper = join(destination, `SdaRoomReference${exeSuffix}`);
 await copyFile(join(cargoTarget, ...(targetTriple?[targetTriple]:[]), "release", "examples", `room_hrtf${exeSuffix}`), roomHelper);
+const diffuseFieldHelper = join(destination, `SdaPrepareDiffuseField${exeSuffix}`);
+await copyFile(join(cargoTarget, ...(targetTriple?[targetTriple]:[]), "release", "examples", `prepare_diffuse_field_filter${exeSuffix}`), diffuseFieldHelper);
 if (!isWindows) {
   const { chmod } = await import("node:fs/promises");
   await chmod(target, 0o755);
   await chmod(roomHelper, 0o755);
+  await chmod(diffuseFieldHelper, 0o755);
   await chmod(join(destination,`sdaheadphone${exeSuffix}`),0o755);
 }
 const hrtfDestination = join(destination, "hrtf-assets");
@@ -138,4 +141,4 @@ const sourceCommit = process.env.SDA_SOURCE_COMMIT ?? execFileSync('git',['rev-p
 const referenceMonitorAlgorithm='genelec8351b-reference-room-v1';
 if(!bytes.includes(Buffer.from(referenceMonitorAlgorithm)))throw Error('Reference room implementation missing from native renderer');
 if (!bytes.includes(Buffer.from(sourceCommit)) || !bytes.includes(Buffer.from('front-direct-mirror-lowband-v2'))) throw new Error('Staged renderer does not match the current source revision and stereo calibration');
-await writeFile(join(destination,'build-info.json'),JSON.stringify({sdaSpatialIntegratedReference:true,referenceMonitorAlgorithm,referenceCoefficientsSha256:createHash('sha256').update(await readFile(join(root,'apps/native-renderer/assets/genelec-reference/coefficients.f32'))).digest('hex'),sourceCommit,target:targetTriple??process.platform,sha256:createHash('sha256').update(bytes).digest('hex'),hrtfProfile:experiment?.id??null,bedExportProtocol:1,nativeFilePlayback:true,nativeProgrammeReference:true,roomReferenceSha256:createHash('sha256').update(await readFile(roomHelper)).digest('hex'),stereoBassPreservation:'front-direct-mirror-lowband-v2'},null,2)+'\n');
+await writeFile(join(destination,'build-info.json'),JSON.stringify({sdaSpatialIntegratedReference:true,referenceMonitorAlgorithm,referenceCoefficientsSha256:createHash('sha256').update(await readFile(join(root,'apps/native-renderer/assets/genelec-reference/coefficients.f32'))).digest('hex'),sourceCommit,target:targetTriple??process.platform,sha256:createHash('sha256').update(bytes).digest('hex'),hrtfProfile:experiment?.id??null,bedExportProtocol:1,nativeFilePlayback:true,nativeProgrammeReference:true,roomReferenceSha256:createHash('sha256').update(await readFile(roomHelper)).digest('hex'),diffuseFieldHelperSha256:createHash('sha256').update(await readFile(diffuseFieldHelper)).digest('hex'),stereoBassPreservation:'front-direct-mirror-lowband-v2'},null,2)+'\n');

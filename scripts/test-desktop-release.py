@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 import importlib.util
+import hashlib
+import json
 from pathlib import Path
 import struct
+import tempfile
 import unittest
 spec=importlib.util.spec_from_file_location('desktop_verify',Path(__file__).with_name('verify-desktop-release.py'))
 module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
@@ -32,6 +35,59 @@ class DesktopArchitectureTests(unittest.TestCase):
    with self.assertRaisesRegex(AssertionError,'Stale'):module.verify_source_worker(resources)
    worker.write_bytes(b'referenceLoudnessJson source-rate-full-track-reference-v1')
    self.assertEqual(module.verify_source_worker(resources),worker)
+ def test_installer_requires_current_unpacked_diffuse_field_script(self):
+  import tempfile
+  root=Path(__file__).resolve().parents[1]
+  source=root/'apps/desktop/personal-hrtf-diffuse-field.cjs'
+  with tempfile.TemporaryDirectory(prefix='sda-desktop-dfe-contract-') as temporary:
+   resources=Path(temporary)
+   asar=resources/'app.asar'
+   header={'files':{'personal-hrtf-diffuse-field.cjs':{'size':source.stat().st_size,'unpacked':True}}}
+   payload=json.dumps(header,separators=(',',':')).encode()
+   asar.write_bytes(struct.pack('<4I',4,0,0,len(payload))+payload)
+   helper=resources/'app.asar.unpacked/personal-hrtf-diffuse-field.cjs'
+   helper.parent.mkdir()
+   helper.write_bytes(source.read_bytes())
+   self.assertEqual(module.verify_desktop_diffuse_field_script(resources,module.asar_header(asar)),helper)
+   helper.write_bytes(b'stale helper')
+   with self.assertRaisesRegex(AssertionError,'does not match'):
+    module.verify_desktop_diffuse_field_script(resources,module.asar_header(asar))
+   helper.unlink()
+   with self.assertRaisesRegex(AssertionError,'missing from app.asar.unpacked'):
+    module.verify_desktop_diffuse_field_script(resources,module.asar_header(asar))
+   bad={'files':{'personal-hrtf-diffuse-field.cjs':{'size':source.stat().st_size}}}
+   with self.assertRaisesRegex(AssertionError,'must be unpacked'):
+    module.verify_desktop_diffuse_field_script(resources,bad)
+ def test_native_helper_hashes_cover_diffuse_field_helper(self):
+  with tempfile.TemporaryDirectory(prefix='sda-helper-contract-') as temporary:
+   resources=Path(temporary)
+   roles={}
+   info={}
+   for role,field in (('renderer','sha256'),('room','roomReferenceSha256'),('diffuseField','diffuseFieldHelperSha256')):
+    path=resources/(role+'.bin');path.write_bytes(role.encode())
+    roles[role]=path;info[field]=hashlib.sha256(path.read_bytes()).hexdigest()
+   module.verify_native_helper_hashes(info,roles)
+   info['diffuseFieldHelperSha256']='0'*64
+   with self.assertRaisesRegex(AssertionError,'diffuseField: native helper hash mismatch'):
+    module.verify_native_helper_hashes(info,roles)
+ def test_apple_diffuse_field_source_digest_is_recomputed_from_hrir(self):
+  root=Path(__file__).resolve().parents[1]
+  manifest=json.loads((root/'assets/hrtf/apple-hrtfhq-v1/hrtf/hrtf-set.json').read_text(encoding='utf-8'))
+  reader=module.directory_reader(root/'assets/hrtf/apple-hrtfhq-v1/hrtf')
+  recipe=root/'apps/native-renderer/assets/shared-clarity/recipe.json'
+  expected=manifest['processing']['diffuseFieldFilter']['sourceSha256']
+  self.assertEqual(module.prepared_hrtf_source_sha256(manifest,reader,recipe),expected)
+  module.validate_apple_diffuse_field_filter(manifest,'hrtf',reader,recipe)
+  altered=json.loads(json.dumps(manifest))
+  altered['processing']['diffuseFieldFilter']['sourceSha256']='0'*64
+  with self.assertRaisesRegex(AssertionError,'sourceSha256 does not match'):
+   module.validate_apple_diffuse_field_filter(altered,'hrtf',reader,recipe)
+  first=manifest['positions'][0]['dry']
+  def changed(name):
+   data=bytearray(reader(name))
+   if name==first:data[-1]^=1
+   return bytes(data)
+  self.assertNotEqual(module.prepared_hrtf_source_sha256(manifest,changed,recipe),expected)
  def test_invalid_executable_is_rejected(self):
   with self.assertRaises(ValueError):module.architectures(b'not an executable')
 if __name__=='__main__':unittest.main()

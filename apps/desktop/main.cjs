@@ -17,6 +17,7 @@ const { eventBatches } = require("./native-event-batches.cjs");
 const { RemoteSession } = require("./remote-session.cjs");
 const { loadRemoteCertificate } = require("./remote-certificate.cjs");
 const personalHrtf = require("./personal-hrtf.cjs");
+const personalDiffuseField = require("./personal-hrtf-diffuse-field.cjs");
 const personalHrtfDirectory = () => path.join(app.getPath("userData"), "personal-hrtf");
 const cinemaProfiles = require("./cinema-profiles.cjs");
 const { createRoomLab } = require("./room-lab.cjs");
@@ -1858,6 +1859,9 @@ ipcMain.handle("sda:native-renderer-clear-pose", async () => {
 });
 ipcMain.handle("sda:native-renderer-hrtf", (_event, set, wetWeight) => exclusiveAudioUpdate(async () => {
   if ((!NATIVE_HRTF_SET_PATTERN.test(set ?? "") && !personalHrtf.PERSONAL_SET.test(set ?? "")) || !Number.isFinite(wetWeight)) return false;
+  if (personalHrtf.PERSONAL_SET.test(set)) {
+    personalDiffuseField.ensure(path.join(personalHrtfDirectory(), set, "hrtf-set.json"));
+  }
   const accepted = await nativeRendererCommandAck({ type: "setHrtf", set, wetWeight }, "setHrtf", personalHrtf.PERSONAL_SET.test(set) ? 30000 : NATIVE_RENDERER_COMMAND_ACK_TIMEOUT_MS);
   writeStartupLog(`setHrtf ${set} wet=${wetWeight} -> ${accepted}`);
   if (!accepted) return false;

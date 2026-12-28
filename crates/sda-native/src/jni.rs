@@ -471,11 +471,17 @@ type PreparedAndroidCues = Option<sda_native_renderer::live_spatial_cues::Prepar
 #[no_mangle]
 pub extern "system" fn Java_com_sda_nativebridge_SdaEngine_nativePrepareSpatialCues(
     mut env: JNIEnv, _class: JClass, path: JString, layout: JString, gain: jni::sys::jfloat,
+    diffuse_field_tuning: jni::sys::jboolean,
 ) -> jlong {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<_, String> {
         let path: String = env.get_string(&path).map_err(|e|e.to_string())?.into();
         let layout: String = env.get_string(&layout).map_err(|e|e.to_string())?.into();
-        sda_native_renderer::live_spatial_cues::PreparedCueUpdate::load(&path, &layout, gain)
+        sda_native_renderer::live_spatial_cues::PreparedCueUpdate::load_with_diffuse_field(
+            &path,
+            &layout,
+            gain,
+            diffuse_field_tuning != 0,
+        )
     })).unwrap_or_else(|_|Err("spatial cue preparation failed".into()));
     match result {
         Ok(update) => Box::into_raw(Box::new(Some(update))) as jlong,
@@ -485,12 +491,19 @@ pub extern "system" fn Java_com_sda_nativebridge_SdaEngine_nativePrepareSpatialC
 #[no_mangle]
 pub extern "system" fn Java_com_sda_nativebridge_SdaEngine_nativePrepareReferenceMonitor(
     mut env: JNIEnv, _class: JClass, path: JString, layout: JString, id: JString, gain: jni::sys::jfloat,
+    diffuse_field_tuning: jni::sys::jboolean,
 ) -> jlong {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<_, String> {
         let path: String = env.get_string(&path).map_err(|e|e.to_string())?.into();
         let layout: String = env.get_string(&layout).map_err(|e|e.to_string())?.into();
         let id: String = env.get_string(&id).map_err(|e|e.to_string())?.into();
-        sda_native_renderer::live_spatial_cues::PreparedCueUpdate::load_reference(&path, &layout, &id, gain)
+        sda_native_renderer::live_spatial_cues::PreparedCueUpdate::load_reference_with_diffuse_field(
+            &path,
+            &layout,
+            &id,
+            gain,
+            diffuse_field_tuning != 0,
+        )
     })).unwrap_or_else(|_|Err("reference-room preparation failed".into()));
     match result {
         Ok(update) => Box::into_raw(Box::new(Some(update))) as jlong,

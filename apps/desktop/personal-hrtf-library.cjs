@@ -1,4 +1,5 @@
 const fs=require("node:fs"),path=require("node:path"),crypto=require("node:crypto"),zlib=require("node:zlib");
+const {ensure:ensureDiffuseField}=require("./personal-hrtf-diffuse-field.cjs");
 const ID=/^personal-[a-f0-9]{64}$/,ASSET=/^azm?\d+_elm?\d+_(?:dry|wet)\.f32$/;
 const hash=b=>crypto.createHash("sha256").update(b).digest("hex");
 function rootFor(store,id){if(typeof id!=="string"||!ID.test(id))throw new Error("无效档案 ID");return path.join(store,'hrtf-'+id);}
@@ -28,10 +29,42 @@ function validate(payload){const m=payload?.manifest;
  const used=new Set();for(const p of m.positions){if(!Number.isFinite(p.azimuth)||Math.abs(p.azimuth)>360||!Number.isFinite(p.elevation)||Math.abs(p.elevation)>90||!files.has(p.dry)||!files.has(p.wet))throw new Error('方向或响应文件缺失');used.add(p.dry);used.add(p.wet);}
  if(used.size!==files.size)throw new Error('档案包含未引用资产');return files;
 }
+function canonical(value){
+ if(Array.isArray(value))return value.map(canonical);
+ if(value&&typeof value==='object')return Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])]));
+ return value;
+}
+function comparableLegacyManifest(value,stripMigration){
+ const copy=JSON.parse(JSON.stringify(value));
+ if(!copy.processing||typeof copy.processing!=='object')copy.processing={};
+ const hadFilter=Object.prototype.hasOwnProperty.call(copy.processing,'diffuseFieldFilter');
+ if(stripMigration&&hadFilter){
+  delete copy.processing.diffuseFieldFilter;
+  const field=copy.processing.diffuseField;
+  if(field&&typeof field==='object'&&field.state!=='publisher-equalized'){
+   field.preparation='none';
+   delete field.method;
+  }
+ }
+ if(copy.processing.diffuseField===undefined){
+  copy.processing.diffuseField={state:'unverified',preparation:'none',perEar:true};
+ }else if(copy.processing.diffuseField&&typeof copy.processing.diffuseField==='object'&&
+  (copy.processing.diffuseField.method===null||copy.processing.diffuseField.method===undefined)){
+  delete copy.processing.diffuseField.method;
+ }
+ return canonical(copy);
+}
+function sameManifest(existing,incoming){
+ if(incoming.processing&&Object.prototype.hasOwnProperty.call(incoming.processing,'diffuseFieldFilter')){
+  return JSON.stringify(canonical(existing))===JSON.stringify(canonical(incoming));
+ }
+ return JSON.stringify(comparableLegacyManifest(existing,true))===JSON.stringify(comparableLegacyManifest(incoming,false));
+}
 function install(store,payload){const files=validate(payload),id=payload.manifest.subjectId,target=rootFor(store,id);fs.mkdirSync(store,{recursive:true});
- if(fs.existsSync(target)){const old=readPayload(store,id);if(JSON.stringify(old.manifest)!==JSON.stringify(payload.manifest)||JSON.stringify(old.assessment)!==JSON.stringify(payload.assessment)||JSON.stringify(old.files)!==JSON.stringify(payload.files))throw new Error('同 ID 档案内容不同，未覆盖现有档案');return info(store,id);}
+ if(fs.existsSync(target)){const old=readPayload(store,id);if(!sameManifest(old.manifest,payload.manifest)||JSON.stringify(old.assessment)!==JSON.stringify(payload.assessment)||JSON.stringify(old.files)!==JSON.stringify(payload.files))throw new Error('同 ID 档案内容不同，未覆盖现有档案');ensureDiffuseField(path.join(target,'hrtf-set.json'));return info(store,id);}
  const temp=fs.mkdtempSync(path.join(store,'archive-'));try{for(const [name,b] of files)fs.writeFileSync(path.join(temp,name),b);
  fs.writeFileSync(path.join(temp,'hrtf-set.json'),JSON.stringify(payload.manifest,null,2));fs.writeFileSync(path.join(temp,'assessment.json'),JSON.stringify(payload.assessment));
+ ensureDiffuseField(path.join(temp,'hrtf-set.json'));
  fs.writeFileSync(path.join(temp,'profile-info.json'),JSON.stringify({name:payload.name,createdAt:validDate(payload.createdAt)||validDate(payload.assessment?.createdAt)||new Date().toISOString(),createdAtSource:payload.createdAtSource==='file'?'file':'recorded'},null,2));fs.renameSync(temp,target);
  }finally{if(fs.existsSync(temp))fs.rmSync(temp,{recursive:true,force:true});}return info(store,id);}
 function exportArchive(store,id,directory){if(typeof directory!=='string'||!path.isAbsolute(directory)||!fs.statSync(directory).isDirectory())throw new Error('请选择导出目录');

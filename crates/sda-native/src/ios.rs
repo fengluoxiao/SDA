@@ -158,6 +158,19 @@ pub unsafe extern "C" fn sda_ios_validate_hrtf(path: *const c_char) -> *mut c_ch
         Ok(json!({"validated":true}))
     })
 }
+/// Prepare and persist diffuse-field coefficients while importing a personal
+/// HRTF. Playback subsequently only reads and applies the stored coefficients.
+#[no_mangle]
+pub unsafe extern "C" fn sda_ios_prepare_hrtf_diffuse_field(
+    path: *const c_char,
+) -> *mut c_char {
+    guarded(|| {
+        NativeHrtfSetFacade::write_precomputed_diffuse_field_filter(std::path::Path::new(
+            unsafe { text(path)? },
+        ))?;
+        Ok(json!({"prepared":true}))
+    })
+}
 #[no_mangle]
 pub unsafe extern "C" fn sda_ios_create(
     config: *const c_char,
@@ -656,7 +669,7 @@ mod tests {
                 for gain in [1.0, 0.5011872, 0.25118864] {
                     let layout = CString::new("7.1.4").unwrap();
                     let mut error = std::ptr::null_mut();
-                    let update = unsafe { sda_ios_prepare_cues(cue_path.as_ptr(), layout.as_ptr(), gain, &mut error) };
+                    let update = unsafe { sda_ios_prepare_cues(cue_path.as_ptr(), layout.as_ptr(), gain, false, &mut error) };
                     assert!(!update.is_null(), "cue preparation failed");
                     unsafe { value(sda_ios_apply_cues(h, update)); sda_ios_free_cues(update); }
                 }
@@ -1194,9 +1207,20 @@ pub unsafe extern "C" fn sda_ios_sources_close(p: *mut std::ffi::c_void) {
 
 // Asset IO and FFT preparation intentionally require no playback handle/lock.
 #[no_mangle]
-pub unsafe extern "C" fn sda_ios_prepare_cues(path: *const c_char, layout: *const c_char, gain: f32, error: *mut *mut c_char) -> *mut std::ffi::c_void {
+pub unsafe extern "C" fn sda_ios_prepare_cues(
+    path: *const c_char,
+    layout: *const c_char,
+    gain: f32,
+    diffuse_field_tuning: bool,
+    error: *mut *mut c_char,
+) -> *mut std::ffi::c_void {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        sda_native_renderer::live_spatial_cues::PreparedCueUpdate::load(unsafe { text(path)? }, unsafe { text(layout)? }, gain)
+        sda_native_renderer::live_spatial_cues::PreparedCueUpdate::load_with_diffuse_field(
+            unsafe { text(path)? },
+            unsafe { text(layout)? },
+            gain,
+            diffuse_field_tuning,
+        )
     })).unwrap_or_else(|_| Err("cue preparation panic".into()));
     match result {
         Ok(update) => Box::into_raw(Box::new(Some(update))).cast(),
@@ -1204,9 +1228,22 @@ pub unsafe extern "C" fn sda_ios_prepare_cues(path: *const c_char, layout: *cons
     }
 }
 #[no_mangle]
-pub unsafe extern "C" fn sda_ios_prepare_reference(path: *const c_char, layout: *const c_char, id: *const c_char, gain: f32, error: *mut *mut c_char) -> *mut std::ffi::c_void {
+pub unsafe extern "C" fn sda_ios_prepare_reference(
+    path: *const c_char,
+    layout: *const c_char,
+    id: *const c_char,
+    gain: f32,
+    diffuse_field_tuning: bool,
+    error: *mut *mut c_char,
+) -> *mut std::ffi::c_void {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        sda_native_renderer::live_spatial_cues::PreparedCueUpdate::load_reference(unsafe { text(path)? }, unsafe { text(layout)? }, unsafe { text(id)? }, gain)
+        sda_native_renderer::live_spatial_cues::PreparedCueUpdate::load_reference_with_diffuse_field(
+            unsafe { text(path)? },
+            unsafe { text(layout)? },
+            unsafe { text(id)? },
+            gain,
+            diffuse_field_tuning,
+        )
     })).unwrap_or_else(|_| Err("reference-room preparation panic".into()));
     match result {
         Ok(update) => Box::into_raw(Box::new(Some(update))).cast(),

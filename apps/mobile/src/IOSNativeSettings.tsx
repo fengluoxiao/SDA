@@ -17,7 +17,7 @@ import renderingPresets from "../rendering-presets.json";
 import sharedRenderProfile from "../ios-experiments/active.json";
 import { isPresetSelected } from "./ios-ui-model";
 import { PLAYBACK_MODES, PLAYBACK_MODE_LABELS } from "../../web/src/playbackOrder";
-import { DIFFUSE_FIELD_DESCRIPTION, DIFFUSE_FIELD_LABEL, PER_SOURCE_DIFFUSE_FIELD_DESCRIPTION, PER_SOURCE_DIFFUSE_FIELD_LABEL, withDiffuseFieldTuning, withPerSourceDiffuseField } from "./listening-profile";
+import { DIFFUSE_FIELD_DESCRIPTION, DIFFUSE_FIELD_DETAIL, DIFFUSE_FIELD_LABEL, withDiffuseFieldTuning } from "./listening-profile";
 
 const hasView = (name: string) => !!(globalThis as any).expo?.getViewConfig?.("ExpoUI", name);
 export const hasNativeIOSSettings = !!swiftUI && ["HostView", "FormView", "SectionView", "ToggleView", "PickerView", "TextView", "Button", "HStackView", "VStackView"].every(hasView);
@@ -188,11 +188,6 @@ function NativeSettingsForm({ player: p, onClose }: { player: PlayerProps; onClo
     void p.setListeningProfile(withDiffuseFieldTuning(p.listeningProfile, enabled))
       .catch(error => Alert.alert("扩散场调音未应用", error instanceof Error ? error.message : String(error)));
   };
-  const setPerSourceDiffuseField = (enabled: boolean) => {
-    if (!p.setListeningProfile) return;
-    void p.setListeningProfile(withPerSourceDiffuseField(p.listeningProfile, enabled))
-      .catch(error => Alert.alert("逐声源扩散场未应用", error instanceof Error ? error.message : String(error)));
-  };
   return <Form modifiers={[
     // The header owns the only title; the Form contains settings rows only.
     tint(appTheme.accent),
@@ -224,11 +219,10 @@ function NativeSettingsForm({ player: p, onClose }: { player: PlayerProps; onClo
     <Section title="杜比全景声" footer={<Text>{JOC_SPARSE_DESCRIPTION}</Text>}>
       <Toggle label={JOC_SPARSE_LABEL} isOn={p.jocSparsePredictorRestart} onIsOnChange={p.setJocSparsePredictorRestart} modifiers={[tint(appTheme.accent), disabled(p.busy||p.authoredPlayback===true)]} />
     </Section>
-    <Section title="声音增强" footer={<Text>{`根据位置与可用余量调整空间细节，分离直达声与反射、保留声源宽高，并增强环境包围感。开启头部追踪后补偿转头响应延迟；仅对 SDA 共享渲染生效，可配合音量平衡。${DIFFUSE_FIELD_DESCRIPTION}${PER_SOURCE_DIFFUSE_FIELD_DESCRIPTION}`}</Text>}>
+    <Section title="声音增强" footer={<Text>{`根据位置与可用余量调整空间细节，分离直达声与反射、保留声源宽高，并增强环境包围感。开启头部追踪后补偿转头响应延迟；仅对 SDA 共享渲染生效，可配合音量平衡。${DIFFUSE_FIELD_DETAIL}。${DIFFUSE_FIELD_DESCRIPTION}`}</Text>}>
       <Button label="个人 HRTF · 头耳扫描" systemImage="person.crop.square" onPress={showPersonalHrtfSettings} modifiers={[disabled(audioDisabled)]} />
       <Button label="耳机与个人试听校准" systemImage="ear" onPress={() => showListeningCalibration(p)} modifiers={[disabled(audioDisabled || !p.setListeningProfile)]} />
       <Toggle label={DIFFUSE_FIELD_LABEL} isOn={p.listeningProfile?.diffuseFieldTuning === true} onIsOnChange={setDiffuseFieldTuning} modifiers={[tint(appTheme.accent), disabled(audioDisabled || !p.setListeningProfile)]} />
-      <Toggle label={`${PER_SOURCE_DIFFUSE_FIELD_LABEL}（需先开启完全扩散场调音）`} isOn={p.listeningProfile?.diffuseFieldTuning === true && p.listeningProfile?.perSourceDiffuseField === true} onIsOnChange={setPerSourceDiffuseField} modifiers={[tint(appTheme.accent), disabled(audioDisabled || !p.setListeningProfile || p.listeningProfile?.diffuseFieldTuning !== true)]} />
       <Toggle label="空间平衡" isOn={p.authoredPlayback?false:p.spatialEnhancementEnabled} onIsOnChange={p.setSpatialEnhancement} modifiers={[tint(appTheme.accent), disabled(audioDisabled)]} />
     </Section>
     <Section title="360RA／Audio Vivid" footer={<Text>360RA / Audio Vivid：12 声道交给系统，旁路 SDA 共享渲染。修改后下一次播放生效，不中断当前歌曲。关闭后恢复 SDA Spatial 空间渲染，并非普通立体声下混。</Text>}>

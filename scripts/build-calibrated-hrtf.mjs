@@ -973,6 +973,7 @@ const manifest = {
   completeSubject,
   subjectId,
   processing: {
+    ...sourceManifest.processing,
     dryTapLimit: DRY_TAPS,
     wetTapLimit: WET_TAPS,
     peakNormalized: false,

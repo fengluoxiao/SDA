@@ -831,7 +831,7 @@ mod platform {
                     });
                 }
             } else {
-                let _ = protocol::read_frames(&mut io::stdin().lock(), &commands);
+                let _ = protocol::read_frames(&mut io::stdin().lock(), &commands, &input_t);
             }
             stop();
         });
@@ -1512,7 +1512,7 @@ mod platform {
                     });
                 }
             } else {
-                let _ = protocol::read_frames(&mut io::stdin().lock(), &commands);
+                let _ = protocol::read_frames(&mut io::stdin().lock(), &commands, &input_t);
             }
             stop();
         });

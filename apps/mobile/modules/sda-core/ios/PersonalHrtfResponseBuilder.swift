@@ -139,7 +139,7 @@ final class PersonalHrtfResponseBuilder {
   let manifest: [String:Any] = ["schemaVersion":2,"calibrationVersion":0,"personalSofaVersion":1,"sampleRate":48000,"completeSubject":true,"subjectId":id,
    "source":source,
    "azimuthConvention":"positive left, degrees; elevation positive up",
-   "processing":["calibrated":false,"preserveMeasurements":true,"commonDelaySamples":s.commonShift,"delayApplied":true,"normalization":false,"roomResponse":false],"positions":positions]
+   "processing":["diffuseField":["state":"unverified","preparation":"none","method":NSNull(),"perEar":true],"calibrated":false,"preserveMeasurements":true,"commonDelaySamples":s.commonShift,"delayApplied":true,"normalization":false,"roomResponse":false],"positions":positions]
   // Keep the base64 payload at its planned size even when samples encode '/'.
   let json = try JSONSerialization.data(withJSONObject:["format":"sda-phrtf","version":1,"name":name,"assessment":NSNull(),"manifest":manifest,"files":files],options:[.sortedKeys,.withoutEscapingSlashes])
   try require(json.count <= 24*1024*1024,"个人响应档案展开尺寸超出上限")

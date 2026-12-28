@@ -2,8 +2,9 @@ import { useRef, useState } from "react";
 type Profile = { rear: number; height: number; bassDb: number; trebleDb: number; diffuseFieldTuning: boolean; perSourceDiffuseField: boolean };
 type NumericKey = "rear" | "height" | "bassDb" | "trebleDb";
 const defaults: Profile = { rear: 1, height: 1, bassDb: 0, trebleDb: 0, diffuseFieldTuning: false, perSourceDiffuseField: false };
-const perSourceLabel = "逐声源单独计算扩散场";
-const perSourceDescription = "从当前 HRTF 的全部实测方向按球面权重计算扩散场平均（HDF）功率，再按每个声道和音频对象的实时方向应用四段高频对比；每个频带最多 ±2 dB，球面加权平均为零，保留左右耳到达时间差、声级差、原有相位和运动轨迹。需先开启“使用完全扩散场调音”，关闭总开关时会自动关闭；不读取耳机型号，不分析歌曲、不创建缓存，也不增加打开等待。";
+const diffuseFieldDetail = "逐耳 HRTF 扩散场均衡（HDF/DTF）· 1/3 倍频程平滑与正则化 · 仅处理 HRTF，不分析歌曲、不创建缓存";
+const diffuseFieldDescription = "已由发布方完成扩散场均衡的 SADIE II 资产不会重复处理；逐耳校正不等同耳机 HpTF 或 .sdaheadphone 设备补偿。";
+const normalize = (value: Partial<Profile> | undefined): Profile => ({ ...defaults, ...value, perSourceDiffuseField: false });
 const rows: {key:NumericKey;label:string;min:number;max:number;step:number;description:string}[] = [
   {key:"rear",label:"后方辨识",min:.5,max:1.5,step:.1,description:"只调整原有细节，保留声源位置"},
   {key:"height",label:"上下辨识",min:.5,max:1.5,step:.1,description:"头顶和底部方向连续变化"},
@@ -14,13 +15,13 @@ export function ListeningProfilePanel({ calibrationDisabled = false, diffuseFiel
   calibrationDisabled?: boolean;
   diffuseFieldDisabled?: boolean;
 }) {
-  const [original,setOriginal] = useState(() => window.sdaDesktop?.getListeningProfile?.() ?? {...defaults});
+  const [original,setOriginal] = useState(() => normalize(window.sdaDesktop?.getListeningProfile?.() ?? defaults));
   const [candidate,setCandidate]=useState(original), draft=useRef(original);
   const [comparing,setComparing]=useState(false),[error,setError]=useState("");
   const serial=useRef(0);
   if(!window.sdaDesktop?.setListeningProfile)return null;
   const apply=async(value:Profile,compare=false)=>{
-    const profile={...value,perSourceDiffuseField:value.diffuseFieldTuning&&value.perSourceDiffuseField};
+    const profile={...value,perSourceDiffuseField:false};
     const token=++serial.current;
     try {
       if(!await window.sdaDesktop!.setListeningProfile!(profile))throw Error("试听设置未被接受");
@@ -28,37 +29,24 @@ export function ListeningProfilePanel({ calibrationDisabled = false, diffuseFiel
     }catch(e){if(token===serial.current)setError(String(e));}
   };
   const setDiffuseFieldTuning=(enabled:boolean)=>{
-    const next={...draft.current,diffuseFieldTuning:enabled,perSourceDiffuseField:enabled&&draft.current.perSourceDiffuseField};
+    const next={...draft.current,diffuseFieldTuning:enabled,perSourceDiffuseField:false};
     draft.current=next;setCandidate(next);
-    setOriginal(current=>({...current,diffuseFieldTuning:enabled,perSourceDiffuseField:enabled&&current.perSourceDiffuseField}));
-    void apply(next);
-  };
-  const setPerSourceDiffuseField=(enabled:boolean)=>{
-    const next={...draft.current,perSourceDiffuseField:draft.current.diffuseFieldTuning&&enabled};
-    draft.current=next;setCandidate(next);
-    setOriginal(current=>({...current,perSourceDiffuseField:current.diffuseFieldTuning&&enabled}));
+    setOriginal(current=>({...current,diffuseFieldTuning:enabled,perSourceDiffuseField:false}));
     void apply(next);
   };
   const resetCalibration=()=>{
-    const next={...defaults,diffuseFieldTuning:draft.current.diffuseFieldTuning,perSourceDiffuseField:draft.current.diffuseFieldTuning&&draft.current.perSourceDiffuseField};
+    const next={...defaults,diffuseFieldTuning:draft.current.diffuseFieldTuning,perSourceDiffuseField:false};
     draft.current=next;setCandidate(next);void apply(next);
   };
   return <>
   <fieldset className="settings-group" disabled={diffuseFieldDisabled}>
     <legend>通用调音</legend>
-    <label className="settings-switch" title="完整拟合 HE 1 官方手册第 54 页的 22 个扩散场参考点，应用指向理想扩散场零偏差线的固定反向修正，不复刻 HE 1 音色。不读取耳机型号或 .sdaheadphone，也不等同逐耳机校准。不设固定前级衰减，不分析歌曲或创建缓存。">
-      <span>使用完全扩散场调音 <small>完整 HE 1 参考曲线 · 通用预设</small></span>
+    <label className="settings-switch" title={`${diffuseFieldDetail}。${diffuseFieldDescription}`}>
+      <span>使用完全扩散场调音 <small>逐耳 HDF/DTF · 1/3 倍频程 · 无歌曲分析或缓存</small></span>
       <input type="checkbox" role="switch" checked={candidate.diffuseFieldTuning}
         onChange={e=>setDiffuseFieldTuning(e.target.checked)} />
     </label>
-    <p className="dim">依据 HE 1 官方手册第 54 页的完整 22 点扩散场参考偏差，反向修正到理想扩散场的零偏差参考线，不复刻 HE 1 的剩余音色，也不替代对当前耳机的个体测量；它会对任意耳机或扬声器的 SDA 输出使用同一组修正，并叠加在现有输出配置之后。文件混音参数和硬件监听旁路时不生效。</p>
-    <label className="settings-switch" style={{opacity:candidate.diffuseFieldTuning?1:.55}} title={perSourceDescription}>
-      <span>{perSourceLabel} <small>声道 + objects 方向相关频带对比 · 每频带最多 ±2 dB · 不改 ITD/ILD 与运动时序</small></span>
-      <input type="checkbox" role="switch" checked={candidate.perSourceDiffuseField}
-        disabled={!candidate.diffuseFieldTuning}
-        onChange={e=>setPerSourceDiffuseField(e.target.checked)} />
-    </label>
-    <p className="dim">{perSourceDescription}</p>
+    <p className="dim">{diffuseFieldDetail}。{diffuseFieldDescription}</p>
   </fieldset>
   <fieldset className="settings-group" disabled={calibrationDisabled}>
     <legend>耳机与个人试听校准</legend>

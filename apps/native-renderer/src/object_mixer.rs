@@ -1,8 +1,8 @@
 //! Parallel source-major excitation for continuous HRTF objects. All shared
 //! audio buses are reduced after joining; source clocks/history stay exclusive.
 use crate::{
-    bus_renderer, convolution, source_extent, vbap, Engine, ObjectActivitySnapshot, RouteGains,
-    Source, SourceKind, OBJECT_ACTIVITY_THRESHOLD, ROOM_SPEAKER_REFERENCE_GAIN,
+    Engine, OBJECT_ACTIVITY_THRESHOLD, ObjectActivitySnapshot, ROOM_SPEAKER_REFERENCE_GAIN,
+    RouteGains, Source, SourceKind, bus_renderer, convolution, source_extent, vbap,
 };
 use rayon::prelude::*;
 pub type Controls = (
@@ -51,9 +51,6 @@ pub struct Context<'a> {
     pub(crate) auxiliary_gains: &'a [f32; convolution::DEFAULT_PARTITION],
     pub(crate) temporal: crate::temporal_detail::Control<'a>,
     pub(crate) downmix_trims: &'a crate::dolby_trim_render::Timeline,
-    pub diffuse_field_bypass: bool,
-    pub diffuse_field_model: Option<&'a crate::diffuse_field_direction::Model>,
-    pub per_source_diffuse_field: bool,
 }
 #[derive(Clone, Copy, Default)]
 pub struct Frame {
@@ -212,8 +209,6 @@ fn mix_source(
         let at = ctx.start + offset as u64;
         let block_index = ctx.offset + offset;
         if source.remove_at.is_some_and(|remove_at| at >= remove_at) {
-            source.diffuse_field.disable_immediately();
-            source.diffuse_field_direction = None;
             Engine::record_fast_activity(source, at + 1, &mut buffer.activity);
             continue;
         }
@@ -225,7 +220,6 @@ fn mix_source(
                 source.suspended = false;
             }
         }
-        let mut update_diffuse_field_direction = block_index == 0;
         // Metadata follows the codec clock even when a source is
         // suspended; its next audible sample must use the current state.
         if source.kind == SourceKind::Object {
@@ -258,7 +252,6 @@ fn mix_source(
                     (motion_quantum - motion_phase) as u32,
                 );
                 buffer.route_updates = buffer.route_updates.saturating_add(1);
-                update_diffuse_field_direction = true;
             } else if changed {
                 Engine::set_source_route(
                     source,
@@ -289,19 +282,7 @@ fn mix_source(
                     0,
                 );
                 buffer.route_updates = buffer.route_updates.saturating_add(1);
-                update_diffuse_field_direction = true;
             }
-        }
-        if ctx.per_source_diffuse_field
-            && update_diffuse_field_direction
-            && !ctx.diffuse_field_bypass
-        {
-            Engine::set_source_diffuse_field_curve(
-                source,
-                ctx.diffuse_field_model,
-                vbap,
-                head_pose,
-            );
         }
         if let Some(event) = take_due(&mut source.gain_events, at) {
             source.target_gain = event.gain;
@@ -375,26 +356,12 @@ fn mix_source(
             && source.spatial_events.is_empty()
         {
             source.suspended = true;
-            source.diffuse_field.reset_history();
         }
         let dry_source = raw.unwrap_or(0.0)
             * source.availability
             * source.gain
             * if source.muted { 0.0 } else { 1.0 };
-        if ctx.diffuse_field_bypass
-            && (block_index == 0
-                || !source.diffuse_field.is_idle()
-                || source.diffuse_field_direction.is_some())
-        {
-            source.diffuse_field.disable_immediately();
-            source.diffuse_field_direction = None;
-        }
-        let source_sample = if ctx.diffuse_field_bypass {
-            dry_source
-        } else {
-            source.diffuse_field.process(dry_source)
-        };
-        let mut sample = source_sample * Engine::distance_gain(source);
+        let mut sample = dry_source * Engine::distance_gain(source);
         sample *= crate::dolby_trim_render::source_gain(ctx.downmix_trims, source, ctx.layout, at);
         sample *= ctx.spatial_layer.source_gain(source, at);
         sample = crate::auxiliary_balance::process_source_detail(

@@ -61,7 +61,16 @@ def main():
         for abi, machine in ABIS.items():
             data = (ROOT / f'apps/mobile/android/app/src/main/jniLibs/{abi}/libsda_native.so').read_bytes()
             assert struct.unpack_from('<H', data, 18)[0] == machine
-            for marker in [reference_algorithm.encode(),sha.encode(), algorithm.encode(), spatial_algorithm.encode(), policy.encode(), b'android-system-vulkan-compute-1.0', b'aaudio-callback', b'setDownmixTrims', b'fresh-complete-stereo-reference-v1', shader]: assert marker in data, abi
+            markers = [
+                reference_algorithm.encode(), sha.encode(), algorithm.encode(), spatial_algorithm.encode(),
+                policy.encode(), b'sda-hdf-dtf-v1',
+                b'Java_com_sda_nativebridge_SdaEngine_nativePrepareReferenceMonitor',
+                b'Java_com_sda_nativebridge_SdaEngine_nativePrepareSpatialCues',
+                b'Java_com_sda_nativebridge_SdaEngine_nativeSetListeningProfile',
+                b'android-system-vulkan-compute-1.0', b'aaudio-callback', b'setDownmixTrims',
+                b'fresh-complete-stereo-reference-v1', shader,
+            ]
+            for marker in markers: assert marker in data, abi
             info['nativeLibraries'][abi] = {'sha256': digest(data), 'allocatedSectionHashes': allocated_hashes(data)}
         text = json.dumps(info, indent=2) + chr(10)
         (ROOT / 'apps/mobile/android/app/src/main/assets/sda-build-info.json').write_text(text, encoding='utf-8')

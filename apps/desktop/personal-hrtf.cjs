@@ -2,6 +2,7 @@ const fs=require("node:fs");
 const path=require("node:path");
 const crypto=require("node:crypto");
 const {Worker}=require("node:worker_threads");
+const {ensure:ensureDiffuseField}=require("./personal-hrtf-diffuse-field.cjs");
 const PERSONAL_SET=/^hrtf-personal-[a-f0-9]{64}$/;
 const readText=(object,name)=>{
   const value=object?.attrs?.[name]?.value;
@@ -95,10 +96,11 @@ async function importSofa(sourcePath,store){
     });
     const manifest={schemaVersion:2,calibrationVersion:0,personalSofaVersion:1,sampleRate:48000,completeSubject:true,subjectId:`personal-${digest}`,
       source:{name:data.name,database:data.source,license:data.license,fileName:path.basename(sourcePath),sha256:sourceSha256,method:"imported-sofa",convention:"SimpleFreeFieldHRIR"},
-      azimuthConvention:"positive left, degrees; elevation positive up",processing:{calibrated:false,preserveMeasurements:true,commonDelaySamples:16,delayApplied:true,normalization:false,roomResponse:false},positions};
+      azimuthConvention:"positive left, degrees; elevation positive up",processing:{diffuseField:{state:"unverified",preparation:"none",method:null,perEar:true},calibrated:false,preserveMeasurements:true,commonDelaySamples:16,delayApplied:true,normalization:false,roomResponse:false},positions};
     fs.writeFileSync(path.join(staging,"hrtf-set.json"),JSON.stringify(manifest,null,2));
   fs.writeFileSync(path.join(staging,"profile-info.json"),JSON.stringify({createdAt:new Date().toISOString(),createdAtSource:"recorded"},null,2));
-    if(!fs.existsSync(target))fs.renameSync(staging,target);
+    if(!fs.existsSync(target)){ensureDiffuseField(path.join(staging,"hrtf-set.json"));fs.renameSync(staging,target);}
+    else ensureDiffuseField(path.join(target,"hrtf-set.json"));
   }finally{if(fs.existsSync(staging))fs.rmSync(staging,{recursive:true,force:true});}
   return {id:`personal-${digest}`,name:data.name,directions:data.directions.length,method:"imported-sofa"};
 }

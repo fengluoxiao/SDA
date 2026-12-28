@@ -5,6 +5,74 @@ import { fileURLToPath } from 'node:url';
 
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const hash=b=>createHash('sha256').update(b).digest('hex');
+const DIFFUSE_FIELD_METHOD='sda-hdf-dtf-v1';
+const DIFFUSE_FIELD_TAPS=257;
+const DIFFUSE_FIELD_SAMPLE_RATE=48000;
+const SHA256_HEX=/^[a-f0-9]{64}$/;
+// Staging recomputes the raw HRIR digest in Node and pins the approved
+// post-clarity digest; the package verifiers recompute both byte-for-byte.
+const MEASURED_RAW_SOURCE_SHA256={
+ 'hrtf/17':'4721705ffbca227d8294b994f11b3e38dc923a6c1ea6b7d248b2b7f6e4dd0aa6',
+ 'hrtf-dense/542':'ce147087bdb35cfe93dc8f3b6dea54cabd370acd171b37c304fce3fa913f1cec',
+};
+const MEASURED_PREPARED_SOURCE_SHA256={
+ 'hrtf/17':'3572027a39a4e5d092538e6c074840723cda479e8f07e75c8c65aebe6feaf2f4',
+ 'hrtf-dense/542':'abf00a8a2d58cba23bacfded991422d2bbca995e4ac5eff7784ae342b822d833',
+};
+export function validateDiffuseFieldFilter(manifest,{requireUnverified=true,expectedSampleRate=DIFFUSE_FIELD_SAMPLE_RATE}={}) {
+ const field=manifest.processing?.diffuseField;
+ const filter=manifest.processing?.diffuseFieldFilter;
+ const validState=requireUnverified
+  ? field?.state==='unverified'
+  : field?.state==='unverified' || field?.state==='not-equalized';
+ const validSampleRate=Number.isInteger(expectedSampleRate) && expectedSampleRate>0;
+ const validCoefficients=values=>Array.isArray(values) && values.length===DIFFUSE_FIELD_TAPS
+  && values.every(value=>typeof value==='number' && Number.isFinite(Math.fround(value)));
+ const validDigest=value=>typeof value==='string' && SHA256_HEX.test(value);
+ if(!validState || field?.preparation!==DIFFUSE_FIELD_METHOD
+  || field?.method!==DIFFUSE_FIELD_METHOD || field?.perEar!==true
+  || filter?.schemaVersion!==1 || filter?.method!==DIFFUSE_FIELD_METHOD
+  || !validSampleRate || filter?.sampleRate!==expectedSampleRate || manifest.sampleRate!==expectedSampleRate
+  || filter?.taps!==DIFFUSE_FIELD_TAPS
+  || !validCoefficients(filter?.left) || !validCoefficients(filter?.right)
+  || !validDigest(filter?.sourceSha256) || !validDigest(filter?.filterSha256))
+  throw Error('Measured response diffuse-field filter metadata mismatch');
+ const coefficients=Buffer.alloc(DIFFUSE_FIELD_TAPS*2*4);
+ for(const [ear,values] of [[0,filter.left],[1,filter.right]]) for(let i=0;i<DIFFUSE_FIELD_TAPS;i++)
+  coefficients.writeFloatLE(values[i],(ear*DIFFUSE_FIELD_TAPS+i)*4);
+ if(hash(Buffer.concat([Buffer.from(`${DIFFUSE_FIELD_METHOD}\0`),coefficients]))!==filter.filterSha256)
+  throw Error('Measured response diffuse-field filter hash mismatch');
+}
+export function preparedHrtfRawSourceSha256(manifest,source) {
+ const digest=createHash('sha256');
+ digest.update(Buffer.from('sda-hrtf-dfe-source-v1\0'));
+ const count=Buffer.alloc(8),azimuth=Buffer.alloc(8),elevation=Buffer.alloc(8),samples=Buffer.alloc(8);
+ count.writeBigUInt64LE(BigInt(manifest.positions.length));digest.update(count);
+ for(const position of manifest.positions) {
+  azimuth.writeDoubleLE(position.azimuth);elevation.writeDoubleLE(position.elevation);
+  digest.update(azimuth);digest.update(elevation);
+  for(const kind of ['dry','wet']) {
+   if(!safeAssetName(position[kind]))throw Error('Invalid response path or wet response');
+   const data=readFileSync(join(source,position[kind]));
+   if(data.length<8||data.length%8!==0)throw Error('Invalid packed stereo HRIR');
+   samples.writeBigUInt64LE(BigInt(data.length/4));digest.update(samples);digest.update(data);
+  }
+ }
+ return digest.digest('hex');
+}
+function safeAssetName(name) {
+ return typeof name==='string' && name.length>0 && basename(name)===name && !name.includes('\\') && !name.includes(':') && !name.includes('\0') && name!=='.' && name!=='..';
+}
+export function validateMeasuredDiffuseFieldSource(manifest,source) {
+ const key=`${basename(source)}/${manifest.positions.length}`;
+ const expectedRaw=MEASURED_RAW_SOURCE_SHA256[key],expectedPrepared=MEASURED_PREPARED_SOURCE_SHA256[key];
+ if(!expectedRaw||!expectedPrepared)throw Error(`Unknown measured diffuse-field source profile: ${key}`);
+ if(preparedHrtfRawSourceSha256(manifest,source)!==expectedRaw)
+  throw Error('Measured response source HRIRs do not match the approved diffuse-field source');
+ const filter=manifest.processing?.diffuseFieldFilter;
+ if(filter?.sourceSha256!==expectedPrepared)
+  throw Error('Measured response diffuse-field sourceSha256 mismatch');
+}
 export function activeExperiment() {
  const path=join(root,'apps/mobile/ios-experiments/active.json');
  if(!existsSync(path)) return null;
@@ -34,18 +102,19 @@ function validateFamily(source,active,dense) {
     || manifest.processing?.historicalInterpolation!==false || manifest.processing?.spatialCues!==false
     || manifest.processing?.frontEarIsolation!==false || manifest.processing?.mobileDirectOnly!==false)
     throw Error('Measured response policy mismatch');
+  validateDiffuseFieldFilter(manifest);
+  validateMeasuredDiffuseFieldSource(manifest,source);
  } else if(dense && (manifest.iosExperiment!==experiment.id || manifest.processing?.spatialCues!==true)) {
   throw Error('Experimental manifest mismatch');
  }
  if(dense) for(const key of ['historicalInterpolationMode','historicalInterpolation','spatialCueWindow','spatialCues','frontEarIsolation']) {
   if(experiment[key]!==undefined && manifest.processing?.[key]!==experiment[key]) throw Error(`Approved render policy mismatch: ${key}`);
  }
- const safe=name=>typeof name==='string' && basename(name)===name && !name.includes('\\') && !name.includes('..');
  const files=new Set(['hrtf-set.json']);
  const coordinates=new Set(manifest.positions.map(p=>`${p.azimuth}/${p.elevation}`));
  if(coordinates.size!==count) throw Error('Duplicate HRTF directions');
  for(const p of manifest.positions) for(const kind of ['dry','wet']) {
-  if(!safe(p[kind]) || p.wet!==p.dry) throw Error('Invalid response path or wet response');
+  if(!safeAssetName(p[kind]) || p.wet!==p.dry) throw Error('Invalid response path or wet response');
   const data=readFileSync(join(source,p[kind]));
   if(data.length!==4096 || hash(data)!==p.assets?.[kind]?.sha256) throw Error('Response hash mismatch');
   for(let i=0;i<data.length;i+=4) if(!Number.isFinite(data.readFloatLE(i))) throw Error('Non-finite HRTF response');

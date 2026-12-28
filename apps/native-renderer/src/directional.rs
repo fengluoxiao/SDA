@@ -626,6 +626,39 @@ impl ContinuousSource {
         }
         Ok(())
     }
+    /// Recompute the active object route from a new HRTF bank without
+    /// replacing its convolver. Live tuning switches must retain the overlap
+    /// and moving-object history just like a directional route update.
+    pub(crate) fn refresh_diffuse_field(
+        &mut self,
+        set: &crate::hrtf::NativeHrtfSet,
+    ) -> Result<(), String> {
+        if let Some((direction, layout, gains, amounts)) = self.pending.or(self.route) {
+            let (left, right) =
+                set.directional_dry_compact(direction, layout, gains, amounts)?;
+            if self.route.is_none() {
+                let filter = self.convolver.prepare_pair(&left, &right);
+                self.convolver.set_prepared_filter(filter);
+            } else {
+                self.convolver.transition_to_pair(
+                    &left,
+                    &right,
+                    crate::convolution::DIRECTIONAL_FILTER_TRANSITION_SAMPLES,
+                );
+            }
+            self.route = Some((direction, layout, gains, amounts));
+            self.route_age_blocks = 0;
+            self.pending = None;
+        }
+        if self.preparation.is_some() {
+            self.configure_preparation(set);
+            // The active and pending filters were just rebuilt from this exact
+            // set. Leave the worker ready for future motion without scheduling
+            // a duplicate transition for the same route.
+            self.pending = None;
+        }
+        Ok(())
+    }
     fn configure_preparation(&mut self, set: &crate::hrtf::NativeHrtfSet) {
         if let Some(previous) = &self.preparation { previous.cancel(); }
         // A new asset revision needs a new filter even when spatial metadata

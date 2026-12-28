@@ -28,22 +28,18 @@ test("legacy profiles remain readable with per-source processing off", () => {
   assert.deepEqual(read(legacyFour), defaults);
 });
 
-test("per-source processing is accepted only when full diffuse-field tuning is enabled", () => {
+test("retired per-source processing is accepted and normalized off", () => {
   assert.deepEqual(
     validate({ ...legacyFour, diffuseFieldTuning: true, perSourceDiffuseField: true }),
-    { ...legacyFour, diffuseFieldTuning: true, perSourceDiffuseField: true },
+    { ...legacyFour, diffuseFieldTuning: true, perSourceDiffuseField: false },
   );
-  assert.throws(
-    () => validate({ ...legacyFour, diffuseFieldTuning: false, perSourceDiffuseField: true }),
-    /逐声源扩散场需要先开启完全扩散场调音/,
-  );
-  assert.throws(
-    () => validate({ ...legacyFour, perSourceDiffuseField: true }),
-    /逐声源扩散场需要先开启完全扩散场调音/,
+  assert.deepEqual(
+    validate({ ...legacyFour, diffuseFieldTuning: false, perSourceDiffuseField: true }),
+    defaults,
   );
 });
 
-test("invalid types, unknown fields and illegal dependencies fall back safely on read", () => {
+test("invalid types and unknown fields fall back safely on read", () => {
   assert.throws(
     () => validate({ ...legacyFive, perSourceDiffuseField: "true" }),
     /试听参数无效/,
@@ -54,6 +50,6 @@ test("invalid types, unknown fields and illegal dependencies fall back safely on
   );
   assert.deepEqual(
     read({ ...legacyFour, diffuseFieldTuning: false, perSourceDiffuseField: true }),
-    defaults,
+    { ...defaults },
   );
 });

@@ -19,6 +19,33 @@ MARKERS += [b'SDA Spatial', b'space-glass-fullscreen']
 SOURCES += ['apps/mobile/rendering-presets.json', 'apps/mobile/ios-experiments/active.json']
 SOURCES += ['apps/mobile/src/retired-ai-cleanup.ts','apps/mobile/src/scene-frame-guard.ts','apps/mobile/src/SpaceFullscreenButton.tsx','apps/mobile/src/AndroidGlassSettingsButton.tsx','apps/mobile/modules/sda-core/android/src/main/java/app/sda/mobile/sda/SdaAndroidChromeModule.kt']
 SOURCES += ['apps/native-renderer/src/auxiliary_balance.rs','apps/native-renderer/src/directional_detail.rs','apps/native-renderer/src/true_peak_guard.rs']
+SOURCES += [
+    'apps/native-renderer/src/diffuse_field.rs',
+    'apps/native-renderer/src/direct_renderer.rs',
+    'apps/native-renderer/src/hrtf.rs',
+    'apps/native-renderer/src/live_spatial_cues.rs',
+    'apps/native-renderer/src/listening_profile.rs',
+    'apps/native-renderer/src/object_mixer.rs',
+    'apps/native-renderer/examples/prepare_diffuse_field_filter.rs',
+    'scripts/prepare-diffuse-field-filters.mjs',
+    'scripts/build-shared-hrtfhq.py',
+    'scripts/stage-shared-render-experiment.mjs',
+    'apps/mobile/src/listening-profile.ts',
+    'apps/mobile/src/listening-calibration.ts',
+    'crates/sda-native/src/lib.rs',
+]
+ANDROID_DIFFUSE_FIELD_SOURCES = [
+    'apps/mobile/modules/sda-core/android/src/main/java/app/sda/mobile/sda/SdaModule.kt',
+    'apps/mobile/modules/sda-core/android/src/main/java/com/sda/nativebridge/SdaEngine.kt',
+    'crates/sda-native/src/jni.rs',
+]
+IOS_DIFFUSE_FIELD_SOURCES = [
+    'apps/mobile/modules/sda-core/ios/PersonalHrtfStore.swift',
+    'apps/mobile/modules/sda-core/ios/PersonalHrtfResponseBuilder.swift',
+    'apps/mobile/modules/sda-core/ios/SdaPlayer.swift',
+    'apps/mobile/modules/sda-core/ios/SdaBridge.h',
+    'crates/sda-native/src/ios.rs',
+]
 IOS_GLASS_MARKERS = [b'space-fullscreen-controller', b'metadata-done-native-label', b'native-mini-player-content', b'mini-player-liquid-glass-backdrop']
 def main():
     platform, output = sys.argv[1], Path(sys.argv[2])
@@ -39,7 +66,7 @@ def main():
     assert info['referenceMonitorAlgorithm'] == 'genelec8351b-reference-room-v1'
     assert info['referenceMonitorUsesSongCache'] is False
     hashes = info['sourceHashes' if platform == 'Android' else 'sources']
-    verified_sources = SOURCES + (['apps/head-tracking-helper/src/orientation.rs', 'crates/sda-native/src/ios.rs', 'apps/mobile/modules/sda-core/ios/HeadphoneTracking.swift'] if platform == 'iOS' else [])
+    verified_sources = SOURCES + (IOS_DIFFUSE_FIELD_SOURCES + ['apps/head-tracking-helper/src/orientation.rs', 'apps/mobile/modules/sda-core/ios/HeadphoneTracking.swift'] if platform == 'iOS' else ANDROID_DIFFUSE_FIELD_SOURCES)
     for name in verified_sources:
         assert hashes[name] == hashlib.sha256((ROOT / name).read_bytes()).hexdigest(), name
     if platform == 'Android': assert info['androidVersionCode'] == config['android']['versionCode']

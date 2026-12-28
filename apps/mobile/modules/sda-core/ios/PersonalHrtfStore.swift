@@ -13,6 +13,16 @@ enum PersonalHrtfStore {
  private static func serialized<T>(_ operation: () throws -> T) rethrows -> T {
   lock.lock(); defer { lock.unlock() }; return try operation()
  }
+ struct Environment {
+  let root: () throws -> URL
+  let defaults: UserDefaults
+  let prepare: (String) throws -> Void
+ }
+ static let productionEnvironment = Environment(
+  root: { try root() },
+  defaults: .standard,
+  prepare: { try prepareNative($0) }
+ )
  private static let launchCleanup: Void = {
   PersonalHeadScanController.discardAbandonedScans()
   guard let directory = try? root() else { return }
@@ -21,7 +31,14 @@ enum PersonalHrtfStore {
    if item.lastPathComponent != selected { try? FileManager.default.removeItem(at:item) }
   }
  }()
- static func prepareForLaunch() { serialized { _ = launchCleanup } }
+ static func prepareForLaunch() {
+  serialized {
+   _ = launchCleanup
+   // Legacy personal profiles are migrated before a playback request can
+   // reach selectedPath(). Opening a song must not synchronously design FIRs.
+   _ = try? selectedPathUnlocked(environment: productionEnvironment)
+  }
+ }
  static let key = "sda.personalHrtf"
  static let maxArchive = 16 * 1024 * 1024
  static let maxJSON = 24 * 1024 * 1024
@@ -36,12 +53,40 @@ enum PersonalHrtfStore {
  }
  static func selectedPath() throws -> String? { try serialized {
   _ = launchCleanup
-  guard let id = UserDefaults.standard.string(forKey:key) else { return nil }
-  try require(id.range(of:"^personal-[a-f0-9]{64}$",options:.regularExpression) != nil,"个人档案 ID 无效，请恢复默认")
-  let path = try root().appendingPathComponent(id).appendingPathComponent("hrtf-set.json")
-  try require(FileManager.default.fileExists(atPath:path.path),"个人档案缺失，请重新导入或恢复默认")
-  return path.path
+  return try selectedPathUnlocked(environment: productionEnvironment)
  } }
+ static func selectedPath(environment: Environment) throws -> String? { try serialized {
+  try selectedPathUnlocked(environment: environment)
+ } }
+ private static func selectedPathUnlocked(environment: Environment) throws -> String? {
+  guard let id = environment.defaults.string(forKey:key) else { return nil }
+  try require(id.range(of:"^personal-[a-f0-9]{64}$",options:.regularExpression) != nil,"个人档案 ID 无效，请恢复默认")
+  let path = try environment.root().appendingPathComponent(id).appendingPathComponent("hrtf-set.json")
+  try require(FileManager.default.fileExists(atPath:path.path),"个人档案缺失，请重新导入或恢复默认")
+  try prepareSelectedProfileIfNeeded(path,environment:environment)
+  return path.path
+ }
+ private static func prepareSelectedProfileIfNeeded(_ path: URL,environment: Environment) throws {
+  let manifest = try JSONSerialization.jsonObject(with:Data(contentsOf:path)) as? [String:Any]
+  guard let manifest else { throw PersonalHrtfError.message("个人档案清单无效，请重新导入或恢复默认") }
+  let processing = manifest["processing"] as? [String:Any] ?? [:]
+  let source = manifest["source"] as? [String:Any]
+  if !requiresDiffuseFieldPreparation(processing:processing,source:source) { return }
+  try environment.prepare(path.path)
+  let prepared = try JSONSerialization.jsonObject(with:Data(contentsOf:path)) as? [String:Any]
+  let preparedProcessing = prepared?["processing"] as? [String:Any]
+  try require(preparedProcessing?["diffuseFieldFilter"] is [String:Any],"原生扩散场滤波准备未写入系数")
+ }
+ static func requiresDiffuseFieldPreparation(
+  processing: [String:Any],
+  source: [String:Any]?
+ ) -> Bool {
+  if processing["diffuseFieldFilter"] is [String:Any] { return false }
+  let field = processing["diffuseField"] as? [String:Any]
+  if field?["state"] as? String == "publisher-equalized" { return false }
+  if field == nil && (source?["name"] as? String)?.contains("SADIE II") == true { return false }
+  return true
+ }
  static func status() -> [String:Any] { serialized {
   do {
    guard let path = try selectedPath() else { return ["selected":false,"name":"SDA Spatial · 默认档案"] }
@@ -124,9 +169,19 @@ enum PersonalHrtfStore {
   try require(used.count == assets.count && sectors.count == 8 && low && high,"个人档案需要完整前后、上方及下方覆盖")
   let root = try root(), target = root.appendingPathComponent(id,isDirectory:true)
   let manifest = try JSONSerialization.data(withJSONObject:m,options:[.sortedKeys])
+  let hasDiffuseFieldFilter = (processing["diffuseFieldFilter"] as? [String:Any]) != nil
   if FileManager.default.fileExists(atPath:target.path) {
-   try require(try Data(contentsOf:target.appendingPathComponent("hrtf-set.json")) == manifest,"同 ID 档案内容不同")
+   let existing = try Data(contentsOf:target.appendingPathComponent("hrtf-set.json"))
+   try require(try manifestsMatch(existing:existing,incoming:manifest,incomingHasFilter:hasDiffuseFieldFilter),"同 ID 档案内容不同")
    for (name,bytes) in assets { try require(try Data(contentsOf:target.appendingPathComponent(name)) == bytes,"同 ID 响应不同") }
+   let stored = try JSONSerialization.jsonObject(with:existing) as? [String:Any]
+   let storedProcessing = stored?["processing"] as? [String:Any]
+   if requiresDiffuseFieldPreparation(
+    processing:storedProcessing ?? [:],
+    source:stored?["source"] as? [String:Any]
+   ) {
+    try prepareNative(target.appendingPathComponent("hrtf-set.json").path)
+   }
   } else {
    let enumerator = FileManager.default.enumerator(at:root,includingPropertiesForKeys:[.fileSizeKey])
    var stored = 0
@@ -137,13 +192,59 @@ enum PersonalHrtfStore {
    defer { try? FileManager.default.removeItem(at:stage) }
    for (name,bytes) in assets { try bytes.write(to:stage.appendingPathComponent(name),options:.atomic) }
    try manifest.write(to:stage.appendingPathComponent("hrtf-set.json"),options:.atomic)
-   try validateNative(stage.appendingPathComponent("hrtf-set.json").path)
+  if requiresDiffuseFieldPreparation(
+   processing:processing,
+   source:m["source"] as? [String:Any]
+  ) { try prepareNative(stage.appendingPathComponent("hrtf-set.json").path) }
    try FileManager.default.moveItem(at:stage,to:target)
   }
   try validateNative(target.appendingPathComponent("hrtf-set.json").path)
   UserDefaults.standard.set(id,forKey:key)
   return status()
  } }
+ static func manifestsMatch(existing: Data,incoming: Data,incomingHasFilter: Bool) throws -> Bool {
+  if existing == incoming { return true }
+  guard let old = try JSONSerialization.jsonObject(with:existing) as? [String:Any],
+   let next = try JSONSerialization.jsonObject(with:incoming) as? [String:Any] else { return false }
+  if incomingHasFilter {
+   return NSDictionary(dictionary:old).isEqual(to:next)
+  }
+  let oldLegacy = normalizeLegacyManifest(old,stripMigration:true)
+  let nextLegacy = normalizeLegacyManifest(next,stripMigration:false)
+  return NSDictionary(dictionary:oldLegacy).isEqual(to:nextLegacy)
+ }
+ private static func normalizeLegacyManifest(
+  _ source: [String:Any],
+  stripMigration: Bool
+ ) -> [String:Any] {
+  var manifest = source
+  var processing = manifest["processing"] as? [String:Any] ?? [:]
+  let hadFilter = processing["diffuseFieldFilter"] != nil
+  if stripMigration && hadFilter {
+   processing.removeValue(forKey:"diffuseFieldFilter")
+   if var field = processing["diffuseField"] as? [String:Any],
+    field["state"] as? String != "publisher-equalized" {
+    field["preparation"] = "none"
+    field.removeValue(forKey:"method")
+    processing["diffuseField"] = field
+   }
+  }
+  if processing["diffuseField"] == nil {
+   processing["diffuseField"] = ["state":"unverified","preparation":"none","perEar":true]
+  } else if var field = processing["diffuseField"] as? [String:Any],
+   field["method"] == nil || field["method"] is NSNull {
+   field.removeValue(forKey:"method")
+   processing["diffuseField"] = field
+  }
+  manifest["processing"] = processing
+  return manifest
+ }
+ private static func prepareNative(_ path: String) throws {
+  guard let result = sda_ios_prepare_hrtf_diffuse_field(path) else { throw PersonalHrtfError.message("原生扩散场滤波准备没有返回结果") }
+  defer { sda_ios_string_free(result) }
+  let reply = try JSONSerialization.jsonObject(with:Data(String(cString:result).utf8)) as? [String:Any]
+  try require(reply?["ok"] as? Bool == true,reply?["error"] as? String ?? "无法准备个人 HRTF 的扩散场系数")
+ }
  private static func validateNative(_ path: String) throws {
   guard let result = sda_ios_validate_hrtf(path) else { throw PersonalHrtfError.message("原生响应校验没有返回结果") }
   defer { sda_ios_string_free(result) }

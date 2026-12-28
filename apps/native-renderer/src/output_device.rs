@@ -84,182 +84,6 @@ pub const XM5_BANDS: [(f32, f32, f32); 3] = [
 ];
 pub const XM5_PREAMP_DB: f32 = -2.0;
 
-/// Fixed diffuse-field reference correction derived from the official HE 1
-/// manual's p.54 residual curve against the ideal diffuse-field reference.
-/// The manual's HE 1 residual is inverted here and fitted across all 22
-/// published 100 Hz–12.5 kHz third-octave points by a stable 12-section RBJ
-/// cascade. It is a generic reference preset, not a per-headphone measurement
-/// or calibration.
-pub const DIFFUSE_FIELD_REFERENCE_PREAMP_DB: f32 = 0.0;
-pub const DIFFUSE_FIELD_REFERENCE_BANDS: [(sda_headphone::Kind, f32, f32, f32); 12] = [
-    (sda_headphone::Kind::LowShelf, 121.83, 0.850, -2.492),
-    (sda_headphone::Kind::Peaking, 180.00, 0.701, -1.186),
-    (sda_headphone::Kind::Peaking, 431.27, 0.829, -1.391),
-    (sda_headphone::Kind::Peaking, 774.20, 1.250, 2.000),
-    (sda_headphone::Kind::Peaking, 1040.21, 1.250, -2.000),
-    (sda_headphone::Kind::Peaking, 1416.00, 1.250, 1.707),
-    (sda_headphone::Kind::Peaking, 2588.91, 1.200, 0.840),
-    (sda_headphone::Kind::Peaking, 3800.00, 0.600, 0.123),
-    (sda_headphone::Kind::Peaking, 5063.02, 1.250, 2.400),
-    (sda_headphone::Kind::Peaking, 6306.80, 1.250, -1.640),
-    (sda_headphone::Kind::Peaking, 8754.02, 1.250, 2.200),
-    (sda_headphone::Kind::Peaking, 14172.28, 0.550, -1.150),
-];
-pub const DIFFUSE_FIELD_REFERENCE_STAGE_COUNT: usize = DIFFUSE_FIELD_REFERENCE_BANDS.len();
-
-fn diffuse_field_stages(rate: u32) -> Result<Vec<FixedBiquad>, String> {
-    DIFFUSE_FIELD_REFERENCE_BANDS
-        .iter()
-        .map(|&(kind, frequency_hz, q, gain_db)| {
-            FixedBiquad::new(rate, frequency_hz, q, gain_db, kind)
-        })
-        .collect()
-}
-
-fn diffuse_field_array(
-    rate: u32,
-) -> Result<[FixedBiquad; DIFFUSE_FIELD_REFERENCE_STAGE_COUNT], String> {
-    DIFFUSE_FIELD_REFERENCE_BANDS
-        .iter()
-        .map(|&(kind, frequency_hz, q, gain_db)| {
-            FixedBiquad::new(rate, frequency_hz, q, gain_db, kind)
-        })
-        .collect::<Result<Vec<_>, _>>()?
-        .try_into()
-        .map_err(|_| "invalid diffuse-field stage count".into())
-}
-
-pub(crate) fn supports_diffuse_field(rate: u32) -> bool {
-    rate > 0
-        && DIFFUSE_FIELD_REFERENCE_BANDS
-            .iter()
-            .all(|&(_, frequency_hz, _, _)| f64::from(frequency_hz) < f64::from(rate) * 0.5)
-}
-
-/// Independent fixed diffuse-field filter for one bed channel or object.
-///
-/// The filter runs only while enabled or ramping, so the default off state
-/// pays no per-source biquad cost. The 50 ms dry/wet ramp is owned here;
-/// callers only supply the source-rate PCM and a boolean target.
-pub(crate) struct MonoProcessor {
-    filters: Option<[FixedBiquad; DIFFUSE_FIELD_REFERENCE_STAGE_COUNT]>,
-    direction: crate::diffuse_field_direction::Processor,
-    rate: u32,
-    mix: f32,
-    target: bool,
-}
-
-impl Default for MonoProcessor {
-    fn default() -> Self {
-        Self {
-            filters: None,
-            direction: Default::default(),
-            rate: 0,
-            mix: 0.0,
-            target: false,
-        }
-    }
-}
-
-impl MonoProcessor {
-    pub(crate) fn prepare(&mut self, rate: u32, target: bool) -> Result<(), String> {
-        if !target {
-            self.direction.set_curve(None);
-        }
-        // The default off state is allocation-free. A source that has never
-        // been enabled does not need coefficient setup just because a render
-        // block is prepared.
-        if !target && self.filters.is_none() {
-            self.direction.disable_immediately();
-            self.rate = rate;
-            self.mix = 0.0;
-            self.target = false;
-            return Ok(());
-        }
-        if self.filters.is_none() || self.rate != rate {
-            self.filters = Some(diffuse_field_array(rate)?);
-            self.rate = rate;
-            self.mix = if target { 1.0 } else { 0.0 };
-        }
-        self.direction.prepare(rate)?;
-        self.target = target;
-        Ok(())
-    }
-
-    pub(crate) fn mix(&self) -> f32 {
-        self.mix.max(self.direction.mix())
-    }
-
-    pub(crate) fn is_idle(&self) -> bool {
-        self.mix == 0.0 && !self.target && self.direction.is_idle()
-    }
-
-    pub(crate) fn set_direction_curve(&mut self, curve: Option<[f32; 4]>) {
-        self.direction.set_curve(curve);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn direction_target_db(&self) -> Option<[f32; 4]> {
-        self.direction.target_db()
-    }
-
-    pub(crate) fn process(&mut self, input: f32) -> f32 {
-        let target = if self.target { 1.0 } else { 0.0 };
-        if self.mix == 0.0 && target == 0.0 && self.direction.is_idle() {
-            return input;
-        }
-        let mixed = if self.mix == 0.0 && target == 0.0 {
-            input
-        } else {
-            let Some(filters) = &mut self.filters else {
-                return self.direction.process(input);
-            };
-            let mut wet = f64::from(input);
-            for stage in filters {
-                wet = stage.process(wet);
-            }
-            let current = self.mix;
-            if current != target {
-                let step = 1.0 / (self.rate.max(1) as f32 * 0.05);
-                self.mix = (current + (target - current).clamp(-step, step)).clamp(0.0, 1.0);
-                if self.mix == 0.0 {
-                    if let Some(filters) = &mut self.filters {
-                        for stage in filters {
-                            stage.z1 = 0.0;
-                            stage.z2 = 0.0;
-                        }
-                    }
-                }
-            }
-            input * (1.0 - current) + wet as f32 * current
-        };
-        self.direction.process(mixed)
-    }
-
-    pub(crate) fn disable_immediately(&mut self) {
-        self.target = false;
-        self.mix = 0.0;
-        self.direction.disable_immediately();
-        self.reset_history();
-    }
-
-    pub(crate) fn begin_fade_in(&mut self) {
-        self.target = true;
-        self.mix = 0.0;
-        self.reset_history();
-    }
-
-    pub(crate) fn reset_history(&mut self) {
-        if let Some(filters) = &mut self.filters {
-            for stage in filters {
-                stage.z1 = 0.0;
-                stage.z2 = 0.0;
-            }
-        }
-        self.direction.reset_history();
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[repr(u8)]
@@ -268,21 +92,17 @@ pub enum Profile {
     Reference = 0,
     #[serde(rename = "sony-wh1000xm5-broad-v1")]
     SonyWh1000Xm5 = 1,
-    #[serde(rename = "diffuse-field-reference-v1")]
-    DiffuseFieldReference = 3,
 }
 impl Profile {
     pub fn id(self) -> &'static str {
         match self {
             Self::Reference => "reference",
             Self::SonyWh1000Xm5 => "sony-wh1000xm5-broad-v1",
-            Self::DiffuseFieldReference => "diffuse-field-reference-v1",
         }
     }
     pub fn from_code(code: u8) -> Self {
         match code {
             1 => Self::SonyWh1000Xm5,
-            3 => Self::DiffuseFieldReference,
             _ => Self::Reference,
         }
     }
@@ -324,7 +144,6 @@ impl Bank {
                     FixedBiquad::new(rate, f2, q2, g2, sda_headphone::Kind::Peaking)?,
                 ]
             }
-            Profile::DiffuseFieldReference => diffuse_field_stages(rate)?,
         };
         let filters = if stages.is_empty() {
             None
@@ -340,9 +159,6 @@ impl Bank {
             gain: match profile {
                 Profile::Reference => 1.0,
                 Profile::SonyWh1000Xm5 => 10.0_f64.powf(f64::from(XM5_PREAMP_DB) / 20.0),
-                Profile::DiffuseFieldReference => {
-                    10.0_f64.powf(f64::from(DIFFUSE_FIELD_REFERENCE_PREAMP_DB) / 20.0)
-                }
             },
         })
     }
@@ -460,26 +276,6 @@ impl Processor {
         let bank = Bank::new(profile, self.rate)?;
         self.install(bank, immediate);
         Ok(())
-    }
-    /// Reverse an in-progress crossfade without moving backwards through the
-    /// already-applied weights. Swapping the two banks and reflecting the
-    /// frame counter preserves the exact output mix and both filter histories
-    /// at the reversal sample.
-    pub(crate) fn reverse_transition(&mut self) -> bool {
-        let Some(next) = self.next.take() else {
-            return false;
-        };
-        self.queued = None;
-        if self.frame == 0 {
-            // No sample has used the pending bank yet. Dropping it is both
-            // exact and avoids representing a reversal as frame == fade.
-            self.next = None;
-            return true;
-        }
-        let previous = std::mem::replace(&mut self.current, next);
-        self.next = Some(previous);
-        self.frame = self.fade.saturating_sub(self.frame);
-        true
     }
     pub(crate) fn install(&mut self, bank: Bank, immediate: bool) {
         if self.target_bank().id == bank.id {
@@ -690,218 +486,5 @@ mod tests {
                 "fixed EQ exceeds reserved headroom at {f}Hz"
             );
         }
-    }
-    #[test]
-    fn diffuse_field_reference_is_a_generic_fixed_transfer_without_preamp_attenuation() {
-        for rate in [44100, 48000, 96000] {
-            let bank = Bank::new(Profile::DiffuseFieldReference, rate).unwrap();
-            assert_eq!(
-                bank.filters.as_ref().unwrap()[0].len(),
-                DIFFUSE_FIELD_REFERENCE_STAGE_COUNT
-            );
-            assert_eq!(bank.gain, 1.0);
-            let filters = bank.filters.unwrap();
-            let response_at = |f: f64| {
-                let response = filters[0].iter().fold([f64::from(bank.gain), 0.0], |a, s| {
-                    let b = s.frequency_response(rate, f);
-                    [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]]
-                });
-                assert_eq!(
-                    response,
-                    filters[1].iter().fold([f64::from(bank.gain), 0.0], |a, s| {
-                        let b = s.frequency_response(rate, f);
-                        [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]]
-                    })
-                );
-                response
-            };
-            let mut minimum = f64::INFINITY;
-            let mut maximum = f64::NEG_INFINITY;
-            for i in 1..(rate / 2) {
-                let response = response_at(i as f64);
-                let db = 20.0 * response[0].hypot(response[1]).log10();
-                minimum = minimum.min(db);
-                maximum = maximum.max(db);
-            }
-            assert!(
-                (-3.0..=-2.5).contains(&minimum),
-                "diffuse-field reference full-band minimum changed at {rate}: {minimum} dB"
-            );
-            assert!(
-                (1.8..=2.2).contains(&maximum),
-                "diffuse-field reference peak changed at {rate}: {maximum} dB"
-            );
-            for (hz, expected_db, tolerance) in [
-                (40., -2.683, 0.12),
-                (1000., 0.073, 0.12),
-                (8000., 1.363, 0.15),
-                (20000., -0.365, 0.35),
-            ] {
-                let response = response_at(hz);
-                let actual_db = 20.0 * response[0].hypot(response[1]).log10();
-                assert!(
-                    (actual_db - expected_db).abs() < tolerance,
-                    "rate={rate} hz={hz} expected={expected_db} actual={actual_db}"
-                );
-            }
-        }
-    }
-    #[test]
-    fn diffuse_field_reference_fits_all_published_he1_points() {
-        let rate = 48000;
-        let bank = Bank::new(Profile::DiffuseFieldReference, rate).unwrap();
-        let filters = bank.filters.as_ref().unwrap();
-        let response_db = |f: f64| {
-            let response = filters[0].iter().fold([f64::from(bank.gain), 0.0], |a, s| {
-                let b = s.frequency_response(rate, f);
-                [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]]
-            });
-            20.0 * response[0].hypot(response[1]).log10()
-        };
-        let targets = [
-            (100.0, -2.76),
-            (125.0, -2.24),
-            (160.0, -1.69),
-            (200.0, -1.69),
-            (250.0, -1.69),
-            (315.0, -1.26),
-            (400.0, -1.69),
-            (500.0, -0.62),
-            (630.0, -0.26),
-            (800.0, 0.84),
-            (1000.0, -0.26),
-            (1250.0, 0.84),
-            (1600.0, 1.39),
-            (2000.0, 1.39),
-            (2500.0, 1.67),
-            (3150.0, 1.67),
-            (4000.0, 1.67),
-            (5000.0, 2.28),
-            (6300.0, 0.90),
-            (8000.0, 1.56),
-            (10000.0, 0.90),
-            (12500.0, -0.62),
-        ];
-        let errors = targets
-            .into_iter()
-            .map(|(hz, target)| response_db(hz) - target)
-            .collect::<Vec<_>>();
-        let rms =
-            (errors.iter().map(|error| error * error).sum::<f64>() / errors.len() as f64).sqrt();
-        let maximum = errors.iter().map(|error| error.abs()).fold(0.0, f64::max);
-        assert!(
-            rms < 0.23,
-            "diffuse-field reference left the full HE 1 curve: RMS={rms} dB"
-        );
-        assert!(
-            maximum < 0.38,
-            "diffuse-field reference left a HE 1 point: max={maximum} dB"
-        );
-    }
-    #[test]
-    fn diffuse_field_reference_can_be_enabled_and_disabled_without_changing_the_ear_delay() {
-        let mut p = Processor::new(48000);
-        p.set(Profile::SonyWh1000Xm5, true).unwrap();
-        p.set(Profile::DiffuseFieldReference, false).unwrap();
-        for _ in 0..3000 {
-            let out = p.process([0.01, 0.01]);
-            assert_eq!(out[0], out[1]);
-        }
-        assert_eq!(p.current(), Profile::DiffuseFieldReference);
-        p.set(Profile::SonyWh1000Xm5, false).unwrap();
-        for _ in 0..3000 {
-            let out = p.process([0.01, 0.01]);
-            assert_eq!(out[0], out[1]);
-        }
-        assert_eq!(p.current(), Profile::SonyWh1000Xm5);
-    }
-    #[test]
-    fn diffuse_field_transition_reversal_is_sample_continuous_and_ends_at_the_reversed_target() {
-        let mut untouched = Processor::new(48_000);
-        let mut reference = Processor::new(48_000);
-        untouched.set(Profile::DiffuseFieldReference, true).unwrap();
-        reference.set(Profile::DiffuseFieldReference, true).unwrap();
-        untouched.set(Profile::Reference, false).unwrap();
-        assert!(untouched.reverse_transition());
-        assert_eq!(untouched.current(), Profile::DiffuseFieldReference);
-        assert_eq!(untouched.target(), Profile::DiffuseFieldReference);
-        assert_eq!(
-            untouched.process([0.073, -0.041]),
-            reference.process([0.073, -0.041]),
-            "zero-sample reversal changed the active bank"
-        );
-
-        let mut reversed = Processor::new(48000);
-        let mut forward = Processor::new(48000);
-        reversed.set(Profile::DiffuseFieldReference, true).unwrap();
-        forward.set(Profile::DiffuseFieldReference, true).unwrap();
-        reversed.set(Profile::Reference, false).unwrap();
-        forward.set(Profile::Reference, false).unwrap();
-        for i in 0..123 {
-            let input = [
-                (i as f32 * 0.031).sin() * 0.1,
-                (i as f32 * 0.047).cos() * 0.08,
-            ];
-            assert_eq!(reversed.process(input), forward.process(input));
-        }
-        assert!(reversed.reverse_transition());
-        let input = [0.073, -0.041];
-        assert_eq!(
-            reversed.process(input),
-            forward.process(input),
-            "reversal changed the output blend or filter history at the transition sample"
-        );
-        for i in 0..3000 {
-            let input = [(i as f32 * 0.019).sin() * 0.05; 2];
-            reversed.process(input);
-            forward.process(input);
-        }
-        assert_eq!(reversed.current(), Profile::DiffuseFieldReference);
-        assert_eq!(reversed.target(), Profile::DiffuseFieldReference);
-        assert_eq!(forward.current(), Profile::Reference);
-        assert_eq!(forward.target(), Profile::Reference);
-    }
-    #[test]
-    fn mono_processor_is_lazy_when_off_and_clears_history_after_fading_out() {
-        assert!(supports_diffuse_field(44_100));
-        assert!(supports_diffuse_field(48_000));
-        assert!(!supports_diffuse_field(22_050));
-        assert!(!supports_diffuse_field(0));
-
-        let mut off = MonoProcessor::default();
-        off.prepare(48_000, false).unwrap();
-        assert!(
-            off.filters.is_none(),
-            "disabled source allocated filter state"
-        );
-        assert_eq!(off.process(0.125), 0.125);
-        assert!(off.prepare(8_000, true).is_err());
-
-        let mut p = MonoProcessor::default();
-        p.prepare(48_000, true).unwrap();
-        assert_eq!(p.mix(), 1.0);
-        for i in 0..2048 {
-            p.process((i as f32 * 0.13).sin() * 0.1);
-        }
-        assert!(p
-            .filters
-            .as_ref()
-            .unwrap()
-            .iter()
-            .any(|stage| stage.z1 != 0.0 || stage.z2 != 0.0));
-        p.prepare(48_000, false).unwrap();
-        for _ in 0..2402 {
-            p.process(0.0);
-        }
-        assert_eq!(p.mix(), 0.0);
-        assert!(
-            p.filters
-                .as_ref()
-                .unwrap()
-                .iter()
-                .all(|stage| stage.z1 == 0.0 && stage.z2 == 0.0),
-            "disabled source retained stale filter history"
-        );
-        assert_eq!(p.process(0.25), 0.25);
     }
 }

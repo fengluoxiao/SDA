@@ -1,4 +1,5 @@
 const fs=require("node:fs"),path=require("node:path"),crypto=require("node:crypto");
+const {ensure:ensureDiffuseField}=require("./personal-hrtf-diffuse-field.cjs");
 
 const SUBJECT=/^(?:ku100|h(?:[3-9]|1[0-9]|20))$/;
 const safeAsset=name=>typeof name==="string"&&/^[A-Za-z0-9][A-Za-z0-9_.-]*\.f32$/.test(name);
@@ -32,15 +33,20 @@ async function generate(_parameters,assessment,store){
  const id=`personal-${digest}`,target=path.join(store,`hrtf-${id}`);
  fs.mkdirSync(store,{recursive:true});
  const name=`实测 HRTF 代理 · ${sourceManifest.source?.name??subject.toUpperCase()}`;
- if(fs.existsSync(path.join(target,"hrtf-set.json")))return {id,name,method:"bundled-measured-proxy"};
+ if(fs.existsSync(path.join(target,"hrtf-set.json"))){ensureDiffuseField(path.join(target,"hrtf-set.json"));return {id,name,method:"bundled-measured-proxy"};}
  const staging=fs.mkdtempSync(path.join(store,"measured-proxy-"));
  try{
   for(const file of files)fs.copyFileSync(path.join(sourceRoot,file),path.join(staging,file));
+  const declaredDiffuseField=sourceManifest.processing?.diffuseField;
+  const publisherEqualized=declaredDiffuseField?.state==="publisher-equalized"
+   ||(!declaredDiffuseField&&sourceManifest.source?.name?.includes("SADIE II"));
   const manifest={...sourceManifest,schemaVersion:2,measuredProxyVersion:1,calibrationVersion:0,subjectId:id,completeSubject:true,
    source:{...sourceManifest.source,name,method:"bundled-measured-proxy",referenceSubject:subject,measured:true,proxyForListener:true,
     description:"完整内置实测 HRIR/BRIR 的无改动代理；它是受试者匹配结果，不是听者耳朵的物理测量"},
-   processing:{...sourceManifest.processing,preserveSamples:true,normalization:false},positions:sourceManifest.positions};
+   processing:{...sourceManifest.processing,preserveSamples:true,normalization:false,
+    ...(publisherEqualized?{diffuseField:{state:"publisher-equalized",preparation:"none",method:"sadie-ii-two-stage-dfe",perEar:true}}:{})},positions:sourceManifest.positions};
   fs.writeFileSync(path.join(staging,"hrtf-set.json"),JSON.stringify(manifest,null,2));
+  ensureDiffuseField(path.join(staging,"hrtf-set.json"));
   fs.writeFileSync(path.join(staging,"profile-info.json"),JSON.stringify({createdAt:new Date().toISOString(),createdAtSource:"recorded"},null,2));
   fs.writeFileSync(path.join(staging,"assessment.json"),record);
   fs.renameSync(staging,target);

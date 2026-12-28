@@ -1,11 +1,20 @@
 use super::*;
 
 /// Desktop decoder hosts can consume file controls without routing PCM through JS.
-pub trait ControlExtension: Send + Sync { fn handle(&self, value: &serde_json::Value) -> bool; }
-static CONTROL_EXTENSION: std::sync::RwLock<Option<Arc<dyn ControlExtension>>> = std::sync::RwLock::new(None);
-pub fn install_control_extension(handler: Arc<dyn ControlExtension>) { *CONTROL_EXTENSION.write().expect("control extension lock") = Some(handler); }
-pub fn has_control_extension() -> bool { CONTROL_EXTENSION.read().expect("control extension lock").is_some() }
-
+pub trait ControlExtension: Send + Sync {
+    fn handle(&self, value: &serde_json::Value) -> bool;
+}
+static CONTROL_EXTENSION: std::sync::RwLock<Option<Arc<dyn ControlExtension>>> =
+    std::sync::RwLock::new(None);
+pub fn install_control_extension(handler: Arc<dyn ControlExtension>) {
+    *CONTROL_EXTENSION.write().expect("control extension lock") = Some(handler);
+}
+pub fn has_control_extension() -> bool {
+    CONTROL_EXTENSION
+        .read()
+        .expect("control extension lock")
+        .is_some()
+}
 
 fn apply_object_events(state: &mut Engine, events: Vec<NativeObjectEvent>) {
     for event in events {
@@ -45,13 +54,44 @@ fn handle_command(
     telemetry: &RuntimeTelemetry,
 ) -> bool {
     let _perf = crate::performance::span("native.command", command_name(&command), 1);
-    if state.authored.enabled && matches!(command_name(&command),"setHrtf"|"setReferenceMonitor"|"setCinema"|"setNearField"|"setSourceExtent"|"setObjectHrtf"|"setObjectRendering"|"setDirectionalHrtf"|"setStereoMode"|"setBinauralEq"|"clearHeadphoneCompensation"|"setMasterPreamp"|"setSpatialLayerGain"|"setComparisonGain"|"setSpeakerMutes"|"setMuted"|"setGain"|"setLfeMuted") {
-        write_event(&Event::Ack{command:command_name(&command),accepted:false,detail:Some("rendering is controlled by the current SDAR file")});return true;
+    if state.authored.enabled
+        && matches!(
+            command_name(&command),
+            "setHrtf"
+                | "setReferenceMonitor"
+                | "setCinema"
+                | "setNearField"
+                | "setSourceExtent"
+                | "setObjectHrtf"
+                | "setObjectRendering"
+                | "setDirectionalHrtf"
+                | "setStereoMode"
+                | "setBinauralEq"
+                | "clearHeadphoneCompensation"
+                | "setMasterPreamp"
+                | "setSpatialLayerGain"
+                | "setComparisonGain"
+                | "setSpeakerMutes"
+                | "setMuted"
+                | "setGain"
+                | "setLfeMuted"
+        )
+    {
+        write_event(&Event::Ack {
+            command: command_name(&command),
+            accepted: false,
+            detail: Some("rendering is controlled by the current SDAR file"),
+        });
+        return true;
     }
     match command {
         Command::SetDownmixTrims { updates } => {
             let result = state.downmix_trims.queue(updates);
-            write_event(&Event::Ack {command:"setDownmixTrims", accepted:result.is_ok(), detail:result.as_ref().err().map(String::as_str)});
+            write_event(&Event::Ack {
+                command: "setDownmixTrims",
+                accepted: result.is_ok(),
+                detail: result.as_ref().err().map(String::as_str),
+            });
         }
         Command::SetPerformance { enabled, path } => {
             let result = crate::performance::configure(enabled, path);
@@ -117,11 +157,7 @@ fn handle_command(
                     .then_some("device format is fixed for this sidecar instance"),
             });
         }
-        Command::AddSource {
-            id,
-            at,
-            bed_label,
-        } => {
+        Command::AddSource { id, at, bed_label } => {
             if state.sources.len() >= MAX_SOURCES && !state.sources.contains_key(&id) {
                 write_event(&Event::Ack {
                     command: "addSource",
@@ -143,7 +179,12 @@ fn handle_command(
                 } else {
                     Vec::new()
                 };
-                let authored_position=state.authored.bed_positions.iter().find(|channel|channel.id==source_id).map(|channel|channel.position);
+                let authored_position = state
+                    .authored
+                    .bed_positions
+                    .iter()
+                    .find(|channel| channel.id == source_id)
+                    .map(|channel| channel.position);
                 let bed_route = (!is_object).then(|| {
                     bed_route_custom(
                         bed_label.as_deref().unwrap_or(""),
@@ -153,16 +194,20 @@ fn handle_command(
                     )
                 });
                 if let Some(existing) = state.sources.get_mut(&source_id) {
-                    let expired = existing
-                        .remove_at
-                        .is_some_and(|remove_at| remove_at <= sample_pos);
                     existing.remove_at = None;
-                    if expired {
-                        existing.diffuse_field.disable_immediately();
-                    }
-                    if !is_object && at.is_some_and(|at| at > sample_pos) && existing.bed_label != bed_label {
-                        existing.bed_events.insert(at.unwrap(), bed_label.clone().unwrap_or_else(|| "Bed_0".into()));
-                        write_event(&Event::Ack { command: "addSource", accepted: true, detail: None });
+                    if !is_object
+                        && at.is_some_and(|at| at > sample_pos)
+                        && existing.bed_label != bed_label
+                    {
+                        existing.bed_events.insert(
+                            at.unwrap(),
+                            bed_label.clone().unwrap_or_else(|| "Bed_0".into()),
+                        );
+                        write_event(&Event::Ack {
+                            command: "addSource",
+                            accepted: true,
+                            detail: None,
+                        });
                         return true;
                     }
                 }
@@ -177,9 +222,19 @@ fn handle_command(
                     SourceKind::Bed
                 };
                 source.object_id = object_id;
-                source.authored_bed_position=authored_position;
-                if state.authored.enabled {source.muted=state.authored.muted_sources.contains(&source_id);
-                    if let Some(channel)=state.authored.bed_positions.iter().find(|ch|ch.id==source_id){source.gain=cinema::db(channel.gain_db);source.target_gain=source.gain;source.ramp_remaining=0;}
+                source.authored_bed_position = authored_position;
+                if state.authored.enabled {
+                    source.muted = state.authored.muted_sources.contains(&source_id);
+                    if let Some(channel) = state
+                        .authored
+                        .bed_positions
+                        .iter()
+                        .find(|ch| ch.id == source_id)
+                    {
+                        source.gain = cinema::db(channel.gain_db);
+                        source.target_gain = source.gain;
+                        source.ramp_remaining = 0;
+                    }
                 }
                 source.bed_label =
                     (!is_object).then(|| bed_label.unwrap_or_else(|| "Bed_0".into()));
@@ -188,8 +243,8 @@ fn handle_command(
                 // gate until its first PCM block proves activity, otherwise
                 // object sources start muted forever (activity only renews
                 // while a block actually renders).
-                source.activity_until = sample_pos
-                    + (state.output_sample_rate as f64 * 0.2).round() as u64;
+                source.activity_until =
+                    sample_pos + (state.output_sample_rate as f64 * 0.2).round() as u64;
                 if is_object {
                     for event in pending {
                         apply_object_event(source, sample_pos, event);
@@ -255,8 +310,17 @@ fn handle_command(
             ingest_pcm(state, &id, start, samples);
         }
         Command::HeadPose { orientation } => {
-            let accepted=state.accept_head_pose(orientation,std::time::Instant::now(),0.0,fifo.available_read());
-            write_event(&Event::Ack{command:"headPose",accepted,detail:(!accepted).then_some("invalid quaternion")});
+            let accepted = state.accept_head_pose(
+                orientation,
+                std::time::Instant::now(),
+                0.0,
+                fifo.available_read(),
+            );
+            write_event(&Event::Ack {
+                command: "headPose",
+                accepted,
+                detail: (!accepted).then_some("invalid quaternion"),
+            });
         }
         Command::SetHrtf { set, wet_weight } => {
             let personal = set.strip_prefix("hrtf-personal-").is_some_and(|id| {
@@ -353,11 +417,19 @@ fn handle_command(
         }
         Command::SetBinauralEnabled { enabled } => {
             state.set_binaural_enabled(enabled);
-            write_event(&Event::Ack { command: "setBinauralEnabled", accepted: true, detail: None });
+            write_event(&Event::Ack {
+                command: "setBinauralEnabled",
+                accepted: true,
+                detail: None,
+            });
         }
         Command::SetObjectRendering { enabled } => {
             let result = state.set_object_rendering(enabled);
-            write_event(&Event::Ack { command: "setObjectRendering", accepted: result.is_ok(), detail: result.as_ref().err().map(String::as_str) });
+            write_event(&Event::Ack {
+                command: "setObjectRendering",
+                accepted: result.is_ok(),
+                detail: result.as_ref().err().map(String::as_str),
+            });
         }
         Command::SetDirectionalHrtf { enabled } => {
             state.set_directional_hrtf(enabled);
@@ -408,7 +480,10 @@ fn handle_command(
             });
         }
         Command::SetCinema { settings, profile } => {
-            let result = profile.as_deref().map(cinema::RoomProfile::load).transpose()
+            let result = profile
+                .as_deref()
+                .map(cinema::RoomProfile::load)
+                .transpose()
                 .and_then(|room| state.configure_room(settings, room.map(Arc::new)));
             write_event(&Event::Ack {
                 command: "setCinema",
@@ -600,35 +675,73 @@ fn handle_command(
             });
         }
         Command::ConfigureAuthoredScene { scene } => {
-            let result=state.configure_authored_scene(scene);
-            write_event(&Event::Ack {command:"configureAuthoredScene",accepted:result.is_ok(),detail:result.err().as_deref()});
+            let result = state.configure_authored_scene(scene);
+            write_event(&Event::Ack {
+                command: "configureAuthoredScene",
+                accepted: result.is_ok(),
+                detail: result.err().as_deref(),
+            });
         }
         Command::SetAuthoredProcessing { settings } => {
-            let result=state.configure_authored_processing(settings);
-            write_event(&Event::Ack {command:"setAuthoredProcessing",accepted:result.is_ok(),detail:result.err().as_deref()});
+            let result = state.configure_authored_processing(settings);
+            write_event(&Event::Ack {
+                command: "setAuthoredProcessing",
+                accepted: result.is_ok(),
+                detail: result.err().as_deref(),
+            });
         }
-        Command::SetReferenceMonitor { id, layout, set, gain } => {
-            let result = prepare_reference_monitor(&set, &layout, &id, gain)
-                .and_then(|update| state.apply_spatial_cue_update(update));
+        Command::SetReferenceMonitor {
+            id,
+            layout,
+            set,
+            gain,
+        } => {
+            let diffuse_field_tuning = state.listening.settings().diffuse_field_tuning;
+            let result = prepare_reference_monitor(
+                &set,
+                &layout,
+                &id,
+                gain,
+                diffuse_field_tuning,
+            )
+            .and_then(|update| state.apply_spatial_cue_update(update));
             telemetry.publish_rendering_state(state);
-            write_event(&Event::Ack { command: "setReferenceMonitor", accepted: result.is_ok(), detail: result.err().as_deref() });
+            write_event(&Event::Ack {
+                command: "setReferenceMonitor",
+                accepted: result.is_ok(),
+                detail: result.err().as_deref(),
+            });
         }
         Command::SetListeningProfile { settings } => {
             let result = state.set_listening_profile(settings);
-            write_event(&Event::Ack { command: "setListeningProfile", accepted: result.is_ok(), detail: result.err().as_deref() });
+            write_event(&Event::Ack {
+                command: "setListeningProfile",
+                accepted: result.is_ok(),
+                detail: result.err().as_deref(),
+            });
         }
         Command::SetSpatialEnhancement { enabled } => {
             let result = state.set_spatial_enhancement(enabled);
-            write_event(&Event::Ack { command: "setSpatialEnhancement", accepted: result.is_ok(), detail: result.err().as_deref() });
+            write_event(&Event::Ack {
+                command: "setSpatialEnhancement",
+                accepted: result.is_ok(),
+                detail: result.err().as_deref(),
+            });
         }
         Command::SetSpatialLayerGain { gain_db } => {
             let result = state.set_spatial_layer_gain_db(gain_db);
-            write_event(&Event::Ack { command: "setSpatialLayerGain", accepted: result.is_ok(), detail: result.err().as_deref() });
+            write_event(&Event::Ack {
+                command: "setSpatialLayerGain",
+                accepted: result.is_ok(),
+                detail: result.err().as_deref(),
+            });
         }
         Command::SetMasterPreamp { gain_db } => {
             let result = state.set_master_preamp_db(gain_db);
             write_event(&Event::Ack {
-                command: "setMasterPreamp", accepted: result.is_ok(), detail: result.err().as_deref(),
+                command: "setMasterPreamp",
+                accepted: result.is_ok(),
+                detail: result.err().as_deref(),
             });
         }
         Command::SetVolume { volume } => {
@@ -650,10 +763,18 @@ fn handle_command(
         Command::SetAppleLoudness { enabled } => {
             state.apple_loudness = enabled;
             state.refresh_programme_output_makeup(!state.output_active || state.paused);
-            write_event(&Event::Ack { command: "setAppleLoudness", accepted: true, detail: None });
+            write_event(&Event::Ack {
+                command: "setAppleLoudness",
+                accepted: true,
+                detail: None,
+            });
         }
         Command::SetProgramEnabled { enabled } => {
-            state.program_enabled = if state.authored.enabled {!state.authored.programme_handled}else{enabled};
+            state.program_enabled = if state.authored.enabled {
+                !state.authored.programme_handled
+            } else {
+                enabled
+            };
             state.set_program_target(state.program_metadata_gain, !state.output_active);
             write_event(&Event::Ack {
                 command: "setProgramEnabled",
@@ -689,9 +810,12 @@ fn handle_command(
             }
         }
         Command::SetOutputDeviceProfile { profile } => {
-            let result=state.set_output_device_profile(profile);
-            write_event(&Event::Ack {command:"setOutputDeviceProfile",accepted:result.is_ok(),
-                detail:Some(profile.id())});
+            let result = state.set_output_device_profile(profile);
+            write_event(&Event::Ack {
+                command: "setOutputDeviceProfile",
+                accepted: result.is_ok(),
+                detail: Some(profile.id()),
+            });
         }
         Command::ClearHeadphoneCompensation => match headphone::HeadphoneCompensation::bypass() {
             Ok(compensation) => {
@@ -779,16 +903,20 @@ fn handle_command(
             });
         }
         Command::SeekReset { origin, target } => {
-            let accepted=target>=origin;
+            let accepted = target >= origin;
             if accepted {
                 telemetry.clear_object_activity();
-                remote_audio::END_SAMPLE.store(u64::MAX,Ordering::Release);
-                state.reset_seek(origin,target);
+                remote_audio::END_SAMPLE.store(u64::MAX, Ordering::Release);
+                state.reset_seek(origin, target);
                 // A paused seek does not emit StartAt/Pause again. Publish its
                 // reset state even when no render block will run while paused.
-                telemetry.paused.store(true,Ordering::Release);
+                telemetry.paused.store(true, Ordering::Release);
             }
-            write_event(&Event::Ack {command:"seekReset",accepted,detail:(!accepted).then_some("seek target precedes preroll")});
+            write_event(&Event::Ack {
+                command: "seekReset",
+                accepted,
+                detail: (!accepted).then_some("seek target precedes preroll"),
+            });
         }
         Command::Reset { origin } => {
             telemetry.clear_object_activity();
@@ -832,45 +960,109 @@ pub(super) fn apply_render_command(
         render_command::RenderCommand::Command(command) => {
             handle_command(state, command, fifo, telemetry)
         }
-        render_command::RenderCommand::TrackedHeadPose{orientation,sampled_at,output_latency_seconds}=>{
-            state.accept_head_pose(orientation,sampled_at,output_latency_seconds,fifo.available_read());
+        render_command::RenderCommand::TrackedHeadPose {
+            orientation,
+            sampled_at,
+            output_latency_seconds,
+        } => {
+            state.accept_head_pose(
+                orientation,
+                sampled_at,
+                output_latency_seconds,
+                fifo.available_read(),
+            );
             telemetry.publish_rendering_state(state);
             true
         }
-        render_command::RenderCommand::OutputProfile{bank}=>{
-            let revision=bank.revision();let result=state.set_output_profile_bank(*bank);
-            if result.is_err(){telemetry.output_device_rejected_revision.store(revision,Ordering::Release);}
+        render_command::RenderCommand::OutputProfile { bank } => {
+            let revision = bank.revision();
+            let result = state.set_output_profile_bank(*bank);
+            if result.is_err() {
+                telemetry
+                    .output_device_rejected_revision
+                    .store(revision, Ordering::Release);
+            }
             telemetry.publish_rendering_state(state);
-            write_event(&Event::Ack{command:"setSdaHeadphone",accepted:result.is_ok(),detail:result.err().as_deref()});true
+            write_event(&Event::Ack {
+                command: "setSdaHeadphone",
+                accepted: result.is_ok(),
+                detail: result.err().as_deref(),
+            });
+            true
         }
-        render_command::RenderCommand::ResetTrackingPrediction=>{state.pose_predictor.reset();true}
-        render_command::RenderCommand::TransportReset{epoch,command}=>{
-            state.transport_epoch=epoch;
-            handle_command(state,command,fifo,telemetry)
+        render_command::RenderCommand::ResetTrackingPrediction => {
+            state.pose_predictor.reset();
+            true
         }
-        render_command::RenderCommand::ObjectRendering { direct, directional } => {
+        render_command::RenderCommand::TransportReset { epoch, command } => {
+            state.transport_epoch = epoch;
+            handle_command(state, command, fifo, telemetry)
+        }
+        render_command::RenderCommand::ObjectRendering {
+            direct,
+            directional,
+        } => {
             if direct == directional {
-                handle_command(state, Command::SetObjectRendering { enabled: direct }, fifo, telemetry)
+                handle_command(
+                    state,
+                    Command::SetObjectRendering { enabled: direct },
+                    fifo,
+                    telemetry,
+                )
             } else {
                 state.bed_compatibility = false;
-                handle_command(state, Command::SetDirectionalHrtf { enabled: directional }, fifo, telemetry);
-                handle_command(state, Command::SetObjectHrtf { enabled: direct }, fifo, telemetry)
+                handle_command(
+                    state,
+                    Command::SetDirectionalHrtf {
+                        enabled: directional,
+                    },
+                    fifo,
+                    telemetry,
+                );
+                handle_command(
+                    state,
+                    Command::SetObjectHrtf { enabled: direct },
+                    fifo,
+                    telemetry,
+                )
             }
         }
-        render_command::RenderCommand::AuthoredScene {scene,reply} => {
-            let result=state.configure_authored_scene(*scene);telemetry.publish_rendering_state(state);let _=reply.send(result);true
+        render_command::RenderCommand::AuthoredScene { scene, reply } => {
+            let result = state.configure_authored_scene(*scene);
+            telemetry.publish_rendering_state(state);
+            let _ = reply.send(result);
+            true
         }
-        render_command::RenderCommand::HrtfPreset { set, wet, direct, directional, reply } => {
+        render_command::RenderCommand::HrtfPreset {
+            set,
+            wet,
+            direct,
+            directional,
+            reply,
+        } => {
             let result = state.configure_hrtf_preset(*set, wet, direct, directional);
             telemetry.publish_rendering_state(state);
             let _ = reply.send(result);
             true
         }
-        render_command::RenderCommand::ReferenceMonitor { update } => {
-            let result = if state.authored.enabled { Err("rendering is controlled by the current SDAR file".into()) }
-                else { state.apply_spatial_cue_update(*update) };
+        render_command::RenderCommand::ListeningProfile { settings, reply } => {
+            let result = state.set_listening_profile(settings);
             telemetry.publish_rendering_state(state);
-            write_event(&Event::Ack { command: "setReferenceMonitor", accepted: result.is_ok(), detail: result.err().as_deref() });
+            let _ = reply.send(result);
+            true
+        }
+        render_command::RenderCommand::ReferenceMonitor { update } => {
+            let result = if state.authored.enabled {
+                Err("rendering is controlled by the current SDAR file".into())
+            } else {
+                state.apply_spatial_cue_update(*update)
+            };
+            telemetry.publish_rendering_state(state);
+            write_event(&Event::Ack {
+                command: "setReferenceMonitor",
+                accepted: result.is_ok(),
+                detail: result.err().as_deref(),
+            });
             true
         }
         render_command::RenderCommand::SpatialCueGain { update, reply } => {
@@ -879,7 +1071,11 @@ pub(super) fn apply_render_command(
             let _ = reply.send(result);
             true
         }
-        render_command::RenderCommand::Room { settings, profile, reply } => {
+        render_command::RenderCommand::Room {
+            settings,
+            profile,
+            reply,
+        } => {
             let result = state.configure_room(settings, profile);
             telemetry.publish_rendering_state(state);
             let _ = reply.send(result);
@@ -899,18 +1095,36 @@ pub(super) fn apply_render_command(
             ingest_pcm_batch(state, start, entries);
             true
         }
-        render_command::RenderCommand::PcmFrame { start, entries, events } => {
+        render_command::RenderCommand::PcmFrame {
+            start,
+            entries,
+            events,
+        } => {
             accept_pcm_frame(state, start, entries, events);
             true
         }
-        render_command::RenderCommand::PcmFrameWithAck { start, entries, events, reply } => {
+        render_command::RenderCommand::PcmFrameWithAck {
+            start,
+            entries,
+            events,
+            reply,
+        } => {
             let accepted = accept_pcm_frame(state, start, entries, events);
             let _ = reply.send(accepted);
             true
         }
-        render_command::RenderCommand::PcmFrameWithCompatibility { start, entries, events, compatibility, reply } => {
-            let accepted = accept_pcm_frame_with_compatibility(state, start, entries, events, compatibility);
-            if let Some(reply) = reply { let _ = reply.send(accepted); }
+        render_command::RenderCommand::PcmFrameWithCompatibility {
+            start,
+            entries,
+            events,
+            compatibility,
+            reply,
+        } => {
+            let accepted =
+                accept_pcm_frame_with_compatibility(state, start, entries, events, compatibility);
+            if let Some(reply) = reply {
+                let _ = reply.send(accepted);
+            }
             true
         }
         render_command::RenderCommand::HeadphoneFir {
@@ -918,9 +1132,15 @@ pub(super) fn apply_render_command(
             left,
             right,
         } => {
-            match headphone::HeadphoneCompensation::new(&left, &right, preamp).and_then(|compensation| {
-                if compensation.active() && state.output_device.active(){Err("output_profile_conflict: disable sdaheadphone first".into())}else{Ok(compensation)}
-            }) {
+            match headphone::HeadphoneCompensation::new(&left, &right, preamp).and_then(
+                |compensation| {
+                    if compensation.active() && state.output_device.active() {
+                        Err("output_profile_conflict: disable sdaheadphone first".into())
+                    } else {
+                        Ok(compensation)
+                    }
+                },
+            ) {
                 Ok(compensation) => {
                     state
                         .headphone
@@ -1029,25 +1249,49 @@ fn apply_object_event(source: &mut Source, sample_pos: u64, event: NativeObjectE
     }
 }
 
-fn accept_pcm_frame_with_compatibility(state:&mut Engine, start:u64, entries:Vec<(String,Vec<f32>)>,
-    events:Vec<NativeObjectEvent>, compatibility:[Vec<f32>;2]) -> bool {
-    let samples=entries.first().map_or(0,|(_,pcm)|pcm.len());
-    let valid=compatibility.iter().all(|ear|ear.len()==samples && ear.iter().all(|v|v.is_finite()))
-        && state.compatible_pcm.as_ref().is_none_or(|plain|plain.can_write(state.sample_pos,start,samples));
+fn accept_pcm_frame_with_compatibility(
+    state: &mut Engine,
+    start: u64,
+    entries: Vec<(String, Vec<f32>)>,
+    events: Vec<NativeObjectEvent>,
+    compatibility: [Vec<f32>; 2],
+) -> bool {
+    let samples = entries.first().map_or(0, |(_, pcm)| pcm.len());
+    let valid = compatibility
+        .iter()
+        .all(|ear| ear.len() == samples && ear.iter().all(|v| v.is_finite()))
+        && state
+            .compatible_pcm
+            .as_ref()
+            .is_none_or(|plain| plain.can_write(state.sample_pos, start, samples));
     if !valid {
-        write_event(&Event::BatchAck {start,samples:samples as u32,accepted:false,detail:Some("invalid compatible PCM")});
+        write_event(&Event::BatchAck {
+            start,
+            samples: samples as u32,
+            accepted: false,
+            detail: Some("invalid compatible PCM"),
+        });
         return false;
     }
-    if !accept_pcm_frame(state,start,entries,events) {return false;}
-    if start.saturating_add(samples as u64)>state.sample_pos {
-        let plain=state.compatible_pcm.get_or_insert_with(crate::compatible_pcm::CompatiblePcm::new);
-        plain.write(state.sample_pos,start,&compatibility);
+    if !accept_pcm_frame(state, start, entries, events) {
+        return false;
+    }
+    if start.saturating_add(samples as u64) > state.sample_pos {
+        let plain = state
+            .compatible_pcm
+            .get_or_insert_with(crate::compatible_pcm::CompatiblePcm::new);
+        plain.write(state.sample_pos, start, &compatibility);
     }
     true
 }
 
 // Both desktop IPC and mobile submission use this exact validation/commit path.
-fn accept_pcm_frame(state: &mut Engine, start: u64, entries: Vec<(String, Vec<f32>)>, events: Vec<NativeObjectEvent>) -> bool {
+fn accept_pcm_frame(
+    state: &mut Engine,
+    start: u64,
+    entries: Vec<(String, Vec<f32>)>,
+    events: Vec<NativeObjectEvent>,
+) -> bool {
     let samples = entries.first().map_or(0, |(_, pcm)| pcm.len());
     // Validate the entire transaction before changing metadata or PCM.
     let valid = events.len() <= 4096
@@ -1074,7 +1318,10 @@ fn accept_pcm_frame(state: &mut Engine, start: u64, entries: Vec<(String, Vec<f3
         );
         let reason = if events.len() > 4096 {
             "events>4096"
-        } else if let Some(event) = events.iter().find(|event| !event.zone_exclusion.iter().all(|zone| zone.valid())) {
+        } else if let Some(event) = events
+            .iter()
+            .find(|event| !event.zone_exclusion.iter().all(|zone| zone.valid()))
+        {
             "invalid zone"
         } else if entries.is_empty() {
             "empty entries"
@@ -1304,6 +1551,7 @@ fn read_f32_taps(input: &mut impl Read, count: usize) -> io::Result<Vec<f32>> {
 pub(super) fn read_frames(
     input: &mut impl Read,
     commands: &Arc<render_command::RenderCommandQueue>,
+    telemetry: &RuntimeTelemetry,
 ) -> io::Result<()> {
     fn enqueue(
         queue: &render_command::RenderCommandQueue,
@@ -1321,7 +1569,7 @@ pub(super) fn read_frames(
         // backpressure, so instead of exiting we report the frame and continue
         // with the next type byte: control commands self-heal on the next
         // submission, and PCM gaps fade through the availability ramp.
-        let frame = read_frame(input, commands, enqueue, kind[0]);
+        let frame = read_frame(input, commands, telemetry, enqueue, kind[0]);
         if let Err(error) = frame {
             if error.kind() == io::ErrorKind::UnexpectedEof {
                 return Ok(());
@@ -1337,6 +1585,7 @@ pub(super) fn read_frames(
 fn read_frame(
     input: &mut impl Read,
     commands: &Arc<render_command::RenderCommandQueue>,
+    telemetry: &RuntimeTelemetry,
     enqueue: fn(&render_command::RenderCommandQueue, render_command::RenderCommand) -> bool,
     kind: u8,
 ) -> io::Result<bool> {
@@ -1354,17 +1603,39 @@ fn read_frame(
                 input.read_exact(&mut bytes)?;
                 let value: serde_json::Value = serde_json::from_slice(&bytes)
                     .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-                if value["type"]=="setSdaHeadphone" {
-                    let revision=value["revision"].as_u64().unwrap_or(0);
-                    let result=(||->Result<(),String>{
-                        let bank=if value["path"].is_null(){crate::output_device::Bank::identity(revision)}
-                            else{let path=value["path"].as_str().ok_or("invalid profile path")?;let p=sda_headphone::read(std::path::Path::new(path))?;crate::output_device::Bank::prepared(&p.prepared,revision)};
-                        commands.push(render_command::RenderCommand::OutputProfile{bank:Box::new(bank)}).map_err(|_|"output profile queue full".into())
+                if value["type"] == "setSdaHeadphone" {
+                    let revision = value["revision"].as_u64().unwrap_or(0);
+                    let result = (|| -> Result<(), String> {
+                        let bank = if value["path"].is_null() {
+                            crate::output_device::Bank::identity(revision)
+                        } else {
+                            let path = value["path"].as_str().ok_or("invalid profile path")?;
+                            let p = sda_headphone::read(std::path::Path::new(path))?;
+                            crate::output_device::Bank::prepared(&p.prepared, revision)
+                        };
+                        commands
+                            .push(render_command::RenderCommand::OutputProfile {
+                                bank: Box::new(bank),
+                            })
+                            .map_err(|_| "output profile queue full".into())
                     })();
-                    if let Err(e)=result{write_event(&Event::Ack{command:"setSdaHeadphone",accepted:false,detail:Some(&e)});}
+                    if let Err(e) = result {
+                        write_event(&Event::Ack {
+                            command: "setSdaHeadphone",
+                            accepted: false,
+                            detail: Some(&e),
+                        });
+                    }
                     return Ok(true);
                 }
-                if CONTROL_EXTENSION.read().expect("control extension lock").as_ref().is_some_and(|handler| handler.handle(&value)) { return Ok(true); }
+                if CONTROL_EXTENSION
+                    .read()
+                    .expect("control extension lock")
+                    .as_ref()
+                    .is_some_and(|handler| handler.handle(&value))
+                {
+                    return Ok(true);
+                }
                 let command = serde_json::from_value::<Command>(value)
                     .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
                 if let Command::Hello { protocol } = command {
@@ -1394,12 +1665,49 @@ fn read_frame(
                     });
                     return Ok(true);
                 }
-                if let Command::SetReferenceMonitor { id, layout, set, gain } = &command {
-                    // Parse resources and build FFT banks on the protocol thread.
-                    let result = prepare_reference_monitor(set, layout, id, *gain)
-                        .and_then(|update| commands.push(render_command::RenderCommand::ReferenceMonitor { update: Box::new(update) })
-                            .map_err(|_| "render command queue is full".to_string()));
-                    if let Err(error) = result { write_event(&Event::Ack { command:"setReferenceMonitor", accepted:false, detail:Some(&error) }); }
+                if let Command::SetReferenceMonitor {
+                    id,
+                    layout,
+                    set,
+                    gain,
+                } = &command
+                {
+                    // HRIR parsing and FFT preparation stay on the control
+                    // thread. The renderer publishes the applied DFE selection
+                    // atomically; a racing update is rejected as stale by
+                    // apply_spatial_cue_update instead of blocking audio.
+                    let diffuse_field_tuning = telemetry
+                        .diffuse_field_tuning
+                        .load(Ordering::Acquire);
+                    match prepare_reference_monitor(
+                        set,
+                        layout,
+                        id,
+                        *gain,
+                        diffuse_field_tuning,
+                    ) {
+                        Ok(update) => {
+                            if !enqueue(
+                                commands,
+                                render_command::RenderCommand::ReferenceMonitor {
+                                    update: Box::new(update),
+                                },
+                            ) {
+                                write_event(&Event::Ack {
+                                    command: "setReferenceMonitor",
+                                    accepted: false,
+                                    detail: Some("render command queue is full"),
+                                });
+                            }
+                        }
+                        Err(error) => {
+                            write_event(&Event::Ack {
+                                command: "setReferenceMonitor",
+                                accepted: false,
+                                detail: Some(&error),
+                            });
+                        }
+                    }
                     return Ok(true);
                 }
                 let name = command_name(&command);
@@ -1565,10 +1873,24 @@ fn read_frame(
     }
 }
 
-fn prepare_reference_monitor(set: &str, layout: &str, id: &str, gain: f32) -> Result<crate::live_spatial_cues::PreparedCueUpdate,String> {
-    if !matches!(set,"hrtf"|"hrtf-dense") { return Err("Reference monitor requires the shared HRTF profile".into()); }
-    let path=Engine::hrtf_root().join(set).join("hrtf-set.json");
-    crate::live_spatial_cues::PreparedCueUpdate::load_reference(&path.to_string_lossy(),layout,id,gain)
+fn prepare_reference_monitor(
+    set: &str,
+    layout: &str,
+    id: &str,
+    gain: f32,
+    diffuse_field_tuning: bool,
+) -> Result<crate::live_spatial_cues::PreparedCueUpdate, String> {
+    if !matches!(set, "hrtf" | "hrtf-dense") {
+        return Err("Reference monitor requires the shared HRTF profile".into());
+    }
+    let path = Engine::hrtf_root().join(set).join("hrtf-set.json");
+    crate::live_spatial_cues::PreparedCueUpdate::load_reference_with_diffuse_field(
+        &path.to_string_lossy(),
+        layout,
+        id,
+        gain,
+        diffuse_field_tuning,
+    )
 }
 
 fn command_name(command: &Command) -> &'static str {
@@ -1634,31 +1956,53 @@ fn command_name(command: &Command) -> &'static str {
 mod tests {
     #[test]
     fn pending_pose_waits_for_block_boundary_without_rebasing_audio() {
-        let mut engine=Engine::new(48_000,2);
-        let path=std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        let mut engine = Engine::new(48_000, 2);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../mobile/assets/hrtf-restored/hrtf-dense/hrtf-set.json");
-        engine.replace_hrtf(hrtf::NativeHrtfSet::load_calibrated(&path).unwrap(),0.0).unwrap();
-        engine.output_active=true;engine.paused=false;
-        let fifo=stereo_fifo::StereoFifo::new(4096);let telemetry=RuntimeTelemetry::default();
-        let old=[0.0,0.0,0.0,1.0];let latest=[0.0,0.0,0.5,0.8660254];
-        handle_command(&mut engine,Command::HeadPose{orientation:old},&fifo,&telemetry);
-        engine.render_into(&mut [0.0;200],2);
-        assert_eq!(engine.block_offset,100);
-        let clock=engine.sample_pos;let epoch=engine.render_epoch;
-        engine.last_pose_apply=Some(std::time::Instant::now());
-        handle_command(&mut engine,Command::HeadPose{orientation:latest},&fifo,&telemetry);
-        engine.last_pose_apply=Some(std::time::Instant::now()-std::time::Duration::from_millis(21));
-        let remaining=convolution::DEFAULT_PARTITION-engine.block_offset;
-        engine.render_into(&mut vec![0.0;remaining*2],2);
-        assert_eq!(engine.block_offset,0);
-        assert_eq!(engine.head_pose,Some(old));
+        engine
+            .replace_hrtf(hrtf::NativeHrtfSet::load_calibrated(&path).unwrap(), 0.0)
+            .unwrap();
+        engine.output_active = true;
+        engine.paused = false;
+        let fifo = stereo_fifo::StereoFifo::new(4096);
+        let telemetry = RuntimeTelemetry::default();
+        let old = [0.0, 0.0, 0.0, 1.0];
+        let latest = [0.0, 0.0, 0.5, 0.8660254];
+        handle_command(
+            &mut engine,
+            Command::HeadPose { orientation: old },
+            &fifo,
+            &telemetry,
+        );
+        engine.render_into(&mut [0.0; 200], 2);
+        assert_eq!(engine.block_offset, 100);
+        let clock = engine.sample_pos;
+        let epoch = engine.render_epoch;
+        engine.last_pose_apply = Some(std::time::Instant::now());
+        handle_command(
+            &mut engine,
+            Command::HeadPose {
+                orientation: latest,
+            },
+            &fifo,
+            &telemetry,
+        );
+        engine.last_pose_apply =
+            Some(std::time::Instant::now() - std::time::Duration::from_millis(21));
+        let remaining = convolution::DEFAULT_PARTITION - engine.block_offset;
+        engine.render_into(&mut vec![0.0; remaining * 2], 2);
+        assert_eq!(engine.block_offset, 0);
+        assert_eq!(engine.head_pose, Some(old));
         assert!(engine.pending_pose.is_some());
-        assert_eq!(engine.sample_pos,clock+remaining as u64);
-        engine.render_into(&mut [0.0;2],2);
-        assert_eq!(engine.head_pose,spatial::normalize_quaternion(latest));
+        assert_eq!(engine.sample_pos, clock + remaining as u64);
+        engine.render_into(&mut [0.0; 2], 2);
+        assert_eq!(engine.head_pose, spatial::normalize_quaternion(latest));
         assert!(engine.pending_pose.is_none());
-        assert_eq!(engine.sample_pos,clock+remaining as u64+1);
-        assert_eq!(engine.render_epoch,epoch,"pose update must not flush/rebase PCM");
+        assert_eq!(engine.sample_pos, clock + remaining as u64 + 1);
+        assert_eq!(
+            engine.render_epoch, epoch,
+            "pose update must not flush/rebase PCM"
+        );
     }
     #[test]
     fn pending_pose_audio_matches_immediate_pose_at_same_render_boundary() {
@@ -1666,48 +2010,89 @@ mod tests {
             let mut e = Engine::new(48_000, 2);
             let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../mobile/assets/hrtf-restored/hrtf-dense/hrtf-set.json");
-            e.replace_hrtf(hrtf::NativeHrtfSet::load_calibrated(&path).unwrap(), 0.0).unwrap();
+            e.replace_hrtf(hrtf::NativeHrtfSet::load_calibrated(&path).unwrap(), 0.0)
+                .unwrap();
             e.set_direct_objects(true).unwrap();
             e.set_directional_hrtf(true);
             e.set_program_codec("eac3".into());
             e.direct_mix = 1.0;
-            e.output_active = true; e.paused = false;
-            let mut source = Source { kind: SourceKind::Object, object_id: Some(10),
-                position: [0.0,1.0,0.4], gain:1.0,target_gain:1.0,
-                availability:1.0,availability_target:1.0,..Default::default() };
-            let samples:Vec<_>=(0..16384).map(|n| ((n as f32*0.071).sin()+0.3*(n as f32*0.193).sin())*0.001).collect();
-            source.samples.write(0,0,&samples);
-            e.sources.insert("obj:10".into(),source);
-            e.route_source_now("obj:10",0).unwrap(); e
+            e.output_active = true;
+            e.paused = false;
+            let mut source = Source {
+                kind: SourceKind::Object,
+                object_id: Some(10),
+                position: [0.0, 1.0, 0.4],
+                gain: 1.0,
+                target_gain: 1.0,
+                availability: 1.0,
+                availability_target: 1.0,
+                ..Default::default()
+            };
+            let samples: Vec<_> = (0..16384)
+                .map(|n| ((n as f32 * 0.071).sin() + 0.3 * (n as f32 * 0.193).sin()) * 0.001)
+                .collect();
+            source.samples.write(0, 0, &samples);
+            e.sources.insert("obj:10".into(), source);
+            e.route_source_now("obj:10", 0).unwrap();
+            e
         };
-        let mut pending=make(); let mut immediate=make();
-        let fifo=stereo_fifo::StereoFifo::new(4096);let telemetry=RuntimeTelemetry::default();
-        let old=[0.0,0.0,0.0,1.0];let latest=[0.0,0.0,0.5,0.8660254];
-        for e in [&mut pending,&mut immediate] {
-            handle_command(e,Command::HeadPose{orientation:old},&fifo,&telemetry);
-            e.render_into(&mut [0.0;8192],2);
+        let mut pending = make();
+        let mut immediate = make();
+        let fifo = stereo_fifo::StereoFifo::new(4096);
+        let telemetry = RuntimeTelemetry::default();
+        let old = [0.0, 0.0, 0.0, 1.0];
+        let latest = [0.0, 0.0, 0.5, 0.8660254];
+        for e in [&mut pending, &mut immediate] {
+            handle_command(e, Command::HeadPose { orientation: old }, &fifo, &telemetry);
+            e.render_into(&mut [0.0; 8192], 2);
         }
-        let clock=pending.sample_pos;
-        pending.last_pose_apply=Some(std::time::Instant::now());
-        handle_command(&mut pending,Command::HeadPose{orientation:latest},&fifo,&telemetry);
-        pending.last_pose_apply=Some(std::time::Instant::now()-std::time::Duration::from_millis(21));
-        immediate.last_pose_apply=None;
-        handle_command(&mut immediate,Command::HeadPose{orientation:latest},&fifo,&telemetry);
-        let mut a=vec![0.0;16384];let mut b=a.clone();
-        pending.render_into(&mut a,2);immediate.render_into(&mut b,2);
-        assert_eq!(pending.sample_pos,clock+8192);
-        assert_eq!(pending.sample_pos,immediate.sample_pos);
-        assert!(a.iter().all(|v|v.is_finite()));
-        assert!(a.iter().any(|v|v.abs()>1e-6));
-        let error=a.iter().zip(&b).map(|(a,b)|(a-b).abs()).fold(0.0_f32,f32::max);
-        assert!(error<1e-6,"pending delivery changed audio vs equivalent immediate pose: {error}");
+        let clock = pending.sample_pos;
+        pending.last_pose_apply = Some(std::time::Instant::now());
+        handle_command(
+            &mut pending,
+            Command::HeadPose {
+                orientation: latest,
+            },
+            &fifo,
+            &telemetry,
+        );
+        pending.last_pose_apply =
+            Some(std::time::Instant::now() - std::time::Duration::from_millis(21));
+        immediate.last_pose_apply = None;
+        handle_command(
+            &mut immediate,
+            Command::HeadPose {
+                orientation: latest,
+            },
+            &fifo,
+            &telemetry,
+        );
+        let mut a = vec![0.0; 16384];
+        let mut b = a.clone();
+        pending.render_into(&mut a, 2);
+        immediate.render_into(&mut b, 2);
+        assert_eq!(pending.sample_pos, clock + 8192);
+        assert_eq!(pending.sample_pos, immediate.sample_pos);
+        assert!(a.iter().all(|v| v.is_finite()));
+        assert!(a.iter().any(|v| v.abs() > 1e-6));
+        let error = a
+            .iter()
+            .zip(&b)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            error < 1e-6,
+            "pending delivery changed audio vs equivalent immediate pose: {error}"
+        );
     }
     #[test]
     fn pending_pose_latest_invalid_pause_resume_and_clear_contract() {
         let mut engine = Engine::new(48_000, 2);
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../mobile/assets/hrtf-restored/hrtf-dense/hrtf-set.json");
-        engine.replace_hrtf(hrtf::NativeHrtfSet::load_calibrated(&path).unwrap(), 0.0).unwrap();
+        engine
+            .replace_hrtf(hrtf::NativeHrtfSet::load_calibrated(&path).unwrap(), 0.0)
+            .unwrap();
         engine.output_active = true;
         engine.paused = false;
         let fifo = stereo_fifo::StereoFifo::new(4096);
@@ -1715,13 +2100,38 @@ mod tests {
         let old = [0.0, 0.0, 0.0, 1.0];
         let first = [0.0, 0.0, 0.25, 0.9682458];
         let latest = [0.0, 0.0, 0.5, 0.8660254];
-        handle_command(&mut engine, Command::HeadPose { orientation: old }, &fifo, &telemetry);
+        handle_command(
+            &mut engine,
+            Command::HeadPose { orientation: old },
+            &fifo,
+            &telemetry,
+        );
         engine.last_pose_apply = Some(std::time::Instant::now());
-        handle_command(&mut engine, Command::HeadPose { orientation: first }, &fifo, &telemetry);
-        handle_command(&mut engine, Command::HeadPose { orientation: latest }, &fifo, &telemetry);
-        handle_command(&mut engine, Command::HeadPose { orientation: [f32::NAN, 0.0, 0.0, 1.0] }, &fifo, &telemetry);
+        handle_command(
+            &mut engine,
+            Command::HeadPose { orientation: first },
+            &fifo,
+            &telemetry,
+        );
+        handle_command(
+            &mut engine,
+            Command::HeadPose {
+                orientation: latest,
+            },
+            &fifo,
+            &telemetry,
+        );
+        handle_command(
+            &mut engine,
+            Command::HeadPose {
+                orientation: [f32::NAN, 0.0, 0.0, 1.0],
+            },
+            &fifo,
+            &telemetry,
+        );
         assert_eq!(engine.pending_pose, spatial::normalize_quaternion(latest));
-        engine.last_pose_apply = Some(std::time::Instant::now() - std::time::Duration::from_millis(21));
+        engine.last_pose_apply =
+            Some(std::time::Instant::now() - std::time::Duration::from_millis(21));
         engine.paused = true;
         let clock = engine.sample_pos;
         let mut output = [1.0; 2048];
@@ -1735,7 +2145,12 @@ mod tests {
         assert_eq!(engine.head_pose, spatial::normalize_quaternion(latest));
         assert!(engine.pending_pose.is_none());
         engine.last_pose_apply = Some(std::time::Instant::now());
-        handle_command(&mut engine, Command::HeadPose { orientation: first }, &fifo, &telemetry);
+        handle_command(
+            &mut engine,
+            Command::HeadPose { orientation: first },
+            &fifo,
+            &telemetry,
+        );
         assert!(engine.pending_pose.is_some());
         handle_command(&mut engine, Command::ClearHeadPose, &fifo, &telemetry);
         engine.render_into(&mut output, 2);
@@ -1747,28 +2162,48 @@ mod tests {
         let mut engine = Engine::new(48_000, 2);
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../mobile/assets/hrtf-restored/hrtf-dense/hrtf-set.json");
-        engine.replace_hrtf(hrtf::NativeHrtfSet::load_calibrated(&path).unwrap(), 0.0).unwrap();
+        engine
+            .replace_hrtf(hrtf::NativeHrtfSet::load_calibrated(&path).unwrap(), 0.0)
+            .unwrap();
         engine.output_active = true;
         engine.paused = false;
         let fifo = stereo_fifo::StereoFifo::new(4096);
         let telemetry = RuntimeTelemetry::default();
         let old = [0.0, 0.0, 0.0, 1.0];
         let newest = [0.0, 0.0, 0.5, 0.8660254];
-        handle_command(&mut engine, Command::HeadPose { orientation: old }, &fifo, &telemetry);
+        handle_command(
+            &mut engine,
+            Command::HeadPose { orientation: old },
+            &fifo,
+            &telemetry,
+        );
         // Force the second delivery into the throttle window, without relying
         // on scheduler speed or a sleep in the regression.
         engine.last_pose_apply = Some(std::time::Instant::now());
-        handle_command(&mut engine, Command::HeadPose { orientation: newest }, &fifo, &telemetry);
+        handle_command(
+            &mut engine,
+            Command::HeadPose {
+                orientation: newest,
+            },
+            &fifo,
+            &telemetry,
+        );
         assert_eq!(engine.head_pose, Some(old));
         assert_eq!(engine.pending_pose, spatial::normalize_quaternion(newest));
-        engine.last_pose_apply = Some(std::time::Instant::now() - std::time::Duration::from_millis(21));
+        engine.last_pose_apply =
+            Some(std::time::Instant::now() - std::time::Duration::from_millis(21));
         engine.render_into(&mut [0.0; 2048], 2);
-        assert_eq!(engine.head_pose, spatial::normalize_quaternion(newest), "last throttled pose stuck after motion stops");
+        assert_eq!(
+            engine.head_pose,
+            spatial::normalize_quaternion(newest),
+            "last throttled pose stuck after motion stops"
+        );
         assert!(engine.pending_pose.is_none());
     }
     #[test]
     fn live_hrtf_preset_preserves_clock_pause_pcm_and_epoch() {
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/desktop/native-renderer/hrtf-assets");
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/desktop/native-renderer/hrtf-assets");
         let mut engine = Engine::new(48000, 2);
         engine.sample_pos = 12345;
         engine.render_epoch = 77;
@@ -1776,24 +2211,60 @@ mod tests {
         engine.head_pose = Some([0.0, 0.2, 0.0, 0.98]);
         engine.output_gain = 0.72;
         engine.near_field.enabled = true;
-        engine.sources.insert("obj:7".into(), Source { gain: 0.8, target_gain: 0.8, ..Source::default() });
-        engine.sources.get_mut("obj:7").unwrap().samples.write(12345, 12345, &[0.3, -0.2]);
+        engine.sources.insert(
+            "obj:7".into(),
+            Source {
+                gain: 0.8,
+                target_gain: 0.8,
+                ..Source::default()
+            },
+        );
+        engine
+            .sources
+            .get_mut("obj:7")
+            .unwrap()
+            .samples
+            .write(12345, 12345, &[0.3, -0.2]);
         let fifo = stereo_fifo::StereoFifo::new(4096);
         let telemetry = RuntimeTelemetry::default();
-        for (directory, wet, direct, directional) in [("hrtf-dense-raw", 0.0, true, true), ("hrtf", 0.04, true, true), ("hrtf-dense", 0.04, true, true)] {
-            let set = hrtf::NativeHrtfSet::load_calibrated(&root.join(directory).join("hrtf-set.json")).unwrap();
+        for (directory, wet, direct, directional) in [
+            ("hrtf-dense-raw", 0.0, true, true),
+            ("hrtf", 0.04, true, true),
+            ("hrtf-dense", 0.04, true, true),
+        ] {
+            let set =
+                hrtf::NativeHrtfSet::load_calibrated(&root.join(directory).join("hrtf-set.json"))
+                    .unwrap();
             let (reply, ack) = std::sync::mpsc::channel();
-            assert!(apply_render_command(&mut engine, render_command::RenderCommand::HrtfPreset { set: Box::new(set), wet, direct, directional, reply }, &fifo, &telemetry));
+            assert!(apply_render_command(
+                &mut engine,
+                render_command::RenderCommand::HrtfPreset {
+                    set: Box::new(set),
+                    wet,
+                    direct,
+                    directional,
+                    reply
+                },
+                &fifo,
+                &telemetry
+            ));
             ack.recv().unwrap().unwrap();
             assert_eq!(engine.sample_pos, 12345);
-            assert_eq!(engine.render_epoch, 77, "preset must not trigger a FIFO flush or rebase");
+            assert_eq!(
+                engine.render_epoch, 77,
+                "preset must not trigger a FIFO flush or rebase"
+            );
             assert!(engine.paused);
             assert_eq!(engine.head_pose, Some([0.0, 0.2, 0.0, 0.98]));
             assert_eq!(engine.output_gain, 0.72);
             assert_eq!(engine.sources["obj:7"].gain, 0.8);
             assert!(engine.sources["obj:7"].samples.has_at(12345));
             assert!(engine.sources["obj:7"].samples.has_at(12346));
-            assert!(!engine.near_field.enabled && !engine.cinema.enabled && engine.room_profile.is_none());
+            assert!(
+                !engine.near_field.enabled
+                    && !engine.cinema.enabled
+                    && engine.room_profile.is_none()
+            );
             assert_eq!(engine.hrtf_wet_weight, wet);
             assert_eq!(engine.direct_objects, direct);
             assert_eq!(engine.directional_hrtf, directional);
@@ -1838,11 +2309,34 @@ mod tests {
             read_frame(
                 &mut bytes.as_slice(),
                 &queue,
+                &RuntimeTelemetry::default(),
                 |_, _| panic!("clock gate entered DSP queue"),
                 FRAME_JSON
             )
             .unwrap()
         );
+        assert_eq!(queue.len(), 0);
+    }
+    #[test]
+    fn reference_monitor_is_prepared_before_entering_the_render_queue() {
+        let json = br#"{"type":"setReferenceMonitor","id":"","layout":"2.0","set":"hrtf","gain":1.0}"#;
+        let mut bytes = (json.len() as u32).to_le_bytes().to_vec();
+        bytes.extend_from_slice(json);
+        let queue = Arc::new(render_command::RenderCommandQueue::new(2));
+        assert!(
+            read_frame(
+                &mut bytes.as_slice(),
+                &queue,
+                &RuntimeTelemetry::default(),
+                |queue, command| queue.push(command).is_ok(),
+                FRAME_JSON
+            )
+            .unwrap()
+        );
+        assert!(matches!(
+            queue.pop(),
+            Some(render_command::RenderCommand::ReferenceMonitor { .. })
+        ));
         assert_eq!(queue.len(), 0);
     }
     #[test]
@@ -2073,46 +2567,6 @@ mod tests {
             engine.sources.get_mut("bed:1").unwrap().samples.take(0),
             Some(0.2)
         );
-    }
-
-    #[test]
-    fn reusing_an_expired_source_resets_its_per_source_diffuse_state() {
-        let mut engine = Engine::new(48_000, 2);
-        let fifo = stereo_fifo::StereoFifo::new(4096);
-        let telemetry = RuntimeTelemetry::default();
-        handle_command(
-            &mut engine,
-            Command::AddSource {
-                id: "obj:42".into(),
-                at: Some(0),
-                bed_label: None,
-            },
-            &fifo,
-            &telemetry,
-        );
-        let source = engine.sources.get_mut("obj:42").unwrap();
-        source.diffuse_field.prepare(48_000, true).unwrap();
-        for i in 0..64 {
-            source
-                .diffuse_field
-                .process((i as f32 * 0.11).sin() * 0.05);
-        }
-        source.remove_at = Some(0);
-        engine.sample_pos = 32;
-        handle_command(
-            &mut engine,
-            Command::AddSource {
-                id: "obj:42".into(),
-                at: None,
-                bed_label: None,
-            },
-            &fifo,
-            &telemetry,
-        );
-        let reused = engine.sources.get_mut("obj:42").unwrap();
-        assert_eq!(reused.remove_at, None);
-        assert_eq!(reused.diffuse_field.mix(), 0.0);
-        assert_eq!(reused.diffuse_field.process(0.125), 0.125);
     }
 
     #[test]
@@ -2396,43 +2850,90 @@ mod mobile_frame_ack_tests {
         let mut engine = Engine::new(48000, 2);
         let fifo = crate::stereo_fifo::StereoFifo::new(4096);
         let telemetry = RuntimeTelemetry::default();
-        handle_command(&mut engine, Command::AddSource { id: "obj:42".into(), at: Some(0), bed_label: None }, &fifo, &telemetry);
+        handle_command(
+            &mut engine,
+            Command::AddSource {
+                id: "obj:42".into(),
+                at: Some(0),
+                bed_label: None,
+            },
+            &fifo,
+            &telemetry,
+        );
         let original = engine.sources["obj:42"].position;
         for accepted in [false, true] {
             let (reply, received) = std::sync::mpsc::channel();
             let id = if accepted { "obj:42" } else { "obj:missing" };
-            let event = NativeObjectEvent::from_decoder_contract(42, 0, true,
-                [0.25, -0.5, 0.0], -6.0, [0.0;3], Some(0.35), false, 128);
-            assert!(apply_render_command(&mut engine, render_command::RenderCommand::PcmFrameWithAck {
-                start: 0, entries: vec![(id.into(), vec![0.25; 1536])], events: vec![event], reply,
-            }, &fifo, &telemetry));
+            let event = NativeObjectEvent::from_decoder_contract(
+                42,
+                0,
+                true,
+                [0.25, -0.5, 0.0],
+                -6.0,
+                [0.0; 3],
+                Some(0.35),
+                false,
+                128,
+            );
+            assert!(apply_render_command(
+                &mut engine,
+                render_command::RenderCommand::PcmFrameWithAck {
+                    start: 0,
+                    entries: vec![(id.into(), vec![0.25; 1536])],
+                    events: vec![event],
+                    reply,
+                },
+                &fifo,
+                &telemetry
+            ));
             assert_eq!(received.recv().unwrap(), accepted);
-            if !accepted { assert_eq!(engine.sources["obj:42"].position, original); }
-            assert_eq!(engine.pcm_coverage.available(0, 1536), if accepted {1536} else {0});
+            if !accepted {
+                assert_eq!(engine.sources["obj:42"].position, original);
+            }
+            assert_eq!(
+                engine.pcm_coverage.available(0, 1536),
+                if accepted { 1536 } else { 0 }
+            );
         }
     }
 }
 
 // Shared by the desktop protocol and mobile commands; retain one room DSP graph.
 impl Engine {
-    pub fn configure_room(&mut self, settings: cinema::Settings, room: Option<Arc<cinema::RoomProfile>>) -> Result<(), String> {
+    pub fn configure_room(
+        &mut self,
+        settings: cinema::Settings,
+        room: Option<Arc<cinema::RoomProfile>>,
+    ) -> Result<(), String> {
         let candidate = self.active_hrtf_set.clone().ok_or("HRTF is not ready")?;
         self.configure_room_with_hrtf(settings, room, candidate, self.hrtf_wet_weight)?;
         // An explicit desktop menu action supersedes the portable override.
-        self.profile_monitor_active=false;self.profile_monitor_baseline=None;
-        write_event(&Event::MonitorState{settings:&self.cinema.monitor,profile_owned:false});Ok(())
+        self.profile_monitor_active = false;
+        self.profile_monitor_baseline = None;
+        write_event(&Event::MonitorState {
+            settings: &self.cinema.monitor,
+            profile_owned: false,
+        });
+        Ok(())
     }
 
     /// Existing mobile presets all disable room/near-field. Build the complete
     /// replacement graph before publishing; retain sources, PCM, pause and clocks.
-    pub fn configure_hrtf_preset(&mut self, candidate: crate::hrtf::NativeHrtfSet,
-        wet: f32, direct: bool, directional: bool) -> Result<(), String> {
+    pub fn configure_hrtf_preset(
+        &mut self,
+        candidate: crate::hrtf::NativeHrtfSet,
+        wet: f32,
+        direct: bool,
+        directional: bool,
+    ) -> Result<(), String> {
         if !wet.is_finite() || !(0.0..=1.0).contains(&wet) {
             return Err("invalid HRTF wet weight".into());
         }
         let epoch = self.render_epoch;
-        let mut settings=cinema::Settings::default();
-        if self.profile_monitor_active{settings.monitor=self.cinema.monitor.clone();}
+        let mut settings = cinema::Settings::default();
+        if self.profile_monitor_active {
+            settings.monitor = self.cinema.monitor.clone();
+        }
         self.configure_room_with_hrtf(settings, None, candidate, wet)?;
         // A preset swap is not a seek: do not flush PCM or rebase callback clocks.
         self.render_epoch = epoch;
@@ -2447,11 +2948,16 @@ impl Engine {
         Ok(())
     }
 
-    pub(crate) fn configure_room_with_hrtf(&mut self, settings: cinema::Settings,
-        room: Option<Arc<cinema::RoomProfile>>, mut candidate: crate::hrtf::NativeHrtfSet,
-        wet: f32) -> Result<(), String> {
+    pub(crate) fn configure_room_with_hrtf(
+        &mut self,
+        settings: cinema::Settings,
+        room: Option<Arc<cinema::RoomProfile>>,
+        mut candidate: crate::hrtf::NativeHrtfSet,
+        wet: f32,
+    ) -> Result<(), String> {
         settings.validate()?;
         let settings = settings.for_render();
+        candidate.set_diffuse_field_enabled(self.listening.settings().diffuse_field_tuning)?;
         candidate.configure_cinema(settings.clone(), room.clone());
         candidate.configure_spatial_cues(self.layout)?;
         let wet = candidate.effective_wet(wet);
@@ -2460,12 +2966,10 @@ impl Engine {
         self.hrtf_wet_weight = wet;
         self.cinema = settings;
         self.hardware_lfe = crate::hardware::Chain::new(&self.cinema.monitor.hardware);
-        self.hardware_stereo = std::array::from_fn(|_| {
-            crate::hardware::Chain::new(&self.cinema.monitor.hardware)
-        });
+        self.hardware_stereo =
+            std::array::from_fn(|_| crate::hardware::Chain::new(&self.cinema.monitor.hardware));
         let sub_delay = (if self.cinema.enabled {
-            self
-                .cinema
+            self.cinema
                 .speakers
                 .get("LFE")
                 .map_or(0, |s| (s.delay_ms * 48.0).round() as usize)
@@ -2494,8 +2998,13 @@ impl Engine {
 }
 
 impl Engine {
-    pub fn configure_near_field(&mut self, settings: crate::near_field::Settings) -> Result<(), String> {
-        if !settings.valid() { return Err("invalid near-field settings".into()); }
+    pub fn configure_near_field(
+        &mut self,
+        settings: crate::near_field::Settings,
+    ) -> Result<(), String> {
+        if !settings.valid() {
+            return Err("invalid near-field settings".into());
+        }
         if settings.enabled && self.active_hrtf_set.is_some() {
             let preference = self.direct_objects;
             let result = self.set_direct_objects(true);
@@ -2507,20 +3016,24 @@ impl Engine {
     }
 }
 
-
 #[cfg(test)]
 mod pause_resume_tests {
     use super::*;
     fn wait_for(mut ready: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(3);
         while !ready() {
-            assert!(Instant::now() < deadline, "render worker acknowledgement timed out");
+            assert!(
+                Instant::now() < deadline,
+                "render worker acknowledgement timed out"
+            );
             thread::sleep(Duration::from_millis(1));
         }
     }
     struct StopWorker(Arc<RuntimeTelemetry>);
     impl Drop for StopWorker {
-        fn drop(&mut self) { self.0.shutdown_requested.store(true, Ordering::Release); }
+        fn drop(&mut self) {
+            self.0.shutdown_requested.store(true, Ordering::Release);
+        }
     }
     #[test]
     fn pause_resume_retains_exact_queued_audio_and_presentation_clock() {
@@ -2528,103 +3041,181 @@ mod pause_resume_tests {
         let commands = Arc::new(render_command::RenderCommandQueue::new(32));
         let telemetry = Arc::new(RuntimeTelemetry::default());
         let _stop = StopWorker(telemetry.clone());
-        let expected: Vec<f32> = (0..2048).flat_map(|i| {
-            let x = (i as f32 * 0.13).sin() * 0.02;
-            [x, -x * 0.7]
-        }).collect();
+        let expected: Vec<f32> = (0..2048)
+            .flat_map(|i| {
+                let x = (i as f32 * 0.13).sin() * 0.02;
+                [x, -x * 0.7]
+            })
+            .collect();
         assert_eq!(fifo.push(&expected), 2048);
-        telemetry.callback_output_enabled.store(true, Ordering::Release);
-        telemetry.callback_consumed_sample_pos.store(12000, Ordering::Release);
+        telemetry
+            .callback_output_enabled
+            .store(true, Ordering::Release);
+        telemetry
+            .callback_consumed_sample_pos
+            .store(12000, Ordering::Release);
         let mut engine = Engine::new(48000, 2);
         engine.output_active = true;
         // Represents rendered reserve ahead of the audible cursor.
         engine.sample_pos = 14048;
         spawn_render_worker(engine, commands.clone(), fifo.clone(), telemetry.clone());
-        assert!(commands.push(render_command::RenderCommand::Command(Command::Pause { paused:true })).is_ok());
-        wait_for(|| telemetry.paused.load(Ordering::Acquire) && !telemetry.callback_output_enabled.load(Ordering::Acquire));
-        assert_eq!(telemetry.callback_consumed_sample_pos.load(Ordering::Acquire),12000,
-            "pause must not jump the audible cursor to the render head");
-        assert!(!fifo.apply_flush_from_consumer(), "pause must not discard rendered programme audio");
-        assert_eq!(fifo.available_read(),2048);
-        let mut callback = callback_output::CallbackOutput::new(48000,1024);
-        let mut silence = vec![[1.;2];480];
-        assert_eq!(callback.fill(&fifo,false,480,|i,v|silence[i]=v),0);
-        assert!(silence.iter().all(|v|*v==[0.;2]));
-        assert_eq!(fifo.available_read(),2048);
-        assert!(commands.push(render_command::RenderCommand::Command(Command::Pause { paused:false })).is_ok());
-        wait_for(|| !telemetry.paused.load(Ordering::Acquire) && telemetry.callback_output_enabled.load(Ordering::Acquire));
+        assert!(
+            commands
+                .push(render_command::RenderCommand::Command(Command::Pause {
+                    paused: true
+                }))
+                .is_ok()
+        );
+        wait_for(|| {
+            telemetry.paused.load(Ordering::Acquire)
+                && !telemetry.callback_output_enabled.load(Ordering::Acquire)
+        });
+        assert_eq!(
+            telemetry
+                .callback_consumed_sample_pos
+                .load(Ordering::Acquire),
+            12000,
+            "pause must not jump the audible cursor to the render head"
+        );
+        assert!(
+            !fifo.apply_flush_from_consumer(),
+            "pause must not discard rendered programme audio"
+        );
+        assert_eq!(fifo.available_read(), 2048);
+        let mut callback = callback_output::CallbackOutput::new(48000, 1024);
+        let mut silence = vec![[1.; 2]; 480];
+        assert_eq!(callback.fill(&fifo, false, 480, |i, v| silence[i] = v), 0);
+        assert!(silence.iter().all(|v| *v == [0.; 2]));
+        assert_eq!(fifo.available_read(), 2048);
+        assert!(
+            commands
+                .push(render_command::RenderCommand::Command(Command::Pause {
+                    paused: false
+                }))
+                .is_ok()
+        );
+        wait_for(|| {
+            !telemetry.paused.load(Ordering::Acquire)
+                && telemetry.callback_output_enabled.load(Ordering::Acquire)
+        });
         assert!(!fifo.apply_flush_from_consumer());
-        let mut actual = vec![0.;expected.len()];
-        let count=callback.fill(&fifo,true,2048,|i,v|actual[i*2..i*2+2].copy_from_slice(&v));
-        assert_eq!(count,2048);
-        assert_eq!(actual,expected,"resume must retain full pre-pause gain and queued samples");
-        record_callback(&telemetry,Instant::now(),2048,count,true);
-        assert_eq!(telemetry.callback_consumed_sample_pos.load(Ordering::Acquire),14048);
+        let mut actual = vec![0.; expected.len()];
+        let count = callback.fill(&fifo, true, 2048, |i, v| {
+            actual[i * 2..i * 2 + 2].copy_from_slice(&v)
+        });
+        assert_eq!(count, 2048);
+        assert_eq!(
+            actual, expected,
+            "resume must retain full pre-pause gain and queued samples"
+        );
+        record_callback(&telemetry, Instant::now(), 2048, count, true);
+        assert_eq!(
+            telemetry
+                .callback_consumed_sample_pos
+                .load(Ordering::Acquire),
+            14048
+        );
     }
     #[test]
     fn pause_preserves_loudness_envelopes_and_only_reset_creates_a_new_epoch() {
-        let fifo=stereo_fifo::StereoFifo::new(4096);
-        let telemetry=RuntimeTelemetry::default();
-        let mut e=Engine::new(48000,2);
+        let fifo = stereo_fifo::StereoFifo::new(4096);
+        let telemetry = RuntimeTelemetry::default();
+        let mut e = Engine::new(48000, 2);
         e.set_spatial_enhancement(true).unwrap();
-        e.program_enabled=true;
-        e.set_program_target(0.25,true);
+        e.program_enabled = true;
+        e.set_program_target(0.25, true);
         for i in 0..48000 {
-            let x=(i as f32*0.13).sin()*0.9;
-            e.process_final_output([x,-x*0.7]);
+            let x = (i as f32 * 0.13).sin() * 0.9;
+            e.process_final_output([x, -x * 0.7]);
         }
-        e.output_active=true;e.paused=false;
-        let clock=e.sample_pos;
-        let epoch=e.render_epoch;
-        let gain=e.output_dynamics.gain_db();
-        let program=e.program_gain;
-        let peak=e.peak_guard.diagnostic_gain();
-        for paused in [true,true,false,false,true,false] {
-            handle_command(&mut e,Command::Pause{paused},&fifo,&telemetry);
-            assert_eq!(e.sample_pos,clock);
-            assert_eq!(e.render_epoch,epoch);
-            assert_eq!(e.output_dynamics.gain_db(),gain);
-            assert_eq!(e.program_gain,program);
-            assert_eq!(e.peak_guard.diagnostic_gain(),peak);
+        e.output_active = true;
+        e.paused = false;
+        let clock = e.sample_pos;
+        let epoch = e.render_epoch;
+        let gain = e.output_dynamics.gain_db();
+        let program = e.program_gain;
+        let peak = e.peak_guard.diagnostic_gain();
+        for paused in [true, true, false, false, true, false] {
+            handle_command(&mut e, Command::Pause { paused }, &fifo, &telemetry);
+            assert_eq!(e.sample_pos, clock);
+            assert_eq!(e.render_epoch, epoch);
+            assert_eq!(e.output_dynamics.gain_db(), gain);
+            assert_eq!(e.program_gain, program);
+            assert_eq!(e.peak_guard.diagnostic_gain(), peak);
         }
-        assert!(!telemetry.callback_output_enabled.load(Ordering::Acquire),"empty reserve must await normal prebuffer");
-        handle_command(&mut e,Command::Reset{origin:20000},&fifo,&telemetry);
-        assert_ne!(e.render_epoch,epoch,"seek/reset must still flush stale audio");
+        assert!(
+            !telemetry.callback_output_enabled.load(Ordering::Acquire),
+            "empty reserve must await normal prebuffer"
+        );
+        handle_command(&mut e, Command::Reset { origin: 20000 }, &fifo, &telemetry);
+        assert_ne!(
+            e.render_epoch, epoch,
+            "seek/reset must still flush stale audio"
+        );
     }
 }
 
 #[cfg(test)]
 mod monitor_master_gate_tests {
     use super::*;
-    fn configured(master:bool, hardware:bool) -> Engine {
-        let mut e=Engine::new(48000,2);
-        let mut settings=cinema::Settings::default();
-        settings.monitor.enabled=master;
-        settings.monitor.hardware.enabled=hardware;
-        settings.monitor.hardware.input_db=3.;
-        e.configure_room_with_hrtf(settings,None,crate::hrtf::NativeHrtfSet::synthetic(16,128,128).unwrap(),0.04).unwrap();
+    fn configured(master: bool, hardware: bool) -> Engine {
+        let mut e = Engine::new(48000, 2);
+        let mut settings = cinema::Settings::default();
+        settings.monitor.enabled = master;
+        settings.monitor.hardware.enabled = hardware;
+        settings.monitor.hardware.input_db = 3.;
+        e.configure_room_with_hrtf(
+            settings,
+            None,
+            crate::hrtf::NativeHrtfSet::synthetic(16, 128, 128).unwrap(),
+            0.04,
+        )
+        .unwrap();
         e
     }
     #[test]
     fn monitor_master_off_bypasses_stored_hardware_gain_and_keeps_output_protection() {
-        let mut saved=cinema::Settings::default();saved.monitor.hardware.enabled=true;saved.monitor.hardware.input_db=3.;
+        let mut saved = cinema::Settings::default();
+        saved.monitor.hardware.enabled = true;
+        saved.monitor.hardware.input_db = 3.;
         assert!(!saved.clone().for_render().monitor.hardware.enabled);
-        assert!(saved.monitor.hardware.enabled);assert_eq!(saved.monitor.hardware.input_db,3.);
-        let mut stale=configured(false,true);let mut bypass=configured(false,false);
+        assert!(saved.monitor.hardware.enabled);
+        assert_eq!(saved.monitor.hardware.input_db, 3.);
+        let mut stale = configured(false, true);
+        let mut bypass = configured(false, false);
         assert!(!stale.cinema.monitor.hardware.enabled);
-        assert!(!stale.active_hrtf_set.as_ref().unwrap().cinema.monitor.hardware.enabled);
+        assert!(
+            !stale
+                .active_hrtf_set
+                .as_ref()
+                .unwrap()
+                .cinema
+                .monitor
+                .hardware
+                .enabled
+        );
         for i in 0..8192 {
-            let x=(i as f32*0.13).sin()*0.9;
-            assert_eq!(stale.hardware_stereo[0].process(x),x);
-            assert_eq!(stale.hardware_lfe.process(x),x);
-            assert_eq!(stale.process_final_output([x,x*0.7]),bypass.process_final_output([x,x*0.7]));
+            let x = (i as f32 * 0.13).sin() * 0.9;
+            assert_eq!(stale.hardware_stereo[0].process(x), x);
+            assert_eq!(stale.hardware_lfe.process(x), x);
+            assert_eq!(
+                stale.process_final_output([x, x * 0.7]),
+                bypass.process_final_output([x, x * 0.7])
+            );
         }
     }
     #[test]
     fn monitor_master_on_keeps_the_explicit_hardware_effect() {
-        let mut e=configured(true,true);assert!(e.cinema.monitor.hardware.enabled);
-        let mut last=0.;for _ in 0..4096 {last=e.hardware_stereo[0].process(0.1);}
-        assert!(last>0.13&&last<0.16,"explicit +3 dB should remain active: {last}");
+        let mut e = configured(true, true);
+        assert!(e.cinema.monitor.hardware.enabled);
+        let mut last = 0.;
+        for _ in 0..4096 {
+            last = e.hardware_stereo[0].process(0.1);
+        }
+        assert!(
+            last > 0.13 && last < 0.16,
+            "explicit +3 dB should remain active: {last}"
+        );
     }
 }
 
@@ -2632,25 +3223,8 @@ mod monitor_master_gate_tests {
 mod diffuse_field_hrtf_publish_tests {
     use super::*;
 
-    fn seed_direction(engine: &mut Engine) {
-        let model = engine
-            .active_hrtf_set
-            .as_ref()
-            .unwrap()
-            .diffuse_field_model()
-            .unwrap()
-            .clone();
-        Engine::set_source_diffuse_field_curve(
-            engine.sources.get_mut("bed:left").unwrap(),
-            Some(model.as_ref()),
-            &engine.vbap,
-            None,
-        );
-        assert!(engine.sources["bed:left"].diffuse_field_direction.is_some());
-    }
-
     #[test]
-    fn preset_and_room_publication_restart_direction_model_and_clear_old_curves() {
+    fn preset_and_room_publication_preserve_prepared_diffuse_field_bank() {
         let mut engine = Engine::new(48_000, 2);
         engine.set_layout(vbap::LayoutId::Dolby7_1_4).unwrap();
         engine
@@ -2662,19 +3236,16 @@ mod diffuse_field_hrtf_publish_tests {
         engine
             .set_listening_profile(crate::listening_profile::Settings {
                 diffuse_field_tuning: true,
-                per_source_diffuse_field: true,
                 ..Default::default()
             })
             .unwrap();
-        let mut source = Source {
+        let source = Source {
             kind: SourceKind::Bed,
             bed_label: Some("FrontLeft".into()),
             ..Default::default()
         };
-        source.diffuse_field.prepare(48_000, true).unwrap();
         engine.sources.insert("bed:left".into(), source);
         engine.route_source_now("bed:left", 0).unwrap();
-        seed_direction(&mut engine);
 
         engine
             .configure_hrtf_preset(
@@ -2684,17 +3255,13 @@ mod diffuse_field_hrtf_publish_tests {
                 false,
             )
             .unwrap();
-        assert!(engine.sources["bed:left"].diffuse_field_direction.is_none());
         assert!(
             engine
                 .active_hrtf_set
                 .as_ref()
                 .unwrap()
-                .diffuse_field_model()
-                .is_some(),
-            "preset publication did not request the replacement HRTF model"
+                .diffuse_field_enabled()
         );
-        seed_direction(&mut engine);
 
         engine
             .configure_room_with_hrtf(
@@ -2704,17 +3271,13 @@ mod diffuse_field_hrtf_publish_tests {
                 0.0,
             )
             .unwrap();
-        assert!(engine.sources["bed:left"].diffuse_field_direction.is_none());
         assert!(
             engine
                 .active_hrtf_set
                 .as_ref()
                 .unwrap()
-                .diffuse_field_model()
-                .is_some(),
-            "room publication did not request the replacement HRTF model"
+                .diffuse_field_enabled()
         );
-        seed_direction(&mut engine);
     }
 }
 
@@ -2723,20 +3286,52 @@ mod seek_activity_restart_tests {
     use super::*;
     #[test]
     fn seek_restart_publishes_running_state_before_activity_is_polled() {
-        let mut state=Engine::new(48000,2);
-        state.replace_hrtf(hrtf::NativeHrtfSet::synthetic(16,128,128).unwrap(),0.0).unwrap();
-        let fifo=stereo_fifo::StereoFifo::new(4096);
-        let telemetry=RuntimeTelemetry::default();
-        handle_command(&mut state,Command::SeekReset{origin:96000,target:102144},&fifo,&telemetry);
+        let mut state = Engine::new(48000, 2);
+        state
+            .replace_hrtf(hrtf::NativeHrtfSet::synthetic(16, 128, 128).unwrap(), 0.0)
+            .unwrap();
+        let fifo = stereo_fifo::StereoFifo::new(4096);
+        let telemetry = RuntimeTelemetry::default();
+        handle_command(
+            &mut state,
+            Command::SeekReset {
+                origin: 96000,
+                target: 102144,
+            },
+            &fifo,
+            &telemetry,
+        );
         assert!(telemetry.paused.load(Ordering::Acquire));
-        handle_command(&mut state,Command::AddSource{id:"obj:7".into(),at:None,bed_label:None},&fifo,&telemetry);
-        handle_command(&mut state,Command::StartAt{origin:96000},&fifo,&telemetry);
+        handle_command(
+            &mut state,
+            Command::AddSource {
+                id: "obj:7".into(),
+                at: None,
+                bed_label: None,
+            },
+            &fifo,
+            &telemetry,
+        );
+        handle_command(
+            &mut state,
+            Command::StartAt { origin: 96000 },
+            &fifo,
+            &telemetry,
+        );
         assert!(!state.paused);
-        assert!(!telemetry.paused.load(Ordering::Acquire),"audible resumed transport must not suppress sounding IDs as paused");
-        let source=state.sources.get_mut("obj:7").unwrap();source.activity_until=103000;
+        assert!(
+            !telemetry.paused.load(Ordering::Acquire),
+            "audible resumed transport must not suppress sounding IDs as paused"
+        );
+        let source = state.sources.get_mut("obj:7").unwrap();
+        source.activity_until = 103000;
         state.queue_object_activity_snapshot(102144);
-        state.emit_consumed_object_activity(102144,&telemetry);
-        assert_eq!(telemetry.sounding_object_ids(),vec![7],"activity must reach the UI without a second user pause/resume");
+        state.emit_consumed_object_activity(102144, &telemetry);
+        assert_eq!(
+            telemetry.sounding_object_ids(),
+            vec![7],
+            "activity must reach the UI without a second user pause/resume"
+        );
     }
 }
 

@@ -26,6 +26,12 @@
   },
   "azimuthConvention": "target and source positive azimuth = left (counter-clockwise, ADM/ITU)",
   "processing": {
+    "diffuseField": {
+      "state": "publisher-equalized",
+      "preparation": "none",
+      "method": "sadie-ii-two-stage-dfe",
+      "perEar": true
+    },
     "dryTapLimit": 512,
     "wetTapLimit": 512,
     "peakNormalized": false,

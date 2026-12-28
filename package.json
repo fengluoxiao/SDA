@@ -19,6 +19,7 @@
     "hrtf:subject-dense-test": "node scripts/test-subject-dense-hrtf.mjs",
     "hrtf:calibrate": "node scripts/build-calibrated-hrtf.mjs",
     "hrtf:analyze": "node scripts/analyze-hrtf-calibration.mjs",
+    "hrtf:diffuse-field": "node scripts/prepare-diffuse-field-filters.mjs",
     "hrtf:verify": "node scripts/verify-hrtf-assets.mjs",
     "acoustics:test": "node scripts/test/acoustics.test.mjs && node scripts/test/hrtf-source.test.mjs && node scripts/test/impulse-metrics.test.mjs",
     "dev": "pnpm --parallel --filter @sda/web --filter @sda/desktop dev",

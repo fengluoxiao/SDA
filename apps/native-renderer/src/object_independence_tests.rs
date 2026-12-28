@@ -16,16 +16,16 @@ enum Signal {
 }
 
 fn source(index: usize, extended: bool) -> Source {
-    let positions = [
-        [-0.6, 0.8, 0.0],
-        [0.6, -0.8, 0.3],
-        [0.0, 0.25, 0.97],
-    ];
+    let positions = [[-0.6, 0.8, 0.0], [0.6, -0.8, 0.3], [0.0, 0.25, 0.97]];
     let mut s = Source {
         kind: SourceKind::Object,
         object_id: Some(100 + index as u32 * 7),
         position: positions[index % ACTIVE],
-        extent: if extended { [0.4, 0.25, 0.15] } else { [0.0; 3] },
+        extent: if extended {
+            [0.4, 0.25, 0.15]
+        } else {
+            [0.0; 3]
+        },
         spread: if extended { 0.3 } else { 0.0 },
         diffuse: if extended { 0.25 } else { 0.0 },
         gain: 0.7,
@@ -34,40 +34,68 @@ fn source(index: usize, extended: bool) -> Source {
         availability_target: 1.0,
         ..Default::default()
     };
-    s.spatial_events.insert(577, SpatialEvent {
-        position: positions[(index + 1) % ACTIVE],
-        spread: if extended { 0.5 } else { 0.0 },
-        extent: if extended { [0.6, 0.3, 0.2] } else { [0.0; 3] },
-        diffuse: if extended { 0.4 } else { 0.0 },
-        horizontal_only: false,
-        zone_exclusion: Default::default(),
-        distance_m: None,
-        distance_infinite: false,
-        depth_only: false,
-        ramp: 1729,
-    });
-    s.gain_events.insert(3333, GainEvent { gain: 0.3, ramp: 477 });
+    s.spatial_events.insert(
+        577,
+        SpatialEvent {
+            position: positions[(index + 1) % ACTIVE],
+            spread: if extended { 0.5 } else { 0.0 },
+            extent: if extended { [0.6, 0.3, 0.2] } else { [0.0; 3] },
+            diffuse: if extended { 0.4 } else { 0.0 },
+            horizontal_only: false,
+            zone_exclusion: Default::default(),
+            distance_m: None,
+            distance_infinite: false,
+            depth_only: false,
+            ramp: 1729,
+        },
+    );
+    s.gain_events.insert(
+        3333,
+        GainEvent {
+            gain: 0.3,
+            ramp: 477,
+        },
+    );
     s.mute_events.insert(8193, true);
     s.mute_events.insert(9999, false);
     s
 }
 
 fn pcm(index: usize, signal: Signal) -> Vec<f32> {
-    let seed_index = match signal { Signal::Independent => index, _ => 0 };
+    let seed_index = match signal {
+        Signal::Independent => index,
+        _ => 0,
+    };
     let mut seed = 0x134e_57abu32.wrapping_add(seed_index as u32 * 7919);
-    (0..FRAMES).map(|i| {
-        seed ^= seed << 13;
-        seed ^= seed >> 17;
-        seed ^= seed << 5;
-        let x = (f64::from(seed) / f64::from(u32::MAX) * 2.0 - 1.0) as f32;
-        let sign = if matches!(signal, Signal::Antiphase) && index % 2 == 1 { -1.0 } else { 1.0 };
-        // The last five declared objects stay silent. They force the production
-        // source-major mixer without contributing to the independent oracle.
-        if index >= ACTIVE || i >= 11_000 { 0.0 } else { x * sign * 0.0003 }
-    }).collect()
+    (0..FRAMES)
+        .map(|i| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let x = (f64::from(seed) / f64::from(u32::MAX) * 2.0 - 1.0) as f32;
+            let sign = if matches!(signal, Signal::Antiphase) && index % 2 == 1 {
+                -1.0
+            } else {
+                1.0
+            };
+            // The last five declared objects stay silent. They force the production
+            // source-major mixer without contributing to the independent oracle.
+            if index >= ACTIVE || i >= 11_000 {
+                0.0
+            } else {
+                x * sign * 0.0003
+            }
+        })
+        .collect()
 }
 
-fn engine(set: &hrtf::NativeHrtfSet, layout: vbap::LayoutId, codec: &str, fast: bool, enhanced_width: bool) -> Engine {
+fn engine(
+    set: &hrtf::NativeHrtfSet,
+    layout: vbap::LayoutId,
+    codec: &str,
+    fast: bool,
+    enhanced_width: bool,
+) -> Engine {
     let mut e = Engine::new(48_000, 2);
     e.set_layout(layout).unwrap();
     e.replace_hrtf(set.clone(), 0.04).unwrap();
@@ -75,19 +103,31 @@ fn engine(set: &hrtf::NativeHrtfSet, layout: vbap::LayoutId, codec: &str, fast: 
     // Retain the actual enhanced width filter, but isolate it from nonlinear
     // programme-wide adaptation and transient-dependent reflection gating.
     e.authored.source_spatial_handled = true;
-    e.bus_renderer.as_mut().unwrap().bypass_presentation_for_diagnostics();
+    e.bus_renderer
+        .as_mut()
+        .unwrap()
+        .bypass_presentation_for_diagnostics();
     e.set_spatial_balance(false);
     e.program_enabled = false;
     e.front_common.enabled = false;
     e.set_direct_objects(true).unwrap();
     e.set_directional_hrtf(true);
     e.set_program_codec(codec.into());
-    e.source_extent = source_extent::Settings { enabled: true, width: 0.0, diffusion: 0.0 };
+    e.source_extent = source_extent::Settings {
+        enabled: true,
+        width: 0.0,
+        diffusion: 0.0,
+    };
     e.direct_mix = 1.0;
     e.disable_fast_objects = !fast;
     e.set_output_volume(1.0, true);
     e.set_master_preamp_db(0.0).unwrap();
-    e.head_pose = Some([0.0, 0.0, (7.5_f32.to_radians()).sin(), (7.5_f32.to_radians()).cos()]);
+    e.head_pose = Some([
+        0.0,
+        0.0,
+        (7.5_f32.to_radians()).sin(),
+        (7.5_f32.to_radians()).cos(),
+    ]);
     e.output_active = true;
     e.paused = false;
     e
@@ -103,36 +143,61 @@ fn render(
     only: Option<usize>,
     chunk: usize,
 ) -> (Vec<f32>, Value) {
-    render_policy(set,layout,codec,fast,extended,signal,only,chunk,false,false)
+    render_policy(
+        set, layout, codec, fast, extended, signal, only, chunk, false, false,
+    )
 }
 
-fn render_policy(set:&hrtf::NativeHrtfSet,layout:vbap::LayoutId,codec:&str,fast:bool,
-    extended:bool,signal:Signal,only:Option<usize>,chunk:usize,dry_extent:bool,
-    per_source_diffuse_field:bool)->(Vec<f32>,Value) {
+fn render_policy(
+    set: &hrtf::NativeHrtfSet,
+    layout: vbap::LayoutId,
+    codec: &str,
+    fast: bool,
+    extended: bool,
+    signal: Signal,
+    only: Option<usize>,
+    chunk: usize,
+    dry_extent: bool,
+    diffuse_field_tuning: bool,
+) -> (Vec<f32>, Value) {
     let mut e = engine(set, layout, codec, fast, extended);
-    if per_source_diffuse_field {
+    if diffuse_field_tuning {
         e.set_listening_profile(listening_profile::Settings {
             diffuse_field_tuning: true,
-            per_source_diffuse_field: true,
             ..Default::default()
-        }).unwrap();
+        })
+        .unwrap();
+        e.bus_renderer
+            .as_mut()
+            .unwrap()
+            .bypass_presentation_for_diagnostics();
     }
     for index in 0..SOURCES {
-        if only.is_some_and(|selected| index != selected) { continue; }
+        if only.is_some_and(|selected| index != selected) {
+            continue;
+        }
         let mut s = source(index, extended);
         if dry_extent {
-            s.diffuse=0.0;
-            for event in s.spatial_events.values_mut(){event.diffuse=0.0;}
+            s.diffuse = 0.0;
+            for event in s.spatial_events.values_mut() {
+                event.diffuse = 0.0;
+            }
         }
         s.samples.write(0, 0, &pcm(index, signal));
         let key = format!("obj:{}", 100 + index * 7);
         e.sources.insert(key.clone(), s);
         e.route_source_now(&key, 0).unwrap();
     }
-    let initial_positions: HashMap<_, _> = e.sources.iter().filter_map(|(id, source)| {
-        source.object_id.is_some_and(|object_id| object_id < 121)
-            .then(|| (id.clone(), source.position))
-    }).collect();
+    let initial_positions: HashMap<_, _> = e
+        .sources
+        .iter()
+        .filter_map(|(id, source)| {
+            source
+                .object_id
+                .is_some_and(|object_id| object_id < 121)
+                .then(|| (id.clone(), source.position))
+        })
+        .collect();
     let mut moved_objects = std::collections::HashSet::new();
     let mut motion_blocks = 0_u64;
     let mut out = vec![0.0; FRAMES * 2];
@@ -143,7 +208,10 @@ fn render_policy(set:&hrtf::NativeHrtfSet,layout:vbap::LayoutId,codec:&str,fast:
                 if source.motion.is_some() {
                     motion_blocks += 1;
                 }
-                if initial_positions.get(id).is_some_and(|initial| *initial != source.position) {
+                if initial_positions
+                    .get(id)
+                    .is_some_and(|initial| *initial != source.position)
+                {
                     moved_objects.insert(id.clone());
                 }
             }
@@ -153,77 +221,170 @@ fn render_policy(set:&hrtf::NativeHrtfSet,layout:vbap::LayoutId,codec:&str,fast:
     moved_objects.sort();
     assert_eq!(e.sample_pos, FRAMES as u64, "native source clock stalled");
     assert!(out.iter().all(|x| x.is_finite()));
-    assert_eq!(e.output_dynamics.gain_db(), 0.0, "nonlinear output gain invalidates the oracle");
-    assert_eq!(e.peak_guard.diagnostic_gain(), 1.0, "peak protection invalidates the oracle");
+    assert_eq!(
+        e.output_dynamics.gain_db(),
+        0.0,
+        "nonlinear output gain invalidates the oracle"
+    );
+    assert_eq!(
+        e.peak_guard.diagnostic_gain(),
+        1.0,
+        "peak protection invalidates the oracle"
+    );
     assert!(!e.front_common.enabled && !e.spatial_balance.enabled && !e.program_enabled);
-    assert!(!e.bus_renderer.as_ref().unwrap().presentation_active_for_diagnostics());
-    for s in e.sources.values().filter(|s| s.object_id.is_some_and(|id| id < 121)) {
-        let route = s.continuous.as_ref().unwrap().applied_route_for_audit().unwrap();
-        assert_eq!(route.0.perceptual_width, extended, "width model was not exercised");
+    assert!(
+        !e.bus_renderer
+            .as_ref()
+            .unwrap()
+            .presentation_active_for_diagnostics()
+    );
+    for s in e
+        .sources
+        .values()
+        .filter(|s| s.object_id.is_some_and(|id| id < 121))
+    {
+        let route = s
+            .continuous
+            .as_ref()
+            .unwrap()
+            .applied_route_for_audit()
+            .unwrap();
+        assert_eq!(
+            route.0.perceptual_width, extended,
+            "width model was not exercised"
+        );
     }
     let peak = out.iter().map(|x| x.abs()).fold(0.0f32, f32::max);
-    let tail_energy = out[14_336 * 2..].iter().map(|v| f64::from(*v).powi(2)).sum::<f64>();
-    let mut motion: Vec<_> = e.sources.iter().filter(|(_, source)| {
-        source.object_id.is_some_and(|id| id < 121)
-    }).map(|(id, source)| json!({
-        "id": id,
-        "position": source.position,
-        "extent": source.extent,
-        "spread": source.spread,
-        "diffuse": source.diffuse,
-        "gain": source.gain,
-        "motionActive": source.motion.is_some(),
-        "pendingGainEvents": source.gain_events.len(),
-    })).collect::<Vec<_>>();
+    let tail_energy = out[14_336 * 2..]
+        .iter()
+        .map(|v| f64::from(*v).powi(2))
+        .sum::<f64>();
+    let mut motion: Vec<_> = e
+        .sources
+        .iter()
+        .filter(|(_, source)| source.object_id.is_some_and(|id| id < 121))
+        .map(|(id, source)| {
+            json!({
+                "id": id,
+                "position": source.position,
+                "extent": source.extent,
+                "spread": source.spread,
+                "diffuse": source.diffuse,
+                "gain": source.gain,
+                "motionActive": source.motion.is_some(),
+                "pendingGainEvents": source.gain_events.len(),
+            })
+        })
+        .collect::<Vec<_>>();
     motion.sort_by(|left, right| left["id"].as_str().cmp(&right["id"].as_str()));
-    (out, json!({"peak":peak,"tailEnergy":tail_energy,"sourceMajorBlocks":e.fast_object_blocks,
+    (
+        out,
+        json!({"peak":peak,"tailEnergy":tail_energy,"sourceMajorBlocks":e.fast_object_blocks,
         "routeUpdates":e.route_update_count,"clock":e.sample_pos,"motion":motion,
-        "motionBlocks":motion_blocks,"movedObjects":moved_objects}))
+        "motionBlocks":motion_blocks,"movedObjects":moved_objects}),
+    )
 }
 
 #[test]
 fn fused_shared_extent_is_independent_through_native_mixers_and_codec_labels() {
-    let manifest=std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../assets/hrtf/apple-hrtfhq-v1/hrtf-dense/hrtf-set.json");
-    let set=hrtf::NativeHrtfSet::load_calibrated(&manifest).unwrap();
-    for layout in [vbap::LayoutId::Dolby7_1_4,vbap::LayoutId::Sony360Ra13] {
-        let mut oracle=vec![0.0;FRAMES*2];
+    let set = hrtf::NativeHrtfSet::load_calibrated(&manifest).unwrap();
+    for layout in [vbap::LayoutId::Dolby7_1_4, vbap::LayoutId::Sony360Ra13] {
+        let mut oracle = vec![0.0; FRAMES * 2];
         for index in 0..ACTIVE {
-            let (solo,_)=render_policy(&set,layout,"adm",false,true,Signal::Independent,Some(index),257,true,false);
-            for (total,value)in oracle.iter_mut().zip(solo){*total+=value;}
+            let (solo, _) = render_policy(
+                &set,
+                layout,
+                "adm",
+                false,
+                true,
+                Signal::Independent,
+                Some(index),
+                257,
+                true,
+                false,
+            );
+            for (total, value) in oracle.iter_mut().zip(solo) {
+                *total += value;
+            }
         }
-        for (codec,fast,chunk)in [("adm",false,173),("eac3",true,1024),("truehd",true,257),
-            ("mpegh",true,1024),("av3a",true,257),("ac4",true,173),("iamf",true,257),("dts",true,1024),("sdar",true,257)] {
-            let (actual,state)=render_policy(&set,layout,codec,fast,true,Signal::Independent,None,chunk,true,false);
-            assert_eq!(state["sourceMajorBlocks"].as_u64().unwrap()>0,fast);
-            let error=compare(&actual,&oracle);
-            assert!(error["maximumAbsoluteError"].as_f64().unwrap()<2e-6,"{codec}: {error}");
-            assert!(error["relativeRmsError"].as_f64().unwrap()<1e-4,"{codec}: {error}");
+        for (codec, fast, chunk) in [
+            ("adm", false, 173),
+            ("eac3", true, 1024),
+            ("truehd", true, 257),
+            ("mpegh", true, 1024),
+            ("av3a", true, 257),
+            ("ac4", true, 173),
+            ("iamf", true, 257),
+            ("dts", true, 1024),
+            ("sdar", true, 257),
+        ] {
+            let (actual, state) = render_policy(
+                &set,
+                layout,
+                codec,
+                fast,
+                true,
+                Signal::Independent,
+                None,
+                chunk,
+                true,
+                false,
+            );
+            assert_eq!(state["sourceMajorBlocks"].as_u64().unwrap() > 0, fast);
+            let error = compare(&actual, &oracle);
+            assert!(
+                error["maximumAbsoluteError"].as_f64().unwrap() < 2e-6,
+                "{codec}: {error}"
+            );
+            assert!(
+                error["relativeRmsError"].as_f64().unwrap() < 1e-4,
+                "{codec}: {error}"
+            );
         }
     }
 }
 
 #[test]
-fn per_source_diffuse_field_preserves_moving_objects_in_both_native_mixers() {
+fn hrtf_diffuse_field_preserves_moving_objects_in_both_native_mixers() {
     let set = hrtf::NativeHrtfSet::synthetic(24, 96, 768).unwrap();
     for layout in [vbap::LayoutId::Dolby7_1_4, vbap::LayoutId::Sony360Ra13] {
         let (general, general_state) = render_policy(
-            &set, layout, "adm", false, true, Signal::Independent, None, 257, true, true,
+            &set,
+            layout,
+            "adm",
+            false,
+            true,
+            Signal::Independent,
+            None,
+            257,
+            true,
+            true,
         );
         let (source_major, source_major_state) = render_policy(
-            &set, layout, "adm", true, true, Signal::Independent, None, 1024, true, true,
+            &set,
+            layout,
+            "adm",
+            true,
+            true,
+            Signal::Independent,
+            None,
+            1024,
+            true,
+            true,
         );
         assert!(
             source_major_state["sourceMajorBlocks"].as_u64().unwrap() > 0,
-            "per-source diffuse field did not exercise the source-major object mixer"
+            "diffuse-field tuning did not exercise the source-major object mixer"
         );
         assert_eq!(
             general_state["routeUpdates"], source_major_state["routeUpdates"],
-            "per-source filtering changed moving-object route updates"
+            "diffuse-field tuning changed moving-object route updates"
         );
         assert_eq!(
             general_state["motion"], source_major_state["motion"],
-            "per-source filtering changed an object's position, extent or gain trajectory"
+            "diffuse-field tuning changed an object's position, extent or gain trajectory"
         );
         assert!(
             general_state["motionBlocks"].as_u64().unwrap() > 0
@@ -232,7 +393,7 @@ fn per_source_diffuse_field_preserves_moving_objects_in_both_native_mixers() {
         );
         assert_eq!(
             general_state["movedObjects"], source_major_state["movedObjects"],
-            "per-source filtering changed which objects moved during rendering"
+            "diffuse-field tuning changed which objects moved during rendering"
         );
         assert_eq!(
             source_major_state["movedObjects"].as_array().unwrap().len(),
@@ -258,29 +419,57 @@ fn per_source_diffuse_field_preserves_moving_objects_in_both_native_mixers() {
 
 fn compare(a: &[f32], b: &[f32]) -> Value {
     assert_eq!(a.len(), b.len());
-    let max_error = a.iter().zip(b).map(|(a,b)| (a-b).abs()).fold(0.0f32, f32::max);
+    let max_error = a
+        .iter()
+        .zip(b)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
     let reference = b.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>();
-    let error = a.iter().zip(b).map(|(a,b)| f64::from(a-b).powi(2)).sum::<f64>();
+    let error = a
+        .iter()
+        .zip(b)
+        .map(|(a, b)| f64::from(a - b).powi(2))
+        .sum::<f64>();
     json!({"maximumAbsoluteError":max_error,"relativeRmsError":(error/reference.max(1e-30)).sqrt()})
 }
 
-fn independence(set: &hrtf::NativeHrtfSet, layout: vbap::LayoutId, extended: bool, signal: Signal) -> Value {
+fn independence(
+    set: &hrtf::NativeHrtfSet,
+    layout: vbap::LayoutId,
+    extended: bool,
+    signal: Signal,
+) -> Value {
     let mut sum = vec![0.0; FRAMES * 2];
     for index in 0..ACTIVE {
-        let (solo, state) = render(set, layout, "adm", false, extended, signal, Some(index), 257);
+        let (solo, state) = render(
+            set,
+            layout,
+            "adm",
+            false,
+            extended,
+            signal,
+            Some(index),
+            257,
+        );
         assert_eq!(state["sourceMajorBlocks"], 0);
         assert!(state["peak"].as_f64().unwrap() > 1e-6, "silent oracle");
-        for (total, value) in sum.iter_mut().zip(solo) { *total += value; }
+        for (total, value) in sum.iter_mut().zip(solo) {
+            *total += value;
+        }
     }
     let mut variants = Vec::new();
     for (fast, chunk) in [(false, 173), (true, 1024), (true, 257)] {
         let (mix, state) = render(set, layout, "adm", fast, extended, signal, None, chunk);
         assert_eq!(state["sourceMajorBlocks"].as_u64().unwrap() > 0, fast);
         let delta = compare(&mix, &sum);
-        assert!(delta["maximumAbsoluteError"].as_f64().unwrap() < 2e-6,
-            "object state differs from independent native renders: {layout:?}, extent={extended}, {signal:?}, fast={fast}, chunk={chunk}, {delta}");
-        assert!(delta["relativeRmsError"].as_f64().unwrap() < 1e-4,
-            "low signal level concealed a relative object error: {delta}");
+        assert!(
+            delta["maximumAbsoluteError"].as_f64().unwrap() < 2e-6,
+            "object state differs from independent native renders: {layout:?}, extent={extended}, {signal:?}, fast={fast}, chunk={chunk}, {delta}"
+        );
+        assert!(
+            delta["relativeRmsError"].as_f64().unwrap() < 1e-4,
+            "low signal level concealed a relative object error: {delta}"
+        );
         variants.push(json!({"fast":fast,"chunk":chunk,"difference":delta,"state":state}));
     }
     json!({"layout":layout.as_str(),"extended":extended,"signal":format!("{signal:?}"),"variants":variants})
@@ -302,14 +491,37 @@ fn object_independence_survives_motion_width_diffusion_and_mute_in_both_mixers()
 fn object_codec_labels_do_not_change_the_same_decoded_spatial_scene() {
     let set = hrtf::NativeHrtfSet::synthetic(24, 96, 768).unwrap();
     for layout in [vbap::LayoutId::Dolby7_1_4, vbap::LayoutId::Sony360Ra13] {
-        let (reference, _) = render(&set, layout, "adm", true, true, Signal::Independent, None, 1024);
+        let (reference, _) = render(
+            &set,
+            layout,
+            "adm",
+            true,
+            true,
+            Signal::Independent,
+            None,
+            1024,
+        );
         // Deliberately post-decode: this verifies the common rendering contract,
         // not bitstream decoding or support for every profile of these formats.
-        for codec in ["eac3", "truehd", "mpegh", "av3a", "ac4", "iamf", "dts", "sdar"] {
-            let (actual, state) = render(&set, layout, codec, true, true, Signal::Independent, None, 257);
+        for codec in [
+            "eac3", "truehd", "mpegh", "av3a", "ac4", "iamf", "dts", "sdar",
+        ] {
+            let (actual, state) = render(
+                &set,
+                layout,
+                codec,
+                true,
+                true,
+                Signal::Independent,
+                None,
+                257,
+            );
             assert!(state["sourceMajorBlocks"].as_u64().unwrap() > 0);
             let delta = compare(&actual, &reference);
-            assert!(delta["maximumAbsoluteError"].as_f64().unwrap() < 2e-6, "codec={codec}, {layout:?}: {delta}");
+            assert!(
+                delta["maximumAbsoluteError"].as_f64().unwrap() < 2e-6,
+                "codec={codec}, {layout:?}: {delta}"
+            );
         }
     }
 }
@@ -317,14 +529,18 @@ fn object_codec_labels_do_not_change_the_same_decoded_spatial_scene() {
 #[test]
 fn an_unexcited_object_has_no_other_objects_audio_or_tail() {
     let set = hrtf::NativeHrtfSet::synthetic(24, 96, 768).unwrap();
-    for per_source_diffuse_field in [false, true] {
+    for diffuse_field_tuning in [false, true] {
         let mut e = engine(&set, vbap::LayoutId::Dolby7_1_4, "adm", true, true);
-        if per_source_diffuse_field {
+        if diffuse_field_tuning {
             e.set_listening_profile(listening_profile::Settings {
                 diffuse_field_tuning: true,
-                per_source_diffuse_field: true,
                 ..Default::default()
-            }).unwrap();
+            })
+            .unwrap();
+            e.bus_renderer
+                .as_mut()
+                .unwrap()
+                .bypass_presentation_for_diagnostics();
         }
         for index in 0..SOURCES {
             let mut s = source(index, true);
@@ -338,9 +554,17 @@ fn an_unexcited_object_has_no_other_objects_audio_or_tail() {
             e.render_into(&mut block, 2);
             for index in ACTIVE..SOURCES {
                 let s = &e.sources[&format!("obj:{}", 100 + index * 7)];
-                let continuous = s.continuous.as_ref().expect("fixture did not enter per-object rendering");
-                assert!(continuous.frames.iter().all(|frame| frame.input == 0.0 && frame.output == [0.0; 2]),
-                    "perSource={per_source_diffuse_field}: unexcited object {index} acquired another object's diffuse-field or convolution history");
+                let continuous = s
+                    .continuous
+                    .as_ref()
+                    .expect("fixture did not enter per-object rendering");
+                assert!(
+                    continuous
+                        .frames
+                        .iter()
+                        .all(|frame| frame.input == 0.0 && frame.output == [0.0; 2]),
+                    "diffuseField={diffuse_field_tuning}: unexcited object {index} acquired another object's diffuse-field or convolution history"
+                );
             }
         }
     }

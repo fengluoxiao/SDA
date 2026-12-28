@@ -101,6 +101,11 @@ class SdaModule : Module() {
         val value = context.getSharedPreferences("sda-rendering", 0).getFloat("spatialCueDb", -6f).toDouble()
         return if (value in listOf(0.0, -3.0, -6.0, -9.0, -12.0)) value else -6.0
     }
+    private fun diffuseFieldTuning(): Boolean {
+        val context = appContext.reactContext ?: return false
+        val json = context.getSharedPreferences("sda-rendering", 0).getString("listeningProfile", null) ?: return false
+        return runCatching { JSONObject(json).optBoolean("diffuseFieldTuning", false) }.getOrDefault(false)
+    }
 
     private fun restoreSpatialCues(ptr: Long, layout: String) {
         val db = spatialCueDb()
@@ -108,14 +113,20 @@ class SdaModule : Module() {
         if (db == -6.0 && savedReferenceRoom().isEmpty()) return
         val context = appContext.reactContext ?: error("no react context")
         val path = java.io.File(context.filesDir, "hrtf-restored/hrtf-dense/hrtf-set.json").absolutePath
-        val prepared = SdaEngine.nativePrepareReferenceMonitor(path, layout, savedReferenceRoom(), Math.pow(10.0, db / 20.0).toFloat())
+        val prepared = SdaEngine.nativePrepareReferenceMonitor(path, layout, savedReferenceRoom(), Math.pow(10.0, db / 20.0).toFloat(), diffuseFieldTuning())
         check(prepared != 0L) { "空间线索准备失败" }
         try { val error = SdaEngine.nativeApplySpatialCues(ptr, prepared); check(error.isEmpty()) { error } }
         finally { SdaEngine.nativeFreeSpatialCues(prepared) }
     }
 
     private fun savedReferenceRoom(): String = ""
-    private data class RenderingSelection(val handle: Long, val generation: Long, val layout: String, val epoch: Long)
+    private data class RenderingSelection(
+        val handle: Long,
+        val generation: Long,
+        val layout: String,
+        val epoch: Long,
+        val diffuseFieldTuning: Boolean,
+    )
     private fun selectReferenceRoom(id: String, db: Double? = null) {
         require(id.isEmpty()) { "使用 SDA Spatial 统一渲染" }
         val context = appContext.reactContext ?: error("no react context")
@@ -131,11 +142,23 @@ class SdaModule : Module() {
             renderingSelectionEpoch += 1
             discardIdleRenderer()
             if (handle == 0L) { save(); null }
-            else RenderingSelection(handle, generation, activeLayout, renderingSelectionEpoch)
+            else RenderingSelection(
+                handle,
+                generation,
+                activeLayout,
+                renderingSelectionEpoch,
+                diffuseFieldTuning(),
+            )
         } ?: return
         val path = java.io.File(context.filesDir, "hrtf-restored/hrtf-dense/hrtf-set.json").absolutePath
         // File parsing / FFT preparation never holds the feed lock.
-        val prepared = SdaEngine.nativePrepareReferenceMonitor(path, snapshot.layout, id, Math.pow(10.0, gainDb / 20.0).toFloat())
+        val prepared = SdaEngine.nativePrepareReferenceMonitor(
+            path,
+            snapshot.layout,
+            id,
+            Math.pow(10.0, gainDb / 20.0).toFloat(),
+            snapshot.diffuseFieldTuning,
+        )
         check(prepared != 0L) { "参考监听室准备失败" }
         try {
             synchronized(nativeLock) {
@@ -197,6 +220,7 @@ class SdaModule : Module() {
         }
         hrtfLoadStatus = "空间渲染资源已就绪，正在加载"
         val settings = renderingSettings()
+        val listening = runCatching { JSONObject(settings.getString("listeningProfile")) }.getOrNull()
         val config = JSONObject().put("sampleRate", 48000).put("outputChannels", 2)
             .put("headphoneService", headphoneLibrary?.handle ?: 0L)
             .put("layout", layout).put("directObjectHrtf", settings.getBoolean("direct"))
@@ -204,7 +228,8 @@ class SdaModule : Module() {
             .put("binauralEnabled", settings.optBoolean("binauralEnabled", true))
             .put("objectRendering", settings.getBoolean("direct") || settings.getBoolean("directional"))
             .put("referenceMonitor", settings.getString("roomId"))
-            .put("hrtfWetWeight", settings.getDouble("hrtfWetWeight")).toString()
+            .put("hrtfWetWeight", settings.getDouble("hrtfWetWeight"))
+            .put("diffuseFieldTuning", listening?.optBoolean("diffuseFieldTuning", false) ?: false).toString()
         val assetDirectory = "hrtf-restored/hrtf-dense"
         val manifest = java.io.File(context.filesDir, "$assetDirectory/hrtf-set.json")
         val manifestInfo = JSONObject(manifest.readText())
@@ -942,15 +967,15 @@ class SdaModule : Module() {
                     require(v.isFinite() && if (key == "rear" || key == "height") v in 0.5..1.5 else v in -3.0..3.0) { "试听参数超出范围" }
                 }
                 val diffuseFieldTuning = if (value.has("diffuseFieldTuning")) value.getBoolean("diffuseFieldTuning") else false
-                val perSourceDiffuseField = if (value.has("perSourceDiffuseField")) value.getBoolean("perSourceDiffuseField") else false
-                require(!perSourceDiffuseField || diffuseFieldTuning) { "逐声源扩散场需要先开启完全扩散场调音" }
                 val normalized = org.json.JSONObject()
                     .put("rear", value.getDouble("rear"))
                     .put("height", value.getDouble("height"))
                     .put("bassDb", value.getDouble("bassDb"))
                     .put("trebleDb", value.getDouble("trebleDb"))
                     .put("diffuseFieldTuning", diffuseFieldTuning)
-                    .put("perSourceDiffuseField", perSourceDiffuseField)
+                    // Retired compatibility field: old values are validated
+                    // above and normalized off for the per-ear HRTF path.
+                    .put("perSourceDiffuseField", false)
                 val normalizedJson = normalized.toString()
                 if (handle != 0L && pipelineHandle == handle) {
                     val error = SdaEngine.nativeSetListeningProfile(handle, normalizedJson)
@@ -958,6 +983,9 @@ class SdaModule : Module() {
                 }
                 val context = appContext.reactContext ?: error("no react context")
                 check(context.getSharedPreferences("sda-rendering", 0).edit().putString("listeningProfile", normalizedJson).commit()) { "无法保存试听设置" }
+                // Any cue preparation started against the previous profile
+                // must fail its revision check and be retried explicitly.
+                renderingSelectionEpoch += 1
             }
         }
 
