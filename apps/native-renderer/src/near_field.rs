@@ -54,7 +54,8 @@ pub(crate) fn reflection_gain(
     infinite: bool,
     settings: Settings,
 ) -> f32 {
-    distance(position, metres, infinite, settings).map_or(1.0, |r| 0.25 + 0.75 * r.clamp(0.0, 1.0))
+    distance(position, metres, infinite, settings)
+        .map_or(1.0, |r| 0.25 + 0.75 * r.clamp(0.20, 1.0))
 }
 
 /// Relative spherical-spreading ear gains referenced to the same direction at
@@ -73,12 +74,15 @@ pub fn gains(position: [f32; 3], head: Option<[f32; 4]>, settings: Settings) -> 
         return [1.0; 2];
     }
     let r = (norm * settings.metres_per_unit).max(0.20);
-    // Fade the correction in across 1.0 -> 0.6 units so a source sitting on
-    // the ADM reference sphere stays untouched.
+    // Fade across the documented 0.20 m floor -> 1.0 m reference. The old
+    // 0.6 -> 1.0 fade saturated inside 0.6 m, making frontal/rear distances
+    // between 0.2 m and 0.6 m acoustically identical. A monotonic ramp keeps
+    // the same endpoints while preserving a static distance cue throughout
+    // the supported range.
     if r >= 1.0 {
         return [1.0; 2];
     }
-    let fade = (1.0 - r).max(0.0).min(0.4) / 0.4;
+    let fade = ((1.0 - r) / 0.8).clamp(0.0, 1.0);
     let lateral = p[0] / norm;
     let ear_gain = |ear: f32| {
         let near = (r * r + ear * ear - 2.0 * r * ear * lateral).sqrt();
@@ -287,6 +291,41 @@ mod tests {
         assert!(close[0] > farther[0]);
         assert_eq!(close, gains([0.0, -0.3, 0.0], None, settings));
         assert_eq!(farther, gains([0.0, -0.8, 0.0], None, settings));
+    }
+    #[test]
+    fn static_distance_and_dry_wet_cues_remain_monotonic_to_the_floor() {
+        let settings = Settings {
+            enabled: true,
+            ..Default::default()
+        };
+        let mut previous_front = [1.0_f32; 2];
+        let mut previous_ild_db = 0.0_f32;
+        let mut previous_reflection = 1.0_f32;
+        for radius in [1.0, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2] {
+            let front = gains([0.0, radius, 0.0], None, settings);
+            assert!(front[0] >= previous_front[0]);
+            assert!(front[1] >= previous_front[1]);
+            assert_eq!(front, gains([0.0, -radius, 0.0], None, settings));
+            previous_front = front;
+
+            let lateral = gains([-radius, 0.0, 0.0], None, settings);
+            let ild_db = 20.0 * (lateral[0] / lateral[1]).log10();
+            assert!(
+                ild_db >= previous_ild_db - 1e-6,
+                "lateral ILD did not grow as the source approached at {radius} m"
+            );
+            previous_ild_db = ild_db;
+
+            let reflection = reflection_gain([0.0, radius, 0.0], Some(radius), false, settings);
+            assert!(reflection <= previous_reflection);
+            previous_reflection = reflection;
+        }
+        // The 0.2 m floor applies consistently to direct presence, lateral
+        // shading and the room send instead of only to the direct gains.
+        assert_eq!(gains([0.0, 0.1, 0.0], None, settings), gains([0.0, 0.2, 0.0], None, settings));
+        assert_eq!(gains([-0.1, 0.0, 0.0], None, settings), gains([-0.2, 0.0, 0.0], None, settings));
+        assert_eq!(reflection_gain([0.0, 0.1, 0.0], Some(0.1), false, settings), 0.4);
+        assert_eq!(reflection_gain([0.0, 0.2, 0.0], Some(0.2), false, settings), 0.4);
     }
     #[test]
     fn bypass_is_exact_and_toggle_is_smooth() {

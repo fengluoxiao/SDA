@@ -49,6 +49,11 @@ struct PersonalHrtfStoreTest {
  static func require(_ ok: Bool, _ text: String) throws {
   if !ok { throw PersonalHrtfError.message(text) }
  }
+ static func reject(_ text: String, _ operation: () throws -> Void) throws {
+  var rejected = false
+  do { try operation() } catch { rejected = true }
+  try require(rejected, text)
+ }
 
  static func writeManifest(
   _ url: URL,
@@ -221,6 +226,92 @@ struct PersonalHrtfStoreTest {
   _ = try PersonalHrtfStore.selectedPath(environment: environment)
   try require(recorder.calls == 2, "explicit unverified SADIE profile skipped preparation")
 
-  print("PersonalHrtfStore: locked startup migration, idempotence, publisher-equalized skip and archive comparison passed.")
+  var gridRows: [[String:Any]] = [["azimuth":0,"elevation":-90]]
+  for elevation in [-30.0,30.0] {
+   for azimuth in 0..<16 {
+    gridRows.append(["azimuth":Double(azimuth)*22.5,"elevation":elevation])
+   }
+  }
+  gridRows.append(["azimuth":0,"elevation":90])
+  guard let support = try PersonalHrtfTriangleSupport.generate(gridRows) else {
+   throw PersonalHrtfError.message("regular grid did not generate triangle support")
+  }
+  let symmetricRows = gridRows.map { row -> [String:Any] in
+   ["azimuth":(row["azimuth"] as! Double) + 11.25,"elevation":row["elevation"]!]
+  }
+  try require(
+   try PersonalHrtfTriangleSupport.generate(symmetricRows) != nil,
+   "mirror-symmetric half-step grid was rejected"
+  )
+  let asymmetricRows = gridRows.map { row -> [String:Any] in
+   ["azimuth":(row["azimuth"] as! Double) + 17.5,"elevation":row["elevation"]!]
+  }
+  try require(
+   try PersonalHrtfTriangleSupport.generate(asymmetricRows) == nil,
+   "asymmetric regular grid accepted for native mirror pairing"
+  )
+  let nearMirrorRows = gridRows.map { row -> [String:Any] in
+   ["azimuth":(row["azimuth"] as! Double) + 11.25000005,"elevation":row["elevation"]!]
+  }
+  try require(
+   try PersonalHrtfTriangleSupport.generate(nearMirrorRows) == nil,
+   "near-mirror grid exceeded the native 1e-9 unit-vector tolerance"
+  )
+  var laterRingDrift = gridRows
+  laterRingDrift[17]["azimuth"] = (laterRingDrift[17]["azimuth"] as! Double) + 5e-8
+  try require(
+   try PersonalHrtfTriangleSupport.generate(laterRingDrift) == nil,
+   "single later-ring drift escaped actual-direction mirror pairing"
+  )
+  var booleanPosition = try JSONSerialization.jsonObject(with:support.data) as! [String:Any]
+  var encodedPositions = booleanPosition["positions"] as! [[String:Any]]
+  encodedPositions[1]["azimuth"] = true
+  booleanPosition["positions"] = encodedPositions
+  let booleanData = try JSONSerialization.data(withJSONObject:booleanPosition,options:[.sortedKeys])
+  try reject("boolean triangle coordinate accepted") {
+   _ = try PersonalHrtfTriangleSupport.validate(booleanData,rows:gridRows)
+  }
+  var supportManifest: [String:Any] = [
+   "triangleSupportFile": PersonalHrtfTriangleSupport.file,
+   "triangleSupportSha256": support.sha256,
+  ]
+  var supportProcessing: [String:Any] = [
+   "triangleSupport": PersonalHrtfTriangleSupport.provenance(support),
+  ]
+  try require(
+   try PersonalHrtfStore.validateTriangleSupport(
+    manifest:supportManifest,processing:supportProcessing,rows:gridRows,bytes:support.data
+   ) == PersonalHrtfTriangleSupport.file,
+   "verified triangle support rejected"
+  )
+  var badDigest = supportManifest
+  badDigest["triangleSupportSha256"] = String(repeating:"0",count:64)
+  try reject("tampered triangle digest accepted") {
+   _ = try PersonalHrtfStore.validateTriangleSupport(
+    manifest:badDigest,processing:supportProcessing,rows:gridRows,bytes:support.data
+   )
+  }
+  var badProvenance = supportProcessing
+  var provenance = badProvenance["triangleSupport"] as! [String:Any]
+  provenance["faces"] = (provenance["faces"] as! Int) + 1
+  badProvenance["triangleSupport"] = provenance
+  try reject("tampered triangle provenance accepted") {
+   _ = try PersonalHrtfStore.validateTriangleSupport(
+    manifest:supportManifest,processing:badProvenance,rows:gridRows,bytes:support.data
+   )
+  }
+  try reject("undeclared triangle support accepted") {
+   _ = try PersonalHrtfStore.validateTriangleSupport(
+    manifest:[:],processing:[:],rows:gridRows,bytes:support.data
+   )
+  }
+  try require(
+   try PersonalHrtfStore.validateTriangleSupport(
+    manifest:[:],processing:[:],rows:gridRows,bytes:nil
+   ) == nil,
+   "legacy archive without triangle support rejected"
+  )
+
+  print("PersonalHrtfStore: locked startup migration, idempotence, publisher-equalized skip, archive comparison and strict triangle support validation passed.")
  }
 }

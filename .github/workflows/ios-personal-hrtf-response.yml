@@ -4,6 +4,7 @@ on:
     branches: [codex/ios-personal-hrtf-local-20261119]
     paths:
       - '.github/workflows/ios-personal-hrtf-response.yml'
+      - 'apps/mobile/modules/sda-core/ios/PersonalHrtfTriangleSupport.swift'
       - 'apps/mobile/modules/sda-core/ios/PersonalHrtfResponseBuilder.swift'
       - 'scripts/check-ios-personal-hrtf-response.sh'
       - 'scripts/test/personal-hrtf-response-builder.swift'

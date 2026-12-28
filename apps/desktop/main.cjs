@@ -17,6 +17,7 @@ const { eventBatches } = require("./native-event-batches.cjs");
 const { RemoteSession } = require("./remote-session.cjs");
 const { loadRemoteCertificate } = require("./remote-certificate.cjs");
 const personalHrtf = require("./personal-hrtf.cjs");
+const personalHrtfRecommend = require("./personal-hrtf-recommend.cjs");
 const personalDiffuseField = require("./personal-hrtf-diffuse-field.cjs");
 const personalHrtfDirectory = () => path.join(app.getPath("userData"), "personal-hrtf");
 const cinemaProfiles = require("./cinema-profiles.cjs");
@@ -2147,6 +2148,10 @@ ipcMain.handle("sda:generate-personal-hrtf", async (_event, parameters, assessme
   personalHrtfImportBusy = true;
   try { return await personalHrtf.importInWorker(null, personalHrtfDirectory(), { parameters, assessment }); }
   finally { personalHrtfImportBusy = false; }
+});
+ipcMain.handle("sda:recommend-personal-hrtf", (_event, assessment) => {
+  if (JSON.stringify(assessment ?? null).length > 1024 * 1024) throw new Error("测试记录过大");
+  return personalHrtfRecommend.recommend(assessment);
 });
 ipcMain.handle("sda:import-personal-hrtf", async (_event, sourcePath) => {
   if (personalHrtfImportBusy) throw new Error("已有 SOFA 正在导入");

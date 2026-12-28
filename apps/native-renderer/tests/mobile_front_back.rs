@@ -5,7 +5,7 @@ use sda_native_renderer::{directional::Direction, hrtf::NativeHrtfSet, vbap::{La
 fn pair(set: &NativeHrtfSet, position: [f32; 3]) -> (Vec<f32>, Vec<f32>) {
     set.directional_dry_compact(Direction {
         position, head: None, diffuse: 0.0, horizontal_only: false,
-        width: 0.0, height: 0.0, depth: 0.0,
+        width: 0.0, height: 0.0, depth: 0.0, perceptual_width: false,
     }, LayoutId::Dolby7_1_4, [1.0; MAX_BUS_COUNT], [0.0; MAX_BUS_COUNT]).unwrap()
 }
 fn set() -> NativeHrtfSet {

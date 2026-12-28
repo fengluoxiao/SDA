@@ -23,6 +23,7 @@ SOURCES += [
     'apps/native-renderer/src/diffuse_field.rs',
     'apps/native-renderer/src/direct_renderer.rs',
     'apps/native-renderer/src/hrtf.rs',
+    'apps/native-renderer/src/triangle_support.rs',
     'apps/native-renderer/src/live_spatial_cues.rs',
     'apps/native-renderer/src/listening_profile.rs',
     'apps/native-renderer/src/object_mixer.rs',
@@ -43,6 +44,7 @@ ANDROID_DIFFUSE_FIELD_SOURCES = [
 ]
 IOS_DIFFUSE_FIELD_SOURCES = [
     'apps/mobile/modules/sda-core/ios/PersonalHrtfStore.swift',
+    'apps/mobile/modules/sda-core/ios/PersonalHrtfTriangleSupport.swift',
     'apps/mobile/modules/sda-core/ios/PersonalHrtfResponseBuilder.swift',
     'apps/mobile/modules/sda-core/ios/SdaPlayer.swift',
     'apps/mobile/modules/sda-core/ios/SdaBridge.h',

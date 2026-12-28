@@ -614,9 +614,14 @@ impl NativeHrtfSet {
         };
         let diffuse_field_cache = Some(std::sync::Arc::new(equalized));
         let diffuse_field_grid = if provenance.may_apply_residual() {
-            Some(crate::directional::Grid::new(
-                diffuse_field_cache.as_ref().unwrap(),
-            ))
+            Some(
+                raw_directional_grid
+                    .clone()
+                    .with_post_interpolation_diffuse_field_filter(
+                        raw_cache.clone(),
+                        filter.as_ref().unwrap().clone(),
+                    )?,
+            )
         } else {
             Some(raw_directional_grid.clone())
         };
@@ -667,14 +672,14 @@ impl NativeHrtfSet {
     }
 
     pub fn load_calibrated(manifest_path: &Path) -> Result<Self, String> {
-        Self::load_calibrated_policy(manifest_path, true, false, true)
+        Self::load_calibrated_policy(manifest_path, true, false, true, None)
     }
 
     #[cfg(test)]
     pub(crate) fn load_without_shared_clarity(manifest_path: &Path) -> Result<Self, String> {
         // Diagnostic raw-comparison loads intentionally bypass shared clarity;
         // precomputed DFE coefficients target the production clarity output.
-        Self::load_calibrated_policy(manifest_path, false, false, false)
+        Self::load_calibrated_policy(manifest_path, false, false, false, None)
     }
 
     #[cfg(test)]
@@ -690,7 +695,7 @@ impl NativeHrtfSet {
     pub fn precompute_diffuse_field_filter(
         manifest_path: &Path,
     ) -> Result<serde_json::Value, String> {
-        let set = Self::load_calibrated_policy(manifest_path, true, true, true)?;
+        let set = Self::load_calibrated_policy(manifest_path, true, true, true, None)?;
         let filter = set
             .diffuse_field_filter()
             .ok_or("publisher-equalized HRTF does not need an additional diffuse-field filter")?;
@@ -750,6 +755,7 @@ impl NativeHrtfSet {
         apply_clarity: bool,
         compute_diffuse_field_filter: bool,
         load_precomputed_diffuse_field: bool,
+        shared_diffuse_field_reference: Option<[f64; 2]>,
     ) -> Result<Self, String> {
         let manifest: Manifest =
             serde_json::from_slice(&read(manifest_path).map_err(|error| error.to_string())?)
@@ -912,8 +918,10 @@ impl NativeHrtfSet {
             crate::shared_clarity::apply_bank(&mut cache)?;
         }
         // Dense grids omit some physical speaker anchors (e.g. +/-45 degrees
-        // overhead). Keep the matching standard set as their fallback.
-        let speaker_set = match root.file_name().and_then(|name| name.to_str()) {
+        // overhead). Keep the matching standard set as their fallback. Load it
+        // after the primary bank has produced its diffuse-field reference so
+        // both libraries share one 1 kHz per-ear target.
+        let speaker_set_name = match root.file_name().and_then(|name| name.to_str()) {
             Some("hrtf-dense") => Some("hrtf"),
             Some("hrtf-ku100-reference-dense") => Some("hrtf-ku100-reference"),
             Some("hrtf-dense-raw") => Some("hrtf-raw"),
@@ -925,28 +933,7 @@ impl NativeHrtfSet {
             }
             _ => None,
         }
-        .map(|name| {
-            let parent = root.parent().ok_or("HRTF asset root has no parent")?;
-            Self::load_calibrated_policy(
-                &parent.join(name).join("hrtf-set.json"),
-                apply_clarity,
-                compute_diffuse_field_filter,
-                load_precomputed_diffuse_field,
-            )
-            .map(Box::new)
-        })
-        .transpose()?;
-        if let Some(companion) = &speaker_set {
-            if companion.shared_clarity_enabled != shared_clarity_enabled {
-                return Err(format!(
-                    "{}: dense/fallback policy mismatch",
-                    crate::shared_clarity::PROFILE_MARKER
-                ));
-            }
-            if companion.diffuse_field_provenance != diffuse_field_provenance {
-                return Err("dense/fallback diffuse-field provenance mismatch".into());
-            }
-        }
+        .map(str::to_owned);
         // KU100 is a complete dummy-head measurement set, not an individual
         // subject profile. Its measured pinna notches remain valid at both the
         // standard and dense resolutions, but a time-domain mix of adjacent
@@ -987,16 +974,20 @@ impl NativeHrtfSet {
             if diffuse_field_provenance.may_apply_residual() {
                 if compute_diffuse_field_filter {
                     let mut equalized_cache = (*raw_cache).clone();
-                    let filter = std::sync::Arc::new(
-                        crate::diffuse_field::equalize_bank(
-                            &mut equalized_cache,
-                            manifest.sample_rate,
-                            diffuse_field_provenance,
-                        )?
-                        .filter,
-                    );
+                    let report = crate::diffuse_field::equalize_bank_to_reference(
+                        &mut equalized_cache,
+                        manifest.sample_rate,
+                        diffuse_field_provenance,
+                        shared_diffuse_field_reference,
+                    )?;
+                    let filter = std::sync::Arc::new(report.filter);
                     let cache = std::sync::Arc::new(equalized_cache);
-                    let grid = build_grid(&cache)?;
+                    let grid = raw_directional_grid
+                        .clone()
+                        .with_post_interpolation_diffuse_field_filter(
+                            raw_cache.clone(),
+                            filter.clone(),
+                        )?;
                     (Some(cache), Some(grid), Some(filter))
                 } else if load_precomputed_diffuse_field
                     && (has_precomputed_filter || preparation_declared)
@@ -1009,6 +1000,18 @@ impl NativeHrtfSet {
                             .ok_or("diffuse-field source digest was not prepared")?,
                     )?
                     .ok_or("diffuseFieldFilter is missing")?;
+                    let filter = if let Some(reference) = shared_diffuse_field_reference {
+                        std::sync::Arc::new(
+                            crate::diffuse_field::rescale_filter_to_reference(
+                                raw_cache.as_slice(),
+                                manifest.sample_rate,
+                                filter.as_ref(),
+                                reference,
+                            )?,
+                        )
+                    } else {
+                        filter
+                    };
                     let mut equalized_cache = (*raw_cache).clone();
                     crate::diffuse_field::apply_precomputed_filter(
                         &mut equalized_cache,
@@ -1017,7 +1020,12 @@ impl NativeHrtfSet {
                         &filter,
                     )?;
                     let cache = std::sync::Arc::new(equalized_cache);
-                    let grid = build_grid(&cache)?;
+                    let grid = raw_directional_grid
+                        .clone()
+                        .with_post_interpolation_diffuse_field_filter(
+                            raw_cache.clone(),
+                            filter.clone(),
+                        )?;
                     (Some(cache), Some(grid), Some(filter))
                 } else {
                     // Legacy and third-party manifests without prepared
@@ -1033,6 +1041,45 @@ impl NativeHrtfSet {
                 }
                 (None, None, None)
             };
+        let diffuse_field_reference = if speaker_set_name.is_some() {
+            diffuse_field_filter
+                .as_deref()
+                .map(|filter| {
+                    crate::diffuse_field::filter_reference_1khz(
+                        raw_cache.as_slice(),
+                        manifest.sample_rate,
+                        filter,
+                    )
+                })
+                .transpose()?
+        } else {
+            None
+        };
+        let speaker_set = speaker_set_name
+            .as_deref()
+            .map(|name| {
+                let parent = root.parent().ok_or("HRTF asset root has no parent")?;
+                Self::load_calibrated_policy(
+                    &parent.join(name).join("hrtf-set.json"),
+                    apply_clarity,
+                    compute_diffuse_field_filter,
+                    load_precomputed_diffuse_field,
+                    diffuse_field_reference,
+                )
+                .map(Box::new)
+            })
+            .transpose()?;
+        if let Some(companion) = &speaker_set {
+            if companion.shared_clarity_enabled != shared_clarity_enabled {
+                return Err(format!(
+                    "{}: dense/fallback policy mismatch",
+                    crate::shared_clarity::PROFILE_MARKER
+                ));
+            }
+            if companion.diffuse_field_provenance != diffuse_field_provenance {
+                return Err("dense/fallback diffuse-field provenance mismatch".into());
+            }
+        }
         Ok(Self {
             preparation_id: Self::next_preparation_id(),
             covariance_extent: true,
@@ -2802,6 +2849,161 @@ mod raw_tests {
         assert_eq!(set.preparation_id(), preparation_id);
         assert_eq!(set.nearest(0.0, 0.0).unwrap().dry, raw);
         assert!(!set.speaker_set.as_ref().unwrap().diffuse_field_enabled());
+    }
+
+    #[test]
+    fn dense_and_companion_share_reference_across_boundary_switching() {
+        let root = std::env::temp_dir().join(format!(
+            "sda-dense-dfe-reference-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let write_bank = |directory: &str, directions: usize, scale: f32, front: bool| {
+            let path = root.join(directory);
+            std::fs::create_dir_all(&path).unwrap();
+            let taps = 128;
+            let mut left = vec![0.0_f32; taps];
+            let mut right = vec![0.0_f32; taps];
+            for index in 0..taps - 24 {
+                left[index + 8] = (0.92_f32.powi(index as i32)
+                    * (index as f32 * 0.31).sin())
+                    * scale;
+                right[index + 12] = (0.88_f32.powi(index as i32)
+                    * (index as f32 * 0.23 + 0.4).cos())
+                    * 0.8
+                    * scale;
+            }
+            let mut packed = left;
+            packed.extend_from_slice(&right);
+            let bytes: Vec<u8> = packed
+                .iter()
+                .flat_map(|sample| sample.to_le_bytes())
+                .collect();
+            std::fs::write(path.join("ir.f32"), bytes).unwrap();
+
+            let golden = std::f64::consts::PI * (3.0 - 5.0_f64.sqrt());
+            let mut positions = Vec::with_capacity(directions);
+            if front {
+                positions.push(serde_json::json!({
+                    "azimuth": 0.0,
+                    "elevation": 0.0,
+                    "dry": "ir.f32",
+                    "wet": "ir.f32"
+                }));
+            }
+            for index in 0..directions - usize::from(front) {
+                let z = 1.0 - 2.0 * (index as f64 + 0.5) / (directions - usize::from(front)) as f64;
+                let radius = (1.0 - z * z).max(0.0).sqrt();
+                let angle = golden * index as f64;
+                let azimuth = (-(radius * angle.cos())).atan2(radius * angle.sin()).to_degrees();
+                let elevation = z.asin().to_degrees();
+                positions.push(serde_json::json!({
+                    "azimuth": azimuth,
+                    "elevation": elevation,
+                    "dry": "ir.f32",
+                    "wet": "ir.f32"
+                }));
+            }
+            let manifest = serde_json::json!({
+                "schemaVersion": 2,
+                "sampleRate": 48000,
+                "calibrationVersion": 4,
+                "completeSubject": true,
+                "subjectId": "dfe-reference-test",
+                "processing": {
+                    "calibrated": true,
+                    "preserveMeasurements": true,
+                    "diffuseField": {
+                        "state": "unverified",
+                        "preparation": "sda-hdf-dtf-v1",
+                        "method": "sda-hdf-dtf-v1",
+                        "perEar": true
+                    }
+                },
+                "positions": positions
+            });
+            std::fs::write(path.join("hrtf-set.json"), manifest.to_string()).unwrap();
+        };
+        write_bank("hrtf-dense", 61, 1.0, false);
+        write_bank("hrtf", 17, 0.7, true);
+
+        let mut set = NativeHrtfSet::load_calibrated_policy(
+            &root.join("hrtf-dense/hrtf-set.json"),
+            true,
+            true,
+            true,
+            None,
+        )
+        .unwrap();
+        let primary_reference = crate::diffuse_field::filter_reference_1khz(
+            set.raw_cache.as_slice(),
+            set.sample_rate,
+            set.diffuse_field_filter().unwrap().as_ref(),
+        )
+        .unwrap();
+        let companion = set.speaker_set.as_ref().unwrap();
+        let companion_reference = crate::diffuse_field::filter_reference_1khz(
+            companion.raw_cache.as_slice(),
+            companion.sample_rate,
+            companion.diffuse_field_filter().unwrap().as_ref(),
+        )
+        .unwrap();
+        for ear in 0..2 {
+            assert!(
+                (primary_reference[ear] - companion_reference[ear]).abs()
+                    / primary_reference[ear]
+                    < 1.0e-5
+            );
+        }
+
+        let primary_hdf =
+            crate::diffuse_field::measure_hdf_db(set.diffuse_field_cache.as_ref().unwrap(), 48_000)
+                .unwrap();
+        let companion_hdf = crate::diffuse_field::measure_hdf_db(
+            companion.diffuse_field_cache.as_ref().unwrap(),
+            48_000,
+        )
+        .unwrap();
+        for ear in 0..2 {
+            assert!((primary_hdf[ear][1] - companion_hdf[ear][1]).abs() < 0.01);
+        }
+        assert!(((primary_hdf[0][1] - primary_hdf[1][1])
+            - (companion_hdf[0][1] - companion_hdf[1][1]))
+            .abs()
+            < 0.01);
+
+        let raw_boundary = set.speaker_ir(0.0, 0.0).unwrap();
+        let dense_raw = &set.raw_cache[0];
+        assert!(
+            raw_boundary.dry[12] < dense_raw.dry[12] * 0.71
+                && raw_boundary.dry[12] > dense_raw.dry[12] * 0.69,
+            "fixture must exercise the unaligned companion scale"
+        );
+        assert!(set.set_diffuse_field_enabled(true).unwrap());
+        assert!(set.speaker_set.as_ref().unwrap().diffuse_field_enabled());
+        let aligned_boundary = set.speaker_ir(0.0, 0.0).unwrap();
+        let dense_aligned = &set.diffuse_field_cache.as_ref().unwrap()[0];
+        let error = aligned_boundary
+            .dry
+            .iter()
+            .zip(&dense_aligned.dry)
+            .map(|(a, b)| (*a - *b).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            error < 2.0e-6,
+            "dense/companion boundary switched by {error:.3e}"
+        );
+        let energy = |samples: &[f32]| samples.iter().map(|x| x * x).sum::<f32>();
+        let ild = |ir: &StereoIr| {
+            let taps = ir.dry.len() / 2;
+            10.0 * (energy(&ir.dry[..taps]) / energy(&ir.dry[taps..])).log10()
+        };
+        assert!((ild(&aligned_boundary) - ild(dense_aligned)).abs() < 1.0e-4);
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

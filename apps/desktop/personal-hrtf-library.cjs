@@ -1,5 +1,6 @@
 const fs=require("node:fs"),path=require("node:path"),crypto=require("node:crypto"),zlib=require("node:zlib");
 const {ensure:ensureDiffuseField}=require("./personal-hrtf-diffuse-field.cjs");
+const gridSupport=require("./personal-hrtf-grid.cjs");
 const ID=/^personal-[a-f0-9]{64}$/,ASSET=/^azm?\d+_elm?\d+_(?:dry|wet)\.f32$/;
 const hash=b=>crypto.createHash("sha256").update(b).digest("hex");
 function rootFor(store,id){if(typeof id!=="string"||!ID.test(id))throw new Error("无效档案 ID");return path.join(store,'hrtf-'+id);}
@@ -9,24 +10,56 @@ function info(store,id){const root=rootFor(store,id),manifest=JSON.parse(fs.read
  let assessment=null;try{assessment=JSON.parse(fs.readFileSync(path.join(root,'assessment.json'),'utf8'))}catch{}
  const recorded=validDate(metadata.createdAt)||validDate(assessment?.createdAt)||validDate(manifest.createdAt);
  const createdAt=recorded||fs.statSync(root).birthtime.toISOString();
- return {createdAt,createdAtSource:metadata.createdAtSource||(recorded?'recorded':'file'),id,name:metadata.name||manifest.source?.name||'个人 HRTF',directions:manifest.positions.length,method:manifest.source?.method||'imported-sofa'};}
+ return {createdAt,createdAtSource:metadata.createdAtSource||(recorded?'recorded':'file'),id,name:metadata.name||manifest.source?.name||'个人 HRTF',directions:manifest.positions.length,method:manifest.source?.method||'imported-sofa',
+  triangleSupport:manifest.triangleSupportFile===gridSupport.TRIANGLE_FILE&&Boolean(manifest.triangleSupportSha256),
+  referenceSubject:manifest.source?.selection?.referenceSubject??manifest.source?.referenceSubject??null,
+  selectionReason:manifest.source?.selection?.reason??null};}
 function rename(store,id,name){const root=rootFor(store,id);const existing=info(store,id);const target=path.join(root,'profile-info.json'),temp=target+'.'+crypto.randomUUID()+'.tmp';
  fs.writeFileSync(temp,JSON.stringify({name:cleanName(name),createdAt:existing.createdAt,createdAtSource:existing.createdAtSource},null,2));fs.renameSync(temp,target);return info(store,id);}
 function readPayload(store,id){const root=rootFor(store,id),manifest=JSON.parse(fs.readFileSync(path.join(root,'hrtf-set.json'),'utf8'));
  const names=[...new Set(manifest.positions.flatMap(p=>[p.dry,p.wet]))].sort(),files=[];let total=0;
  for(const name of names){if(!ASSET.test(name))throw new Error('档案资产路径无效');const b=fs.readFileSync(path.join(root,name));total+=b.length;if(total>64*1024*1024)throw new Error('档案超过 64 MB');files.push({name,sha256:hash(b),data:b.toString('base64')});}
+ if(manifest.triangleSupportFile){if(manifest.triangleSupportFile!==gridSupport.TRIANGLE_FILE)throw new Error('档案三角支持路径无效');const b=fs.readFileSync(path.join(root,gridSupport.TRIANGLE_FILE));total+=b.length;if(total>64*1024*1024)throw new Error('档案超过 64 MB');files.push({name:gridSupport.TRIANGLE_FILE,sha256:hash(b),data:b.toString('base64')});}
  let assessment=null;try{assessment=JSON.parse(fs.readFileSync(path.join(root,'assessment.json'),'utf8'))}catch(e){if(e.code!=='ENOENT')throw e;}
  return {format:'sda-phrtf',version:1,name:info(store,id).name,createdAt:info(store,id).createdAt,createdAtSource:info(store,id).createdAtSource,manifest,assessment,files};}
 function validate(payload){const m=payload?.manifest;
  if(payload?.format!=='sda-phrtf'||payload.version!==1||!m||!ID.test(m.subjectId)||m.sampleRate!==48000||m.completeSubject!==true
-  ||!Array.isArray(m.positions)||m.positions.length<1||m.positions.length>4096||!Array.isArray(payload.files)||payload.files.length>8192)throw new Error('不支持的 pHRTF 档案');
+  ||!Array.isArray(m.positions)||m.positions.length<1||m.positions.length>4096||!Array.isArray(payload.files)||payload.files.length>8193)throw new Error('不支持的 pHRTF 档案');
  cleanName(payload.name);
  if(!((m.parametricHrtfVersion===1&&m.processing?.preserveSamples===true)||(m.personalSofaVersion===1&&m.processing?.preserveMeasurements===true)||(m.measuredProxyVersion===1&&m.processing?.preserveSamples===true)))throw new Error('未知个人 HRTF 处理格式');
- const files=new Map();let total=0;
- for(const f of payload.files){if(typeof f.name!=='string'||!ASSET.test(f.name)||files.has(f.name)||typeof f.data!=='string'||f.data.length>174764||f.data.length%4||!/^[A-Za-z0-9+/]*={0,2}$/.test(f.data))throw new Error('档案资产无效');
-  const b=Buffer.from(f.data,'base64');total+=b.length;if(b.toString('base64')!==f.data||b.length<32||b.length%8||b.length>131072||total>64*1024*1024||hash(b)!==f.sha256)throw new Error('响应数据损坏或校验失败');
-  for(let i=0;i<b.length;i+=4)if(!Number.isFinite(b.readFloatLE(i))||Math.abs(b.readFloatLE(i))>100)throw new Error('响应包含无效采样');files.set(f.name,b);}
- const used=new Set();for(const p of m.positions){if(!Number.isFinite(p.azimuth)||Math.abs(p.azimuth)>360||!Number.isFinite(p.elevation)||Math.abs(p.elevation)>90||!files.has(p.dry)||!files.has(p.wet))throw new Error('方向或响应文件缺失');used.add(p.dry);used.add(p.wet);}
+ const files=new Map();let total=0,samples=0;
+ for(const f of payload.files){const isTriangle=typeof f.name==='string'&&f.name===gridSupport.TRIANGLE_FILE;
+  if(typeof f.name!=='string'||(!ASSET.test(f.name)&&!isTriangle)||files.has(f.name)||typeof f.data!=='string'||f.data.length>(isTriangle?5592408:174764)||f.data.length%4||!/^[A-Za-z0-9+/]*={0,2}$/.test(f.data))throw new Error('档案资产无效');
+  const b=Buffer.from(f.data,'base64');total+=b.length;if(b.toString('base64')!==f.data||b.length<32||total>64*1024*1024||hash(b)!==f.sha256)throw new Error('响应数据损坏或校验失败');
+  if(isTriangle){if(b.length>4*1024*1024)throw new Error('三角支持文件过大');}
+  else{samples+=b.length;if(b.length%8||b.length>131072||samples>64*1024*1024)throw new Error('响应数据尺寸无效');for(let i=0;i<b.length;i+=4)if(!Number.isFinite(b.readFloatLE(i))||Math.abs(b.readFloatLE(i))>100)throw new Error('响应包含无效采样');}
+  files.set(f.name,b);}
+ const used=new Set();for(const p of m.positions){if(!Number.isFinite(p.azimuth)||Math.abs(p.azimuth)>360||!Number.isFinite(p.elevation)||Math.abs(p.elevation)>90
+  ||typeof p.dry!=='string'||typeof p.wet!=='string'||!ASSET.test(p.dry)||!ASSET.test(p.wet)||!files.has(p.dry)||!files.has(p.wet))throw new Error('方向或响应文件缺失');used.add(p.dry);used.add(p.wet);}
+ const triangleFile=m.triangleSupportFile,triangleDigest=m.triangleSupportSha256;
+ if((triangleFile===undefined)!==(triangleDigest===undefined))throw new Error('三角支持清单字段不完整');
+ if(triangleFile!==undefined){
+  if(triangleFile!==gridSupport.TRIANGLE_FILE||!files.has(gridSupport.TRIANGLE_FILE))throw new Error('三角支持文件缺失');
+  const bytes=files.get(gridSupport.TRIANGLE_FILE);
+  if(hash(bytes)!==triangleDigest)throw new Error('三角支持摘要不匹配');
+  const checked=gridSupport.validateSupport(bytes,m.positions);
+  const provenance=m.processing?.triangleSupport;
+  if(!provenance||provenance.version!==1||provenance.state!=='verified'
+   ||provenance.method!==gridSupport.METHOD||provenance.file!==triangleFile
+   ||provenance.sha256!==triangleDigest||provenance.azimuthSteps!==checked.azimuthSteps
+   ||provenance.elevationSteps!==checked.elevationSteps||provenance.vertices!==checked.vertices
+   ||provenance.faces!==checked.faces
+   ||(provenance.reason!==undefined&&provenance.reason!==null))throw new Error('三角支持溯源信息不一致');
+  used.add(gridSupport.TRIANGLE_FILE);
+ }else{
+  if(files.has(gridSupport.TRIANGLE_FILE))throw new Error('档案包含未声明的三角支持');
+  const provenance=m.processing?.triangleSupport;
+  if(provenance!==undefined&&(provenance?.version!==1||provenance?.state!=='unavailable'
+   ||provenance?.method!==null||provenance?.file!==null||provenance?.sha256!==null
+   ||provenance?.azimuthSteps!==null||provenance?.elevationSteps!==null
+   ||provenance?.vertices!==null||provenance?.faces!==null
+   ||provenance?.reason!=='positions-do-not-form-a-regular-lat-long-grid'))throw new Error('三角支持溯源信息不一致');
+ }
  if(used.size!==files.size)throw new Error('档案包含未引用资产');return files;
 }
 function canonical(value){

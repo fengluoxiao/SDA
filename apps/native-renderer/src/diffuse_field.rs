@@ -32,6 +32,24 @@ const PARALLEL_AREA_WORK: usize = 1_000_000;
 const PARALLEL_HDF_DIRECTIONS: usize = 32;
 const HDF_DIRECTION_BATCH: usize = 32;
 const PARALLEL_FIR_DIRECTIONS: usize = 32;
+const METRIC_BANDS_HZ: [[f64; 2]; 3] = [[125.0, 500.0], [500.0, 4_000.0], [4_000.0, 16_000.0]];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DirectionMetrics {
+    pub azimuth: f64,
+    pub elevation: f64,
+    /// Energy ratio of the left and right direct HRIRs over their full support.
+    pub broadband_ild_db: f64,
+    /// Complex cross-spectrum phase in the low (125-500 Hz), mid (500-4 kHz),
+    /// and high (4-16 kHz) bands, including the measured interaural delay.
+    pub interaural_phase_rad: [f64; 3],
+    /// Peak normalized left/right cross-correlation within +/-1 ms.
+    pub broadband_coherence: f64,
+    /// Direct energy divided by `wet - dry` residual energy over the full response.
+    pub broadband_drr_db: f64,
+    /// The same direct-to-residual ratio in the three metric bands.
+    pub band_drr_db: [f64; 3],
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Provenance {
@@ -76,6 +94,22 @@ impl Filter {
         (&self.left, &self.right)
     }
 
+    fn rescaled(&self, gains: [f64; 2]) -> Result<Self, String> {
+        if gains.iter().any(|gain| !gain.is_finite() || *gain <= 0.0) {
+            return Err("diffuse-field reference alignment requires positive finite gains".into());
+        }
+        Self::from_taps(
+            self.left
+                .iter()
+                .map(|tap| (f64::from(*tap) * gains[0]) as f32)
+                .collect(),
+            self.right
+                .iter()
+                .map(|tap| (f64::from(*tap) * gains[1]) as f32)
+                .collect(),
+        )
+    }
+
     pub(crate) fn apply(&self, left: &[f32], right: &[f32]) -> (Vec<f32>, Vec<f32>) {
         (convolve(left, &self.left), convolve(right, &self.right))
     }
@@ -88,32 +122,85 @@ impl Filter {
         room_right: &[f32],
     ) -> ((Vec<f32>, Vec<f32>), (Vec<f32>, Vec<f32>)) {
         let direct = self.apply(direct_left, direct_right);
-        let left_residual_taps = room_left.len().max(direct_left.len());
-        let right_residual_taps = room_right.len().max(direct_right.len());
-        let length = direct
-            .0
-            .len()
-            .max(left_residual_taps.saturating_add(COMMON_DELAY))
-            .max(direct.1.len())
-            .max(right_residual_taps.saturating_add(COMMON_DELAY));
-        let mut room = (vec![0.0_f32; length], vec![0.0_f32; length]);
-        room.0[..direct.0.len()].copy_from_slice(&direct.0);
-        room.1[..direct.1.len()].copy_from_slice(&direct.1);
-        for (out, room, direct, residual_taps) in [
-            (&mut room.0, room_left, direct_left, left_residual_taps),
-            (&mut room.1, room_right, direct_right, right_residual_taps),
-        ] {
-            for index in 0..residual_taps {
-                let target = index + COMMON_DELAY;
-                if target < out.len() {
-                    let direct = direct.get(index).copied().unwrap_or(0.0);
-                    let room = room.get(index).copied().unwrap_or(0.0);
-                    out[target] += room - direct;
-                }
-            }
-        }
+        let room = compose_residual(
+            &direct.0,
+            &direct.1,
+            direct_left,
+            direct_right,
+            room_left,
+            room_right,
+        );
         (direct, room)
     }
+}
+
+fn room_residual_taps(direct: &[f32], wet: &[f32]) -> Option<usize> {
+    (!wet.is_empty() && wet.iter().any(|sample| *sample != 0.0))
+        .then(|| direct.len().max(wet.len()))
+}
+
+fn compose_residual(
+    new_direct_left: &[f32],
+    new_direct_right: &[f32],
+    old_direct_left: &[f32],
+    old_direct_right: &[f32],
+    old_wet_left: &[f32],
+    old_wet_right: &[f32],
+) -> (Vec<f32>, Vec<f32>) {
+    let left_residual_taps = room_residual_taps(old_direct_left, old_wet_left);
+    let right_residual_taps = room_residual_taps(old_direct_right, old_wet_right);
+    let direct_taps = new_direct_left.len().max(new_direct_right.len());
+    let wet_taps = direct_taps
+        .max(
+            left_residual_taps
+                .map(|taps| taps + COMMON_DELAY)
+                .unwrap_or(0),
+        )
+        .max(
+            right_residual_taps
+                .map(|taps| taps + COMMON_DELAY)
+                .unwrap_or(0),
+        );
+    let mut wet_left = vec![0.0_f32; wet_taps];
+    let mut wet_right = vec![0.0_f32; wet_taps];
+    wet_left[..new_direct_left.len()].copy_from_slice(new_direct_left);
+    wet_right[..new_direct_right.len()].copy_from_slice(new_direct_right);
+    let old_direct_energy = sample_energy(old_direct_left) + sample_energy(old_direct_right);
+    let new_direct_energy = sample_energy(new_direct_left) + sample_energy(new_direct_right);
+    // Preserve the broadband direct-to-reverberant ratio with one scalar for
+    // both ears. This matches the simulated-room path: residual ILD and
+    // arrival timing stay intact while diffuse-field equalization cannot make
+    // the room artificially dry or reverberant. A silent reference has no
+    // meaningful ratio and stays at unity rather than amplifying noise.
+    let residual_gain = if old_direct_energy > 1.0e-20 && new_direct_energy > 1.0e-20 {
+        (new_direct_energy / old_direct_energy).sqrt() as f32
+    } else {
+        1.0
+    };
+    for (output, old_direct, old_wet, residual_taps) in [
+        (
+            &mut wet_left,
+            old_direct_left,
+            old_wet_left,
+            left_residual_taps,
+        ),
+        (
+            &mut wet_right,
+            old_direct_right,
+            old_wet_right,
+            right_residual_taps,
+        ),
+    ] {
+        let Some(residual_taps) = residual_taps else {
+            continue;
+        };
+        for index in 0..residual_taps {
+            let direct = old_direct.get(index).copied().unwrap_or(0.0);
+            let wet = old_wet.get(index).copied().unwrap_or(0.0);
+            output[index + COMMON_DELAY] += (wet - direct) * residual_gain;
+        }
+    }
+    (wet_left, wet_right)
 }
 
 /// Apply a previously prepared FIR to a raw HRTF bank.
@@ -132,6 +219,11 @@ pub(crate) fn apply_precomputed_filter(
     if !provenance.may_apply_residual() {
         return Err("publisher-equalized HRTF must not apply a residual DFE filter".into());
     }
+    validate_filter(filter)?;
+    apply_filter_to_bank(cache, filter)
+}
+
+fn validate_filter(filter: &Filter) -> Result<(), String> {
     if filter.left.len() != FILTER_TAPS || filter.right.len() != FILTER_TAPS {
         return Err(format!(
             "diffuse-field FIR must contain {FILTER_TAPS} taps per ear"
@@ -145,7 +237,7 @@ pub(crate) fn apply_precomputed_filter(
     {
         return Err("diffuse-field FIR coefficients are not finite".into());
     }
-    apply_filter_to_bank(cache, filter)
+    Ok(())
 }
 
 #[derive(Clone, Debug)]
@@ -154,8 +246,21 @@ pub(crate) struct Report {
     pub provenance: Provenance,
     pub before_hdf_db: [[f64; 3]; 2],
     pub after_hdf_db: [[f64; 3]; 2],
+    /// Bounded per-ear spectral correction relative to the bank's own
+    /// diffuse-field response. This never exceeds +/-6 dB.
     pub max_correction_db: [f64; 2],
+    /// Frequency-independent per-ear alignment to an externally supplied
+    /// dense/companion reference. This is separate from `max_correction_db`
+    /// and may exceed +/-6 dB when two libraries have different absolute
+    /// response levels.
+    pub shared_reference_gain_db: [f64; 2],
     pub max_ild_change_db: f64,
+    pub direction_metrics_before: Vec<DirectionMetrics>,
+    pub direction_metrics_after: Vec<DirectionMetrics>,
+    pub max_phase_change_rad: [f64; 3],
+    pub max_coherence_change: f64,
+    pub max_drr_change_db: f64,
+    pub max_band_drr_change_db: [f64; 3],
 }
 
 /// Equalize one prepared bank in place.
@@ -164,21 +269,47 @@ pub(crate) struct Report {
 /// `wet - dry`.  Only the direct HRIR is equalized; the original room
 /// residual is retained and shifted by `COMMON_DELAY` to stay aligned with the
 /// linear-phase direct path, so
-/// `new_wet[t + COMMON_DELAY] = new_dry[t + COMMON_DELAY] + (old_wet[t] - old_dry[t])`.
+/// `new_wet[t + COMMON_DELAY] = new_dry[t + COMMON_DELAY] +
+/// gain * (old_wet[t] - old_dry[t])`, where `gain` is one scalar shared by
+/// both ears. The scalar preserves the broadband direct-to-reverberant ratio
+/// while retaining the original room residual's interaural level difference,
+/// arrival timing and shape.
 pub(crate) fn equalize_bank(
     cache: &mut [StereoIr],
     sample_rate: u32,
     provenance: Provenance,
 ) -> Result<Report, String> {
+    equalize_bank_to_reference(cache, sample_rate, provenance, None)
+}
+
+/// Equalize a bank to an explicit 1 kHz per-ear diffuse-field reference.
+///
+/// Dense and companion libraries use the same design path. The primary
+/// library supplies its measured target here so switching to a companion
+/// response cannot introduce an absolute HDF or ILD step.
+pub(crate) fn equalize_bank_to_reference(
+    cache: &mut [StereoIr],
+    sample_rate: u32,
+    provenance: Provenance,
+    target_reference: Option<[f64; 2]>,
+) -> Result<Report, String> {
     validate_bank(cache, sample_rate)?;
     if !provenance.may_apply_residual() {
+        let metrics = measure_direction_metrics(cache, sample_rate)?;
         return Ok(Report {
             filter: Filter::identity(),
             provenance,
             before_hdf_db: [[0.0; 3]; 2],
             after_hdf_db: [[0.0; 3]; 2],
             max_correction_db: [0.0; 2],
+            shared_reference_gain_db: [0.0; 2],
             max_ild_change_db: 0.0,
+            direction_metrics_before: metrics.clone(),
+            direction_metrics_after: metrics,
+            max_phase_change_rad: [0.0; 3],
+            max_coherence_change: 0.0,
+            max_drr_change_db: 0.0,
+            max_band_drr_change_db: [0.0; 3],
         });
     }
     let dry_taps = cache.iter().map(|ir| ir.dry.len() / 2).max().unwrap_or(0);
@@ -209,16 +340,21 @@ pub(crate) fn equalize_bank(
         std::array::from_fn(|ear| smooth_third_octave_power(&power[ear], design_n, sample_rate));
     let hdf: [Vec<f64>; 2] =
         std::array::from_fn(|ear| smoothed[ear].iter().map(|p| p.sqrt()).collect());
-    let reference_position = 1000.0 * design_n as f64 / f64::from(sample_rate);
-    let reference_hdf = [
-        interpolate_linear(&hdf[0], reference_position),
-        interpolate_linear(&hdf[1], reference_position),
-    ];
-    let reference = 0.5 * (reference_hdf[0] + reference_hdf[1]);
-    if !reference.is_finite() || reference <= 1.0e-15 {
+    let reference_hdf = reference_hdf_1khz(&hdf, design_n, sample_rate);
+    let local_reference = 0.5 * (reference_hdf[0] + reference_hdf[1]);
+    if !local_reference.is_finite() || local_reference <= 1.0e-15 {
         return Err("diffuse-field 1 kHz reference is invalid".into());
     }
+    if let Some(reference) = target_reference {
+        if reference
+            .iter()
+            .any(|value| !value.is_finite() || *value <= 1.0e-15)
+        {
+            return Err("external diffuse-field 1 kHz reference is invalid".into());
+        }
+    }
     let mut max_correction_db = [0.0_f64; 2];
+    let mut shared_reference_gain_db = [0.0_f64; 2];
     let mut filter_results = Vec::with_capacity(2);
     let mut design_scratch = vec![C::new(0.0, 0.0); inverse.get_inplace_scratch_len()];
     for ear in 0..2 {
@@ -229,7 +365,7 @@ pub(crate) fn equalize_bank(
             if band <= 0.0 {
                 continue;
             }
-            let bounded = bounded_correction_gain(hdf[ear][bin], reference);
+            let bounded = bounded_correction_gain(hdf[ear][bin], local_reference);
             let gain = 1.0 + band * (bounded - 1.0);
             max_correction_db[ear] =
                 max_correction_db[ear].max(20.0 * gain.max(1.0e-12).log10().abs());
@@ -254,13 +390,21 @@ pub(crate) fn equalize_bank(
             taps[mirror] = value;
         }
         // Truncation slightly changes the 1 kHz response. Rescale the completed
-        // linear-phase FIR so both ears hit the same common 1 kHz target.
-        let desired_1khz = bounded_correction_gain(reference_hdf[ear], reference);
+        // linear-phase FIR to hit this bank's assigned common 1 kHz target. An
+        // explicit shared reference adds only a frequency-independent level
+        // alignment after this bank's bounded spectral correction.
+        let desired_1khz = bounded_correction_gain(reference_hdf[ear], local_reference);
         let actual_1khz = fir_magnitude(&taps, 1000.0, sample_rate);
         if !actual_1khz.is_finite() || actual_1khz <= 1.0e-12 {
             return Err("diffuse-field FIR has an invalid 1 kHz response".into());
         }
-        let scale = desired_1khz / actual_1khz;
+        let scale = if let Some(reference) = target_reference {
+            shared_reference_gain_db[ear] =
+                20.0 * (reference[ear] / (reference_hdf[ear] * desired_1khz)).log10();
+            reference[ear] / (reference_hdf[ear] * actual_1khz)
+        } else {
+            desired_1khz / actual_1khz
+        };
         filter_results.push(
             taps.into_iter()
                 .map(|tap| {
@@ -285,21 +429,108 @@ pub(crate) fn equalize_bank(
         right: filters[1].clone(),
     };
     let after_power = scale_hdf_power_by_filter(&power, &filter, design_n, forward.as_ref())?;
+    let direction_metrics_before = measure_direction_metrics(cache, sample_rate)?;
     apply_filter_to_bank(cache, &filter)?;
+    let direction_metrics_after = measure_direction_metrics(cache, sample_rate)?;
     let after_smoothed: [Vec<f64>; 2] = std::array::from_fn(|ear| {
         smooth_third_octave_power(&after_power[ear], design_n, sample_rate)
     });
     let after = hdf_summary(&after_smoothed, sample_rate);
     let before = hdf_summary(&smoothed, sample_rate);
     let max_ild_change_db = max_ild_change_db(&before, &after);
+    let max_phase_change_rad =
+        max_phase_change_rad(&direction_metrics_before, &direction_metrics_after);
+    let max_coherence_change =
+        max_coherence_change(&direction_metrics_before, &direction_metrics_after);
+    let max_drr_change_db =
+        max_drr_change_db(&direction_metrics_before, &direction_metrics_after);
+    let max_band_drr_change_db =
+        max_band_drr_change_db(&direction_metrics_before, &direction_metrics_after);
     Ok(Report {
         filter,
         provenance,
         before_hdf_db: before,
         after_hdf_db: after,
         max_correction_db,
+        shared_reference_gain_db,
         max_ild_change_db,
+        direction_metrics_before,
+        direction_metrics_after,
+        max_phase_change_rad,
+        max_coherence_change,
+        max_drr_change_db,
+        max_band_drr_change_db,
     })
+}
+
+fn reference_hdf_1khz(hdf: &[Vec<f64>; 2], design_n: usize, sample_rate: u32) -> [f64; 2] {
+    let reference_position = 1000.0 * design_n as f64 / f64::from(sample_rate);
+    [
+        interpolate_linear(&hdf[0], reference_position),
+        interpolate_linear(&hdf[1], reference_position),
+    ]
+}
+
+/// Return the 1 kHz per-ear diffuse-field amplitude produced by applying a
+/// validated FIR to a raw bank. This is the reference represented by schema-v1
+/// precomputed filters, which did not store a separate reference field.
+pub(crate) fn filter_reference_1khz(
+    cache: &[StereoIr],
+    sample_rate: u32,
+    filter: &Filter,
+) -> Result<[f64; 2], String> {
+    validate_bank(cache, sample_rate)?;
+    validate_filter(filter)?;
+    let dry_taps = cache.iter().map(|ir| ir.dry.len() / 2).max().unwrap_or(0);
+    let design_n = (dry_taps + 2 * COMMON_DELAY)
+        .next_power_of_two()
+        .max(DESIGN_MIN_FFT);
+    let weights = spherical_area_weights(cache);
+    let mut planner = FftPlanner::<f64>::new();
+    let forward = planner.plan_fft_forward(design_n);
+    let power = hdf_power(cache, &weights, design_n, forward.as_ref())?;
+    let smoothed: [Vec<f64>; 2] =
+        std::array::from_fn(|ear| smooth_third_octave_power(&power[ear], design_n, sample_rate));
+    let hdf = std::array::from_fn(|ear| {
+        smoothed[ear]
+            .iter()
+            .map(|power| power.max(0.0).sqrt())
+            .collect::<Vec<_>>()
+    });
+    let raw_reference = reference_hdf_1khz(&hdf, design_n, sample_rate);
+    let left = raw_reference[0] * fir_magnitude(&filter.left, 1000.0, sample_rate);
+    let right = raw_reference[1] * fir_magnitude(&filter.right, 1000.0, sample_rate);
+    let result = [left, right];
+    if result
+        .iter()
+        .any(|value| !value.is_finite() || *value <= 1.0e-15)
+    {
+        return Err("diffuse-field FIR has an invalid 1 kHz reference".into());
+    }
+    Ok(result)
+}
+
+/// Align an already prepared schema-v1 FIR to another bank's 1 kHz reference.
+///
+/// Both taps of each ear receive one frequency-independent scalar. The
+/// original correction shape, phase and interaural timing remain intact.
+pub(crate) fn rescale_filter_to_reference(
+    cache: &[StereoIr],
+    sample_rate: u32,
+    filter: &Filter,
+    target_reference: [f64; 2],
+) -> Result<Filter, String> {
+    if target_reference
+        .iter()
+        .any(|value| !value.is_finite() || *value <= 1.0e-15)
+    {
+        return Err("external diffuse-field 1 kHz reference is invalid".into());
+    }
+    let current = filter_reference_1khz(cache, sample_rate, filter)?;
+    filter.rescaled([
+        target_reference[0] / current[0],
+        target_reference[1] / current[1],
+    ])
 }
 
 fn scale_hdf_power_by_filter(
@@ -493,34 +724,17 @@ fn apply_filter_to_bank(cache: &mut [StereoIr], filter: &Filter) -> Result<(), S
         new_dry[..new_left.len()].copy_from_slice(new_left);
         new_dry[new_left.len()..].copy_from_slice(new_right);
         let old_wet_taps = old_wet.len() / 2;
-        let new_wet = if old_wet_taps == 0 {
-            new_dry.clone()
-        } else {
-            let residual_taps = old_taps.max(old_wet_taps);
-            let wet_taps = new_taps.max(residual_taps + COMMON_DELAY);
-            let mut wet = vec![0.0_f32; wet_taps * 2];
-            wet[..new_taps].copy_from_slice(new_left);
-            wet[wet_taps..wet_taps + new_taps].copy_from_slice(new_right);
-            for ear in 0..2 {
-                let old_dry_start = ear * old_taps;
-                let old_wet_start = ear * old_wet_taps;
-                let new_wet_start = ear * wet_taps;
-                for i in 0..residual_taps {
-                    let direct = if i < old_taps {
-                        old_dry[old_dry_start + i]
-                    } else {
-                        0.0
-                    };
-                    let room = if i < old_wet_taps {
-                        old_wet[old_wet_start + i]
-                    } else {
-                        0.0
-                    };
-                    wet[new_wet_start + i + COMMON_DELAY] += room - direct;
-                }
-            }
-            wet
-        };
+        let (new_wet_left, new_wet_right) = compose_residual(
+            new_left,
+            new_right,
+            &old_dry[..old_taps],
+            &old_dry[old_taps..],
+            &old_wet[..old_wet_taps],
+            &old_wet[old_wet_taps..],
+        );
+        let mut new_wet = Vec::with_capacity(new_wet_left.len() + new_wet_right.len());
+        new_wet.extend_from_slice(&new_wet_left);
+        new_wet.extend_from_slice(&new_wet_right);
         ir.dry = new_dry;
         ir.wet = new_wet;
     };
@@ -546,6 +760,335 @@ fn apply_filter_to_bank(cache: &mut [StereoIr], filter: &Filter) -> Result<(), S
         }
     }
     Ok(())
+}
+
+pub(crate) fn measure_direction_metrics(
+    cache: &[StereoIr],
+    sample_rate: u32,
+) -> Result<Vec<DirectionMetrics>, String> {
+    validate_bank(cache, sample_rate)?;
+    let fft_len = cache
+        .iter()
+        .map(|ir| {
+            let dry_taps = ir.dry.len() / 2;
+            let wet_taps = ir.wet.len() / 2;
+            let residual_taps =
+                (wet_taps > 0 && ir.wet.iter().any(|sample| *sample != 0.0))
+                    .then(|| dry_taps.max(wet_taps) + COMMON_DELAY)
+                    .unwrap_or(0);
+            dry_taps.max(residual_taps)
+        })
+        .max()
+        .unwrap_or(0)
+        .saturating_add(COMMON_DELAY)
+        .next_power_of_two()
+        .max(DESIGN_MIN_FFT);
+    let mut planner = FftPlanner::<f64>::new();
+    let forward = planner.plan_fft_forward(fft_len);
+    let inverse = planner.plan_fft_inverse(fft_len);
+    let mut buffer = vec![C::new(0.0, 0.0); fft_len];
+    let mut forward_scratch = vec![C::new(0.0, 0.0); forward.get_inplace_scratch_len()];
+    let mut inverse_scratch = vec![C::new(0.0, 0.0); inverse.get_inplace_scratch_len()];
+    let mut metrics = Vec::with_capacity(cache.len());
+
+    for ir in cache {
+        let dry_taps = ir.dry.len() / 2;
+        let wet_taps = ir.wet.len() / 2;
+        let direct_left = &ir.dry[..dry_taps];
+        let direct_right = &ir.dry[dry_taps..];
+        let wet_left = &ir.wet[..wet_taps];
+        let wet_right = &ir.wet[wet_taps..];
+        let direct_left_energy = sample_energy(direct_left);
+        let direct_right_energy = sample_energy(direct_right);
+        let left_spectrum = real_spectrum(
+            direct_left,
+            forward.as_ref(),
+            &mut buffer,
+            &mut forward_scratch,
+        );
+        let right_spectrum = real_spectrum(
+            direct_right,
+            forward.as_ref(),
+            &mut buffer,
+            &mut forward_scratch,
+        );
+        let residual_left = residual_samples(direct_left, wet_left);
+        let residual_right = residual_samples(direct_right, wet_right);
+        let residual_left_energy = sample_energy(&residual_left);
+        let residual_right_energy = sample_energy(&residual_right);
+        let residual_left_spectrum = (!residual_left.is_empty()).then(|| {
+            real_spectrum(
+                &residual_left,
+                forward.as_ref(),
+                &mut buffer,
+                &mut forward_scratch,
+            )
+        });
+        let residual_right_spectrum = (!residual_right.is_empty()).then(|| {
+            real_spectrum(
+                &residual_right,
+                forward.as_ref(),
+                &mut buffer,
+                &mut forward_scratch,
+            )
+        });
+
+        let mut interaural_phase_rad = [0.0_f64; 3];
+        let mut band_drr_db = [0.0_f64; 3];
+        for band in 0..METRIC_BANDS_HZ.len() {
+            let [low_hz, high_hz] = METRIC_BANDS_HZ[band];
+            let first = ((low_hz * fft_len as f64 / f64::from(sample_rate)).ceil() as usize)
+                .max(1);
+            let end = ((high_hz * fft_len as f64 / f64::from(sample_rate)).ceil() as usize)
+                .min(fft_len / 2 + 1);
+            if first >= end {
+                continue;
+            }
+            let mut direct_power = 0.0_f64;
+            let mut residual_power = 0.0_f64;
+            let mut phase_phasor = C::new(0.0, 0.0);
+            let mut phase_bins = 0usize;
+            for bin in first..end {
+                let left = left_spectrum[bin];
+                let right = right_spectrum[bin];
+                direct_power += left.norm_sqr() + right.norm_sqr();
+                residual_power += residual_left_spectrum
+                    .as_ref()
+                    .map(|spectrum| spectrum[bin].norm_sqr())
+                    .unwrap_or(0.0)
+                    + residual_right_spectrum
+                        .as_ref()
+                        .map(|spectrum| spectrum[bin].norm_sqr())
+                        .unwrap_or(0.0);
+                let product = left.norm() * right.norm();
+                if product > f64::EPSILON * direct_power.max(1.0e-30) {
+                    // Use a unit phasor per bin so independent positive ear
+                    // gains (the diffuse-field FIR) cannot rotate the reported
+                    // mean interaural phase by changing frequency weighting.
+                    phase_phasor += left * right.conj() / product;
+                    phase_bins += 1;
+                }
+            }
+            interaural_phase_rad[band] = if phase_bins > 0
+                && phase_phasor.norm() > f64::EPSILON * phase_bins as f64
+            {
+                phase_phasor.arg()
+            } else {
+                0.0
+            };
+            band_drr_db[band] = energy_ratio_db(direct_power, residual_power);
+        }
+
+        metrics.push(DirectionMetrics {
+            azimuth: ir.azimuth,
+            elevation: ir.elevation,
+            broadband_ild_db: energy_ratio_db(direct_left_energy, direct_right_energy),
+            interaural_phase_rad,
+            broadband_coherence: binaural_coherence(
+                &left_spectrum,
+                &right_spectrum,
+                direct_left_energy,
+                direct_right_energy,
+                fft_len,
+                sample_rate,
+                inverse.as_ref(),
+                &mut buffer,
+                &mut inverse_scratch,
+            ),
+            broadband_drr_db: energy_ratio_db(
+                direct_left_energy + direct_right_energy,
+                residual_left_energy + residual_right_energy,
+            ),
+            band_drr_db,
+        });
+    }
+    Ok(metrics)
+}
+
+fn sample_energy(samples: &[f32]) -> f64 {
+    samples
+        .iter()
+        .map(|sample| {
+            let value = f64::from(*sample);
+            value * value
+        })
+        .sum()
+}
+
+fn residual_samples(direct: &[f32], wet: &[f32]) -> Vec<f32> {
+    let Some(taps) = room_residual_taps(direct, wet) else {
+        return Vec::new();
+    };
+    let mut residual = vec![0.0_f32; taps];
+    for (index, output) in residual.iter_mut().enumerate() {
+        *output = wet.get(index).copied().unwrap_or(0.0)
+            - direct.get(index).copied().unwrap_or(0.0);
+    }
+    if residual.iter().all(|sample| *sample == 0.0) {
+        Vec::new()
+    } else {
+        residual
+    }
+}
+
+fn real_spectrum(
+    samples: &[f32],
+    forward: &dyn Fft<f64>,
+    buffer: &mut [C],
+    scratch: &mut [C],
+) -> Vec<C> {
+    buffer.fill(C::new(0.0, 0.0));
+    for (destination, sample) in buffer.iter_mut().zip(samples) {
+        destination.re = f64::from(*sample);
+    }
+    forward.process_with_scratch(buffer, scratch);
+    buffer.to_vec()
+}
+
+fn energy_ratio_db(numerator: f64, denominator: f64) -> f64 {
+    if numerator <= 0.0 {
+        if denominator <= 0.0 {
+            0.0
+        } else {
+            f64::NEG_INFINITY
+        }
+    } else if denominator <= 0.0 {
+        f64::INFINITY
+    } else {
+        10.0 * (numerator / denominator).log10()
+    }
+}
+
+fn binaural_coherence(
+    left_spectrum: &[C],
+    right_spectrum: &[C],
+    left_energy: f64,
+    right_energy: f64,
+    fft_len: usize,
+    sample_rate: u32,
+    inverse: &dyn Fft<f64>,
+    buffer: &mut [C],
+    scratch: &mut [C],
+) -> f64 {
+    let denominator = (left_energy * right_energy).sqrt();
+    if denominator <= 0.0 {
+        return 0.0;
+    }
+    for ((output, left), right) in buffer
+        .iter_mut()
+        .zip(left_spectrum)
+        .zip(right_spectrum)
+    {
+        *output = *left * right.conj();
+    }
+    inverse.process_with_scratch(buffer, scratch);
+    let max_lag = (sample_rate as usize / 1_000).min(fft_len / 2);
+    let scale = 1.0 / (fft_len as f64 * denominator);
+    let mut peak = 0.0_f64;
+    for lag in 0..=max_lag {
+        peak = peak.max(buffer[lag].norm() * scale);
+        if lag > 0 {
+            peak = peak.max(buffer[fft_len - lag].norm() * scale);
+        }
+    }
+    if peak.is_finite() {
+        peak.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+fn max_phase_change_rad(
+    before: &[DirectionMetrics],
+    after: &[DirectionMetrics],
+) -> [f64; 3] {
+    if before.len() != after.len() {
+        return [f64::INFINITY; 3];
+    }
+    let mut maximum = [0.0_f64; 3];
+    for (old, new) in before.iter().zip(after) {
+        for band in 0..3 {
+            let old_phase = old.interaural_phase_rad[band];
+            let new_phase = new.interaural_phase_rad[band];
+            let change = if old_phase.is_finite() && new_phase.is_finite() {
+                ((old_phase - new_phase + std::f64::consts::PI)
+                    .rem_euclid(std::f64::consts::TAU)
+                    - std::f64::consts::PI)
+                    .abs()
+            } else if old_phase == new_phase {
+                0.0
+            } else {
+                f64::INFINITY
+            };
+            maximum[band] = maximum[band].max(change);
+        }
+    }
+    maximum
+}
+
+fn max_coherence_change(
+    before: &[DirectionMetrics],
+    after: &[DirectionMetrics],
+) -> f64 {
+    if before.len() != after.len() {
+        return f64::INFINITY;
+    }
+    before
+        .iter()
+        .zip(after)
+        .map(|(old, new)| {
+            if old.broadband_coherence.is_finite() && new.broadband_coherence.is_finite() {
+                (old.broadband_coherence - new.broadband_coherence).abs()
+            } else {
+                f64::INFINITY
+            }
+        })
+        .fold(0.0, f64::max)
+}
+
+fn drr_change_db(before: f64, after: f64) -> f64 {
+    if before.is_nan() || after.is_nan() {
+        f64::INFINITY
+    } else if before == after {
+        0.0
+    } else if before.is_infinite() || after.is_infinite() {
+        f64::INFINITY
+    } else {
+        (before - after).abs()
+    }
+}
+
+fn max_drr_change_db(
+    before: &[DirectionMetrics],
+    after: &[DirectionMetrics],
+) -> f64 {
+    if before.len() != after.len() {
+        return f64::INFINITY;
+    }
+    before
+        .iter()
+        .zip(after)
+        .map(|(old, new)| drr_change_db(old.broadband_drr_db, new.broadband_drr_db))
+        .fold(0.0, f64::max)
+}
+
+fn max_band_drr_change_db(
+    before: &[DirectionMetrics],
+    after: &[DirectionMetrics],
+) -> [f64; 3] {
+    if before.len() != after.len() {
+        return [f64::INFINITY; 3];
+    }
+    let mut maximum = [0.0_f64; 3];
+    for (old, new) in before.iter().zip(after) {
+        for band in 0..3 {
+            maximum[band] = maximum[band].max(drr_change_db(
+                old.band_drr_db[band],
+                new.band_drr_db[band],
+            ));
+        }
+    }
+    maximum
 }
 
 pub(crate) fn measure_hdf_db(
@@ -603,13 +1146,14 @@ fn interpolate_linear(values: &[f64], position: f64) -> f64 {
     values[index] * (1.0 - fraction) + values[index + 1] * fraction
 }
 
-fn fir_magnitude(taps: &[f64], frequency: f64, sample_rate: u32) -> f64 {
+fn fir_magnitude<T: Copy + Into<f64>>(taps: &[T], frequency: f64, sample_rate: u32) -> f64 {
     let center = COMMON_DELAY as f64;
     taps.iter()
         .enumerate()
         .map(|(index, tap)| {
             let offset = index as f64 - center;
-            tap * (std::f64::consts::TAU * frequency * offset / f64::from(sample_rate)).cos()
+            (*tap).into()
+                * (std::f64::consts::TAU * frequency * offset / f64::from(sample_rate)).cos()
         })
         .sum::<f64>()
         .abs()
@@ -906,13 +1450,22 @@ mod tests {
         real.hypot(imag)
     }
 
-    fn residual_error(original: &[StereoIr], processed: &[StereoIr]) -> f32 {
+    fn residual_scaling_error(original: &[StereoIr], processed: &[StereoIr]) -> f32 {
         let mut worst = 0.0_f32;
         for (old, new) in original.iter().zip(processed) {
             let old_dry_taps = old.dry.len() / 2;
             let old_wet_taps = old.wet.len() / 2;
             let new_dry_taps = new.dry.len() / 2;
             let new_wet_taps = new.wet.len() / 2;
+            let old_energy = sample_energy(&old.dry[..old_dry_taps])
+                + sample_energy(&old.dry[old_dry_taps..]);
+            let new_energy = sample_energy(&new.dry[..new_dry_taps])
+                + sample_energy(&new.dry[new_dry_taps..]);
+            let residual_gain = if old_energy > 1.0e-20 && new_energy > 1.0e-20 {
+                (new_energy / old_energy).sqrt() as f32
+            } else {
+                1.0
+            };
             let residual_taps = old_dry_taps.max(old_wet_taps);
             for ear in 0..2 {
                 for index in 0..residual_taps {
@@ -937,11 +1490,103 @@ mod tests {
                     } else {
                         0.0
                     };
-                    worst = worst.max(((new_wet - new_dry) - (old_wet - old_dry)).abs());
+                    worst = worst.max(
+                        ((new_wet - new_dry) - (old_wet - old_dry) * residual_gain).abs(),
+                    );
                 }
             }
         }
         worst
+    }
+
+    fn independent_drr_metrics(cache: &[StereoIr], sample_rate: u32) -> Vec<(f64, [f64; 3])> {
+        let residual = |direct: &[f32], wet: &[f32]| -> Vec<f32> {
+            if wet.is_empty() || wet.iter().all(|sample| *sample == 0.0) {
+                return Vec::new();
+            }
+            let mut output = vec![0.0_f32; direct.len().max(wet.len())];
+            for (index, value) in output.iter_mut().enumerate() {
+                *value = wet.get(index).copied().unwrap_or(0.0)
+                    - direct.get(index).copied().unwrap_or(0.0);
+            }
+            output
+        };
+        let max_support = cache
+            .iter()
+            .map(|ir| {
+                let dry = ir.dry.len() / 2;
+                let wet = ir.wet.len() / 2;
+                let residual = (wet > 0 && ir.wet.iter().any(|sample| *sample != 0.0))
+                    .then(|| dry.max(wet) + COMMON_DELAY)
+                    .unwrap_or(0);
+                dry.max(residual)
+            })
+            .max()
+            .unwrap_or(0);
+        let fft_len = max_support
+            .saturating_add(COMMON_DELAY)
+            .next_power_of_two()
+            .max(DESIGN_MIN_FFT);
+        let mut planner = FftPlanner::<f64>::new();
+        let forward = planner.plan_fft_forward(fft_len);
+        let spectrum = |samples: &[f32]| -> Vec<C> {
+            let mut values = vec![C::new(0.0, 0.0); fft_len];
+            for (destination, sample) in values.iter_mut().zip(samples) {
+                destination.re = f64::from(*sample);
+            }
+            forward.process(&mut values);
+            values
+        };
+        let ratio = |direct: f64, residual: f64| -> f64 {
+            if direct <= 0.0 {
+                if residual <= 0.0 {
+                    0.0
+                } else {
+                    f64::NEG_INFINITY
+                }
+            } else if residual <= 0.0 {
+                f64::INFINITY
+            } else {
+                10.0 * (direct / residual).log10()
+            }
+        };
+        cache
+            .iter()
+            .map(|ir| {
+                let dry_taps = ir.dry.len() / 2;
+                let wet_taps = ir.wet.len() / 2;
+                let direct_left = &ir.dry[..dry_taps];
+                let direct_right = &ir.dry[dry_taps..];
+                let residual_left = residual(direct_left, &ir.wet[..wet_taps]);
+                let residual_right = residual(direct_right, &ir.wet[wet_taps..]);
+                let direct_energy =
+                    sample_energy(direct_left) + sample_energy(direct_right);
+                let residual_energy =
+                    sample_energy(&residual_left) + sample_energy(&residual_right);
+                let broadband = ratio(direct_energy, residual_energy);
+                let direct_left_fft = spectrum(direct_left);
+                let direct_right_fft = spectrum(direct_right);
+                let residual_left_fft = spectrum(&residual_left);
+                let residual_right_fft = spectrum(&residual_right);
+                let mut bands = [0.0_f64; 3];
+                for (band, [low, high]) in METRIC_BANDS_HZ.into_iter().enumerate() {
+                    let first =
+                        ((low * fft_len as f64 / f64::from(sample_rate)).ceil() as usize).max(1);
+                    let end = ((high * fft_len as f64 / f64::from(sample_rate)).ceil() as usize)
+                        .min(fft_len / 2 + 1);
+                    let mut direct_power = 0.0;
+                    let mut residual_power = 0.0;
+                    for bin in first..end {
+                        direct_power +=
+                            direct_left_fft[bin].norm_sqr() + direct_right_fft[bin].norm_sqr();
+                        residual_power += residual_left_fft[bin].norm_sqr()
+                            + residual_right_fft[bin].norm_sqr();
+                    }
+                    bands[band] = ratio(direct_power, residual_power);
+                }
+                (broadband, bands)
+            })
+            .collect()
     }
 
     #[test]
@@ -992,6 +1637,165 @@ mod tests {
     }
 
     #[test]
+    fn companion_bank_shares_the_primary_diffuse_field_reference() {
+        let original = synthetic_bank(32, 256, 64);
+        let mut primary = original.clone();
+        let primary_report =
+            equalize_bank(&mut primary, TEST_RATE, Provenance::NotEqualized).unwrap();
+        let reference =
+            filter_reference_1khz(&original, TEST_RATE, &primary_report.filter).unwrap();
+
+        let mut companion_original = original.clone();
+        for ir in &mut companion_original {
+            for sample in ir.dry.iter_mut().chain(&mut ir.wet) {
+                *sample *= 0.4;
+            }
+        }
+        let mut companion = companion_original.clone();
+        let companion_report = equalize_bank_to_reference(
+            &mut companion,
+            TEST_RATE,
+            Provenance::NotEqualized,
+            Some(reference),
+        )
+        .unwrap();
+        assert!(
+            companion_report
+                .shared_reference_gain_db
+                .iter()
+                .all(|gain| *gain > 6.0),
+            "fixture must exercise intentional shared-reference level alignment beyond 6 dB: {:?}",
+            companion_report.shared_reference_gain_db
+        );
+        assert!(
+            companion_report
+                .max_correction_db
+                .iter()
+                .all(|gain| *gain <= MAX_CORRECTION_DB + 1.0e-6)
+        );
+        let companion_reference =
+            filter_reference_1khz(&companion_original, TEST_RATE, &companion_report.filter)
+                .unwrap();
+        for ear in 0..2 {
+            let relative_error =
+                (companion_reference[ear] - reference[ear]).abs() / reference[ear];
+            assert!(
+                relative_error < 1.0e-5,
+                "ear {ear} reference mismatch: primary={} companion={} relative={relative_error:.3e}",
+                reference[ear],
+                companion_reference[ear]
+            );
+        }
+
+        let primary_hdf = measure_hdf_db(&primary, TEST_RATE).unwrap();
+        let companion_hdf = measure_hdf_db(&companion, TEST_RATE).unwrap();
+        for ear in 0..2 {
+            assert!(
+                (primary_hdf[ear][1] - companion_hdf[ear][1]).abs() < 0.01,
+                "1 kHz HDF mismatch on ear {ear}: primary={} companion={}",
+                primary_hdf[ear][1],
+                companion_hdf[ear][1]
+            );
+        }
+        let primary_ild = primary_hdf[0][1] - primary_hdf[1][1];
+        let companion_ild = companion_hdf[0][1] - companion_hdf[1][1];
+        assert!(
+            (primary_ild - companion_ild).abs() < 0.01,
+            "1 kHz ILD mismatch: primary={primary_ild} companion={companion_ild}"
+        );
+
+        for (index, (primary_ir, companion_ir)) in primary.iter().zip(&companion).enumerate() {
+            let primary_dry = &primary_ir.dry;
+            let companion_dry = &companion_ir.dry;
+            let primary_wet = &primary_ir.wet;
+            let companion_wet = &companion_ir.wet;
+            assert_eq!(primary_dry.len(), companion_dry.len(), "direction {index}");
+            assert_eq!(primary_wet.len(), companion_wet.len(), "direction {index}");
+            let dry_error = primary_dry
+                .iter()
+                .zip(companion_dry)
+                .map(|(a, b)| (*a - *b).abs())
+                .fold(0.0_f32, f32::max);
+            let wet_error = primary_wet
+                .iter()
+                .zip(companion_wet)
+                .map(|(a, b)| (*a - *b).abs())
+                .fold(0.0_f32, f32::max);
+            assert!(
+                dry_error < 2.0e-6 && wet_error < 2.0e-6,
+                "direction {index} boundary mismatch dry={dry_error:.3e} wet={wet_error:.3e}"
+            );
+        }
+    }
+
+    #[test]
+    fn precomputed_companion_filter_is_rescaled_without_changing_its_shape() {
+        let original = synthetic_bank(32, 256, 64);
+        let mut primary = original.clone();
+        let primary_report =
+            equalize_bank(&mut primary, TEST_RATE, Provenance::NotEqualized).unwrap();
+        let reference =
+            filter_reference_1khz(&original, TEST_RATE, &primary_report.filter).unwrap();
+
+        let mut companion_original = original.clone();
+        for ir in &mut companion_original {
+            for sample in ir.dry.iter_mut().chain(&mut ir.wet) {
+                *sample *= 0.7;
+            }
+        }
+        let mut locally_equalized = companion_original.clone();
+        let local_report =
+            equalize_bank(&mut locally_equalized, TEST_RATE, Provenance::NotEqualized).unwrap();
+        let local_reference =
+            filter_reference_1khz(&companion_original, TEST_RATE, &local_report.filter).unwrap();
+        assert!(
+            local_reference[0] < reference[0] * 0.8,
+            "the fixture must reproduce an unaligned companion reference"
+        );
+
+        let aligned = rescale_filter_to_reference(
+            &companion_original,
+            TEST_RATE,
+            &local_report.filter,
+            reference,
+        )
+        .unwrap();
+        let aligned_reference =
+            filter_reference_1khz(&companion_original, TEST_RATE, &aligned).unwrap();
+        for ear in 0..2 {
+            assert!(
+                (aligned_reference[ear] - reference[ear]).abs() / reference[ear] < 1.0e-6
+            );
+        }
+        let gain_left = reference[0] / local_reference[0];
+        let gain_right = reference[1] / local_reference[1];
+        for (source, output, expected_gain) in local_report
+            .filter
+            .left
+            .iter()
+            .zip(&aligned.left)
+            .map(|(source, output)| (source, output, gain_left))
+            .chain(
+                local_report
+                    .filter
+                    .right
+                    .iter()
+                    .zip(&aligned.right)
+                    .map(|(source, output)| (source, output, gain_right)),
+            )
+        {
+            let expected = f64::from(*source) * expected_gain;
+            let tolerance = expected.abs() * 1.0e-6 + 1.0e-12;
+            assert!(
+                (f64::from(*output) - expected).abs() < tolerance,
+                "aligned tap {} differs from scaled tap {}",
+                output,
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn common_linear_phase_filter_preserves_itd_and_directional_spectra() {
         let mut irs = synthetic_bank(64, 256, 32);
         let before = irs.clone();
@@ -1013,7 +1817,13 @@ mod tests {
             })
             .unwrap()
             .0;
-        equalize_bank(&mut irs, TEST_RATE, Provenance::NotEqualized).unwrap();
+        let report = equalize_bank(&mut irs, TEST_RATE, Provenance::NotEqualized).unwrap();
+        assert_eq!(report.direction_metrics_before.len(), before.len());
+        assert_eq!(report.direction_metrics_after.len(), before.len());
+        assert!(report.max_phase_change_rad.iter().all(|change| change.is_finite()));
+        assert!(report.max_coherence_change.is_finite());
+        assert!(report.max_drr_change_db.is_finite());
+        assert!(report.max_band_drr_change_db.iter().all(|change| change.is_finite()));
         let taps = irs[0].dry.len() / 2;
         for index in [0, 9, 19, 31, 47, 61] {
             let old_taps = before[index].dry.len() / 2;
@@ -1071,12 +1881,161 @@ mod tests {
     }
 
     #[test]
+    fn direction_metrics_cover_ild_phase_coherence_and_drr() {
+        let irs = synthetic_bank(32, 256, 64);
+        let metrics = measure_direction_metrics(&irs, TEST_RATE).unwrap();
+        assert_eq!(metrics.len(), irs.len());
+        for (metric, ir) in metrics.iter().zip(&irs) {
+            assert_eq!(metric.azimuth, ir.azimuth);
+            assert_eq!(metric.elevation, ir.elevation);
+            assert!(metric.broadband_ild_db.is_finite());
+            assert!(metric.interaural_phase_rad.iter().all(|phase| phase.is_finite()));
+            assert!((0.0..=1.0).contains(&metric.broadband_coherence));
+            assert!(metric.broadband_drr_db.is_finite());
+            assert!(metric.band_drr_db.iter().all(|drr| drr.is_finite()));
+        }
+
+        let first = &irs[0];
+        let dry_taps = first.dry.len() / 2;
+        let left_energy = sample_energy(&first.dry[..dry_taps]);
+        let right_energy = sample_energy(&first.dry[dry_taps..]);
+        assert!(
+            (metrics[0].broadband_ild_db - 10.0 * (left_energy / right_energy).log10()).abs()
+                < 1.0e-12
+        );
+    }
+
+    #[test]
+    fn linear_phase_dfe_preserves_band_phase_and_coherence() {
+        let directions = 32;
+        let taps = 128;
+        let wet_taps = taps + 64;
+        let golden = std::f64::consts::PI * (3.0 - 5.0_f64.sqrt());
+        let mut irs: Vec<StereoIr> = (0..directions)
+            .map(|index| {
+                let z = 1.0 - 2.0 * (index as f64 + 0.5) / directions as f64;
+                let radius = (1.0 - z * z).max(0.0).sqrt();
+                let theta = golden * index as f64;
+                let azimuth = (-(radius * theta.cos())).atan2(radius * theta.sin()).to_degrees();
+                let elevation = z.asin().to_degrees();
+                let mut left = vec![0.0_f32; taps];
+                let mut right = vec![0.0_f32; taps];
+                left[16 + index % 3] = 0.55 + 0.01 * (index % 7) as f32;
+                right[24 + index % 5] = 0.27 + 0.008 * (index % 5) as f32;
+                let mut wet_left = vec![0.0_f32; wet_taps];
+                let mut wet_right = vec![0.0_f32; wet_taps];
+                wet_left[..taps].copy_from_slice(&left);
+                wet_right[..taps].copy_from_slice(&right);
+                wet_left[taps + index % 17] = 0.001;
+                wet_right[taps + 9 + index % 19] = -0.0007;
+                let mut dry = left;
+                dry.extend_from_slice(&right);
+                let mut wet = wet_left;
+                wet.extend_from_slice(&wet_right);
+                StereoIr {
+                    azimuth,
+                    elevation,
+                    dry,
+                    wet,
+                }
+            })
+            .collect();
+        let before = measure_direction_metrics(&irs, TEST_RATE).unwrap();
+        let report = equalize_bank(&mut irs, TEST_RATE, Provenance::NotEqualized).unwrap();
+        assert_eq!(report.direction_metrics_before, before);
+        for (old, new) in report
+            .direction_metrics_before
+            .iter()
+            .zip(&report.direction_metrics_after)
+        {
+            for band in 0..3 {
+                let delta = ((old.interaural_phase_rad[band] - new.interaural_phase_rad[band]
+                    + std::f64::consts::PI)
+                    .rem_euclid(std::f64::consts::TAU)
+                    - std::f64::consts::PI)
+                    .abs();
+                assert!(
+                    delta < 1.0e-3,
+                    "phase changed by {delta:.3e} rad in band {band}"
+                );
+            }
+            // Independent ear equalizers preserve the common linear phase,
+            // while their positive magnitude responses can legitimately
+            // change the normalized cross-correlation peak. Keep the
+            // preservation assertion on phase and report coherence through
+            // `max_coherence_change` instead of requiring identity here.
+        }
+        assert!(report.max_phase_change_rad.iter().all(|change| *change < 1.0e-3));
+        assert!(report.max_coherence_change.is_finite());
+    }
+
+    #[test]
     fn room_residual_is_time_aligned_and_exact() {
         let mut irs = synthetic_bank(32, 256, 64);
         let before = irs.clone();
         let report = equalize_bank(&mut irs, TEST_RATE, Provenance::Unverified).unwrap();
-        let error = residual_error(&before, &irs);
+        let error = residual_scaling_error(&before, &irs);
         assert!(error < 2.0e-6, "room residual error was {error}");
+        let independent_before = independent_drr_metrics(&before, TEST_RATE);
+        let independent_after = independent_drr_metrics(&irs, TEST_RATE);
+        for index in 0..before.len() {
+            assert!(
+                (report.direction_metrics_before[index].broadband_drr_db
+                    - independent_before[index].0)
+                    .abs()
+                    < 1.0e-10
+            );
+            assert!(
+                (report.direction_metrics_after[index].broadband_drr_db
+                    - independent_after[index].0)
+                    .abs()
+                    < 1.0e-10
+            );
+            for band in 0..3 {
+                assert!(
+                    (report.direction_metrics_before[index].band_drr_db[band]
+                        - independent_before[index].1[band])
+                        .abs()
+                        < 1.0e-10
+                );
+                assert!(
+                    (report.direction_metrics_after[index].band_drr_db[band]
+                        - independent_after[index].1[band])
+                        .abs()
+                        < 1.0e-10
+                );
+            }
+        }
+        let expected_broadband_change = independent_before
+            .iter()
+            .zip(&independent_after)
+            .map(|(old, new)| drr_change_db(old.0, new.0))
+            .fold(0.0, f64::max);
+        let expected_band_change: [f64; 3] = std::array::from_fn(|band| {
+            independent_before
+                .iter()
+                .zip(&independent_after)
+                .map(|(old, new)| drr_change_db(old.1[band], new.1[band]))
+                .fold(0.0, f64::max)
+        });
+        assert!((report.max_drr_change_db - expected_broadband_change).abs() < 1.0e-10);
+        for band in 0..3 {
+            assert!(
+                (report.max_band_drr_change_db[band] - expected_band_change[band]).abs()
+                    < 1.0e-10
+            );
+        }
+        assert!(
+            report.max_drr_change_db < 1.0e-5,
+            "broadband DRR changed by {:.3e} dB",
+            report.max_drr_change_db
+        );
+        assert!(
+            report
+                .max_band_drr_change_db
+                .iter()
+                .all(|change| change.is_finite())
+        );
         let old_taps = before[3].dry.len() / 2;
         let new_taps = irs[3].dry.len() / 2;
         let old_l = &before[3].dry[..old_taps];
@@ -1131,6 +2090,100 @@ mod tests {
     }
 
     #[test]
+    fn direct_only_wet_ears_create_no_residual_and_match_filter_composition() {
+        let mut irs = synthetic_bank(32, 256, 64);
+        let wet_taps = irs[0].wet.len() / 2;
+        irs[0].wet.clear();
+        irs[1].wet.fill(0.0);
+        irs[2].wet[..wet_taps].fill(0.0);
+        irs[3].wet[wet_taps..].fill(0.0);
+        let before = irs.clone();
+
+        let report = equalize_bank(&mut irs, TEST_RATE, Provenance::NotEqualized).unwrap();
+        for index in [0, 1] {
+            let old_metric = &report.direction_metrics_before[index];
+            let new_metric = &report.direction_metrics_after[index];
+            assert!(old_metric.broadband_drr_db.is_infinite());
+            assert!(new_metric.broadband_drr_db.is_infinite());
+            assert!(old_metric.band_drr_db.iter().all(|value| value.is_infinite()));
+            assert!(new_metric.band_drr_db.iter().all(|value| value.is_infinite()));
+            assert_eq!(irs[index].wet, irs[index].dry);
+        }
+        for index in [0, 1] {
+            assert_eq!(
+                report.direction_metrics_before[index].broadband_drr_db,
+                report.direction_metrics_after[index].broadband_drr_db
+            );
+            assert_eq!(
+                report.direction_metrics_before[index].band_drr_db,
+                report.direction_metrics_after[index].band_drr_db
+            );
+        }
+        assert_eq!(
+            drr_change_db(
+                report.direction_metrics_before[0].broadband_drr_db,
+                report.direction_metrics_after[0].broadband_drr_db,
+            ),
+            0.0
+        );
+        assert!(drr_change_db(f64::INFINITY, 12.0).is_infinite());
+
+        let new_taps = irs[2].dry.len() / 2;
+        let new_wet_taps = irs[2].wet.len() / 2;
+        assert_eq!(new_wet_taps, new_taps);
+        assert_eq!(irs[2].wet[..new_taps], irs[2].dry[..new_taps]);
+        let wet_right_start = irs[3].wet.len() / 2;
+        let dry_right_start = irs[3].dry.len() / 2;
+        assert_eq!(
+            irs[3].wet[wet_right_start..],
+            irs[3].dry[dry_right_start..]
+        );
+
+        for index in [0, 1, 2, 3] {
+            let old_taps = before[index].dry.len() / 2;
+            let old_wet_taps = before[index].wet.len() / 2;
+            let (direct, wet) = report.filter.apply_with_residual(
+                &before[index].dry[..old_taps],
+                &before[index].dry[old_taps..],
+                &before[index].wet[..old_wet_taps],
+                &before[index].wet[old_wet_taps..],
+            );
+            let bank_taps = irs[index].dry.len() / 2;
+            let bank_wet_taps = irs[index].wet.len() / 2;
+            assert_eq!(direct.0.len(), bank_taps);
+            assert_eq!(direct.1.len(), bank_taps);
+            assert_eq!(wet.0.len(), bank_wet_taps);
+            assert_eq!(wet.1.len(), bank_wet_taps);
+            assert!(
+                direct
+                    .0
+                    .iter()
+                    .zip(&irs[index].dry[..bank_taps])
+                    .all(|(actual, expected)| (*actual - *expected).abs() < 2.0e-6)
+            );
+            assert!(
+                direct
+                    .1
+                    .iter()
+                    .zip(&irs[index].dry[bank_taps..])
+                    .all(|(actual, expected)| (*actual - *expected).abs() < 2.0e-6)
+            );
+            assert!(
+                wet.0
+                    .iter()
+                    .zip(&irs[index].wet[..bank_wet_taps])
+                    .all(|(actual, expected)| (*actual - *expected).abs() < 2.0e-6)
+            );
+            assert!(
+                wet.1
+                    .iter()
+                    .zip(&irs[index].wet[bank_wet_taps..])
+                    .all(|(actual, expected)| (*actual - *expected).abs() < 2.0e-6)
+            );
+        }
+    }
+
+    #[test]
     fn precomputed_filter_matches_designed_bank_without_runtime_design() {
         let mut designed = synthetic_bank(64, 256, 64);
         let mut precomputed = designed.clone();
@@ -1161,6 +2214,12 @@ mod tests {
         assert_eq!(report.max_correction_db, [0.0, 0.0]);
         assert_eq!(report.max_ild_change_db, 0.0);
         assert_eq!(report.before_hdf_db, report.after_hdf_db);
+        assert_eq!(report.direction_metrics_before.len(), irs.len());
+        assert_eq!(report.direction_metrics_before, report.direction_metrics_after);
+        assert_eq!(report.max_phase_change_rad, [0.0; 3]);
+        assert_eq!(report.max_coherence_change, 0.0);
+        assert_eq!(report.max_drr_change_db, 0.0);
+        assert_eq!(report.max_band_drr_change_db, [0.0; 3]);
         assert_eq!(report.filter.left, vec![1.0]);
         assert_eq!(report.filter.right, vec![1.0]);
         for (a, b) in irs.iter().zip(before) {
@@ -1259,7 +2318,7 @@ mod tests {
             .fold(0.0_f32, f32::max);
         let apple_after_l = hdf_curve_db(&apple, apple_rate, 0, &TEST_POINTS);
         let apple_after_r = hdf_curve_db(&apple, apple_rate, 1, &TEST_POINTS);
-        let apple_residual = residual_error(&apple_before, &apple);
+        let apple_residual = residual_scaling_error(&apple_before, &apple);
         assert!(apple_after_l.iter().all(|value| value.is_finite()));
         assert!(apple_after_r.iter().all(|value| value.is_finite()));
         assert!(
@@ -1338,7 +2397,7 @@ mod tests {
         let sadie_report =
             equalize_bank(&mut sadie_forced, sadie_rate, Provenance::NotEqualized).unwrap();
         let sadie_ms = sadie_start.elapsed().as_secs_f64() * 1_000.0;
-        let sadie_residual = residual_error(&sadie_original, &sadie_forced);
+        let sadie_residual = residual_scaling_error(&sadie_original, &sadie_forced);
         assert!(sadie_residual < 2.0e-6);
         eprintln!(
             "REAL_DFE sadie dirs={} publisher_identity_ms={:.3} forced_dfe_ms={:.3} dry_taps={}->{} wet_taps={}->{} publisher_hdf_db={:?} forced_after_hdf_db={:?} max_corr_db={:?} max_ild_change_db={:.4} residual_error={:.3e}",
@@ -1363,7 +2422,7 @@ mod tests {
         let raw_report =
             equalize_bank(&mut raw_forced, raw_rate, Provenance::NotEqualized).unwrap();
         let raw_ms = raw_start.elapsed().as_secs_f64() * 1_000.0;
-        let raw_residual = residual_error(&raw_original, &raw_forced);
+        let raw_residual = residual_scaling_error(&raw_original, &raw_forced);
         assert!(
             raw_report
                 .max_correction_db

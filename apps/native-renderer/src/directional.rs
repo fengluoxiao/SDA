@@ -20,16 +20,99 @@ pub(crate) type Route = (
     [f32; crate::vbap::MAX_BUS_COUNT],
 );
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-struct DiffuseFieldKey {
-    horizontal_only: bool,
-    head: Option<[u32; 4]>,
-}
-
 struct DiffuseField {
     left: Vec<f32>,
     right: Vec<f32>,
     reference_energy: f64,
+}
+
+/// Runtime convolution state for raw-first diffuse-field equalization.
+///
+/// The interpolator contains direction-dependent normalization and notch
+/// protection, so it does not commute with the diffuse-field correction. Apply
+/// the common correction after interpolation instead of interpolating a bank
+/// that has already been equalized. FFT plans and filter spectra are prepared
+/// once when the native grid is built; the moving-source path performs no FFT
+/// planning and receives no programme audio.
+struct PostInterpolationDiffuseFieldFilter {
+    filter: std::sync::Arc<crate::diffuse_field::Filter>,
+    input_length: usize,
+    output_length: usize,
+    fft_length: usize,
+    forward: std::sync::Arc<dyn rustfft::Fft<f64>>,
+    inverse: std::sync::Arc<dyn rustfft::Fft<f64>>,
+    spectra: [Vec<rustfft::num_complex::Complex64>; 2],
+}
+
+impl PostInterpolationDiffuseFieldFilter {
+    fn new(filter: std::sync::Arc<crate::diffuse_field::Filter>, input_length: usize) -> Self {
+        let output_length = input_length + crate::diffuse_field::FILTER_TAPS - 1;
+        let fft_length = output_length.next_power_of_two();
+        let mut planner = rustfft::FftPlanner::<f64>::new();
+        let forward = planner.plan_fft_forward(fft_length);
+        let inverse = planner.plan_fft_inverse(fft_length);
+        let taps = filter.taps_pair();
+        let spectra = std::array::from_fn(|ear| {
+            let mut spectrum = vec![rustfft::num_complex::Complex64::new(0.0, 0.0); fft_length];
+            let ear_taps = if ear == 0 { taps.0 } else { taps.1 };
+            for (bin, &tap) in spectrum.iter_mut().zip(ear_taps) {
+                bin.re = f64::from(tap);
+            }
+            forward.process(&mut spectrum);
+            spectrum
+        });
+        Self {
+            filter,
+            input_length,
+            output_length,
+            fft_length,
+            forward,
+            inverse,
+            spectra,
+        }
+    }
+
+    fn apply(&self, left: &[f32], right: &[f32]) -> (Vec<f32>, Vec<f32>) {
+        // A caller using a different-length bank is outside the normal native
+        // preparation path. Preserve correctness instead of truncating it.
+        if left.len() != self.input_length || right.len() != self.input_length {
+            return self.filter.apply(left, right);
+        }
+        let mut forward_scratch = vec![
+            rustfft::num_complex::Complex64::new(0.0, 0.0);
+            self.forward.get_inplace_scratch_len()
+        ];
+        let mut inverse_scratch = vec![
+            rustfft::num_complex::Complex64::new(0.0, 0.0);
+            self.inverse.get_inplace_scratch_len()
+        ];
+        let scale = 1.0 / self.fft_length as f64;
+        let output = std::array::from_fn(|ear| {
+            let input = if ear == 0 { left } else { right };
+            let mut spectrum =
+                vec![rustfft::num_complex::Complex64::new(0.0, 0.0); self.fft_length];
+            for (bin, &sample) in spectrum.iter_mut().zip(input) {
+                bin.re = f64::from(sample);
+            }
+            self.forward
+                .process_with_scratch(&mut spectrum, &mut forward_scratch);
+            for (bin, filter) in spectrum.iter_mut().zip(&self.spectra[ear]) {
+                *bin *= *filter;
+            }
+            self.inverse
+                .process_with_scratch(&mut spectrum, &mut inverse_scratch);
+            spectrum[..self.output_length]
+                .iter()
+                .map(|value| (value.re * scale) as f32)
+                .collect::<Vec<_>>()
+        });
+        let [left, right] = output;
+        (left, right)
+    }
+
+    fn output_length(&self) -> usize {
+        self.output_length
+    }
 }
 
 // The continuous renderer receives authoritative ADM coordinates every 128
@@ -1065,6 +1148,9 @@ fn load_diagnostic_triangles(irs: &[StereoIr]) -> Option<std::sync::Arc<Vec<Diag
 pub struct Grid {
     directions: Vec<[f64; 3]>,
     triangle_support: Option<std::sync::Arc<crate::triangle_support::TriangleSupport>>,
+    post_interpolation_source: Option<std::sync::Arc<Vec<StereoIr>>>,
+    post_interpolation_diffuse_field_filter:
+        Option<std::sync::Arc<PostInterpolationDiffuseFieldFilter>>,
     #[cfg(test)]
     diagnostic_triangles: Option<std::sync::Arc<Vec<DiagnosticTriangle>>>,
     historical_arrivals: Option<Vec<[usize; 2]>>,
@@ -1098,21 +1184,22 @@ pub struct Grid {
     /// lower-index anchor timeline,
     /// computed lazily per pair.
     alignment_lags: std::sync::Mutex<std::collections::HashMap<(usize, usize), [f64; 2]>>,
-    // The 12-point diffuse field is object-position independent. Its only
-    // variable is listener orientation, so sharing it keeps dense ADM scenes
-    // from regenerating the same measured field once per object and block.
-    // Horizontal-only and spherical diffuse fields have different measured
-    // directions. Keep one lock-free slot for each while static head pose is
-    // active; the rendering hot path then only performs an atomic read.
+    // The 12-point diffuse field is object-position and listener-orientation
+    // independent. It is synthesized in listener-local coordinates so head
+    // rotation cannot change its realization. Horizontal-only and spherical
+    // fields have different measured directions, so keep one lock-free slot for
+    // each; the rendering hot path then only performs an atomic read.
     diffuse_static: [std::sync::OnceLock<std::sync::Arc<DiffuseField>>; 2],
-    diffuse_fields:
-        std::sync::Mutex<std::collections::HashMap<DiffuseFieldKey, std::sync::Arc<DiffuseField>>>,
 }
 impl Clone for Grid {
     fn clone(&self) -> Self {
         Self {
             directions: self.directions.clone(),
             triangle_support: self.triangle_support.clone(),
+            post_interpolation_source: self.post_interpolation_source.clone(),
+            post_interpolation_diffuse_field_filter: self
+                .post_interpolation_diffuse_field_filter
+                .clone(),
             #[cfg(test)]
             diagnostic_triangles: self.diagnostic_triangles.clone(),
             historical_arrivals: self.historical_arrivals.clone(),
@@ -1134,7 +1221,6 @@ impl Clone for Grid {
             ku100_notch_guard: self.ku100_notch_guard,
             alignment_lags: std::sync::Mutex::new(std::collections::HashMap::new()),
             diffuse_static: std::array::from_fn(|_| std::sync::OnceLock::new()),
-            diffuse_fields: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
 }
@@ -1143,6 +1229,14 @@ impl std::fmt::Debug for Grid {
         f.debug_struct("Grid")
             .field("directions", &self.directions.len())
             .field("ku100_notch_guard", &self.ku100_notch_guard)
+            .field(
+                "has_post_interpolation_source",
+                &self.post_interpolation_source.is_some(),
+            )
+            .field(
+                "has_post_interpolation_diffuse_field_filter",
+                &self.post_interpolation_diffuse_field_filter.is_some(),
+            )
             .field(
                 "cached_lags",
                 &self.alignment_lags.lock().map(|c| c.len()).unwrap_or(0),
@@ -1154,10 +1248,6 @@ impl std::fmt::Debug for Grid {
                     .iter()
                     .filter(|field| field.get().is_some())
                     .count(),
-            )
-            .field(
-                "cached_diffuse_fields",
-                &self.diffuse_fields.lock().map(|c| c.len()).unwrap_or(0),
             )
             .finish()
     }
@@ -1323,6 +1413,74 @@ impl Grid {
         self.triangle_support=Some(crate::triangle_support::TriangleSupport::load(path,irs)?);
         Ok(self)
     }
+
+    /// Apply one common diffuse-field correction after raw-HRTF interpolation.
+    ///
+    /// The supplied bank must be the same raw bank used to construct this grid.
+    /// The correction is a direction-independent per-ear FIR, so placing it
+    /// after interpolation gives every moving filter the same diffuse-field
+    /// reference as the measured anchors. The interpolator's energy
+    /// normalization and notch guard still operate on raw measurements.
+    pub(crate) fn with_post_interpolation_diffuse_field_filter(
+        mut self,
+        source: std::sync::Arc<Vec<StereoIr>>,
+        filter: std::sync::Arc<crate::diffuse_field::Filter>,
+    ) -> Result<Self, String> {
+        let irs = source.as_slice();
+        if irs.len() != self.directions.len() {
+            return Err(format!(
+                "post-interpolation diffuse-field bank has {} responses for {} directions",
+                irs.len(),
+                self.directions.len()
+            ));
+        }
+        if irs.iter().any(|ir| ir.dry.len() % 2 != 0) {
+            return Err("post-interpolation diffuse-field bank has an odd dry length".into());
+        }
+        for (index, (ir, direction)) in irs.iter().zip(&self.directions).enumerate() {
+            let actual = unit(ir.azimuth, ir.elevation);
+            let error: f64 = actual
+                .iter()
+                .zip(direction)
+                .map(|(a, b)| (a - b).powi(2))
+                .sum();
+            if !error.is_finite() || error > 1.0e-20 {
+                return Err(format!(
+                    "post-interpolation diffuse-field response {index} does not match its prepared direction"
+                ));
+            }
+        }
+        let input_length = irs
+            .iter()
+            .map(|ir| ir.dry.len() / 2)
+            .max()
+            .unwrap_or(0)
+            + INTERPOLATION_TAIL;
+        if input_length <= INTERPOLATION_TAIL {
+            return Err("post-interpolation diffuse-field bank has no dry responses".into());
+        }
+        self.post_interpolation_source = Some(source);
+        self.post_interpolation_diffuse_field_filter = Some(std::sync::Arc::new(
+            PostInterpolationDiffuseFieldFilter::new(filter, input_length),
+        ));
+        Ok(self)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn post_interpolation_diffuse_field_filter_enabled(&self) -> bool {
+        self.post_interpolation_diffuse_field_filter.is_some()
+    }
+
+    fn apply_post_interpolation_diffuse_field_filter(
+        &self,
+        pair: (Vec<f32>, Vec<f32>),
+    ) -> (Vec<f32>, Vec<f32>) {
+        match self.post_interpolation_diffuse_field_filter.as_deref() {
+            Some(filter) => filter.apply(&pair.0, &pair.1),
+            None => pair,
+        }
+    }
+
     #[cfg(any(test,feature="pcm-diagnostic"))]
     pub(crate) fn with_linear_triangle_control(mut self)->Self {
         self.triangle_support=self.triangle_support.as_ref().map(|support|support.linear_control());self
@@ -1333,6 +1491,8 @@ impl Grid {
     pub fn new_with_notch_guard(irs: &[StereoIr], ku100_notch_guard: bool) -> Self {
         Self {
             triangle_support: None,
+            post_interpolation_source: None,
+            post_interpolation_diffuse_field_filter: None,
             #[cfg(test)]
             diagnostic_triangles: load_diagnostic_triangles(irs),
             directions: irs
@@ -1358,7 +1518,6 @@ impl Grid {
             ku100_notch_guard,
             alignment_lags: std::sync::Mutex::new(std::collections::HashMap::new()),
             diffuse_static: std::array::from_fn(|_| std::sync::OnceLock::new()),
-            diffuse_fields: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -1436,16 +1595,27 @@ impl Grid {
             .iter()
             .filter(|field| field.get().is_some())
             .count()
-            + self.diffuse_fields.lock().map_or(0, |cache| cache.len())
     }
 
     fn build_diffuse_field(
         &self,
         irs: &[StereoIr],
         horizontal_only: bool,
-        head: Option<[f32; 4]>,
     ) -> DiffuseField {
-        let length = irs.iter().map(|ir| ir.dry.len() / 2).max().unwrap_or(0) + INTERPOLATION_TAIL + 127;
+        let length = self
+            .post_interpolation_diffuse_field_filter
+            .as_deref()
+            .map_or_else(
+                || {
+                    irs.iter()
+                        .map(|ir| ir.dry.len() / 2)
+                        .max()
+                        .unwrap_or(0)
+                        + INTERPOLATION_TAIL
+                        + 127
+                },
+                |filter| filter.output_length() + 127,
+            );
         let mut field = (vec![0.0; length], vec![0.0; length]);
         let mut reference_energy = 0.0;
         for i in 0..12 {
@@ -1456,7 +1626,10 @@ impl Grid {
                 (1.0 - 2.0 * (i as f64 + 0.5) / 12.0).asin().to_degrees()
             };
             let position = unit(az, el).map(|value| value as f32);
-            let relative = spatial::adm_to_spherical(spatial::head_relative_adm(position, head));
+            // The field is isotropic in listener coordinates. Keeping these
+            // directions fixed here makes its realization invariant to head
+            // orientation, while the direct footprint still follows the pose.
+            let relative = spatial::adm_to_spherical(position);
             let pair = self.interpolate(irs, relative.azimuth as f64, relative.elevation as f64);
             reference_energy += pair
                 .0
@@ -1494,39 +1667,12 @@ impl Grid {
         &self,
         irs: &[StereoIr],
         horizontal_only: bool,
-        head: Option<[f32; 4]>,
     ) -> std::sync::Arc<DiffuseField> {
-        if head.is_none() {
-            return self.diffuse_static[usize::from(horizontal_only)]
-                .get_or_init(|| {
-                    std::sync::Arc::new(self.build_diffuse_field(irs, horizontal_only, None))
-                })
-                .clone();
-        }
-        let key = DiffuseFieldKey {
-            horizontal_only,
-            head: head.map(|orientation| orientation.map(f32::to_bits)),
-        };
-        {
-            let cache = self.diffuse_fields.lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(field) = cache.get(&key) {
-                return field.clone();
-            }
-        }
-        // Interpolation can be expensive. Never hold the shared cache mutex
-        // while building a field; unrelated sources must be able to proceed.
-        let field = std::sync::Arc::new(self.build_diffuse_field(irs, horizontal_only, head));
-        let mut cache = self.diffuse_fields.lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(existing) = cache.get(&key) { return existing.clone(); }
-        // Head tracking may report every frame. Exact keys retain precision;
-        // the small bound only limits retained historic poses.
-        if cache.len() >= 8 {
-            cache.clear();
-        }
-        cache.insert(key, field.clone());
-        field
+        self.diffuse_static[usize::from(horizontal_only)]
+            .get_or_init(|| {
+                std::sync::Arc::new(self.build_diffuse_field(irs, horizontal_only))
+            })
+            .clone()
     }
 
     pub(crate) fn interpolate_reference(&self, values: &[f64], position: [f32; 3]) -> f64 {
@@ -1802,16 +1948,28 @@ impl Grid {
         (left, right)
     }
     pub fn interpolate(&self, irs: &[StereoIr], az: f64, el: f64) -> (Vec<f32>, Vec<f32>) {
-        if self.historical_arrivals.is_some() {
-            return self.interpolate_historical(irs, az, el);
-        }
-        let weights = self.weights(az, el);
-        self.interpolate_waveform_weights(irs, weights)
+        let irs = self
+            .post_interpolation_source
+            .as_deref()
+            .map_or(irs, Vec::as_slice);
+        let pair = if self.historical_arrivals.is_some() {
+            self.interpolate_historical(irs, az, el)
+        } else {
+            let weights = self.weights(az, el);
+            self.interpolate_waveform_weights(irs, weights)
+        };
+        self.apply_post_interpolation_diffuse_field_filter(pair)
     }
     #[cfg(test)]
     pub(crate) fn interpolate_weights_for_audit(&self, irs: &[StereoIr], weights: Vec<(usize, f64)>) -> (Vec<f32>, Vec<f32>) {
         assert!(self.consistent_waveform && self.historical_arrivals.is_none());
-        self.interpolate_waveform_weights(irs, weights)
+        let irs = self
+            .post_interpolation_source
+            .as_deref()
+            .map_or(irs, Vec::as_slice);
+        self.apply_post_interpolation_diffuse_field_filter(
+            self.interpolate_waveform_weights(irs, weights),
+        )
     }
     fn interpolate_waveform_weights(&self, irs: &[StereoIr], weights: Vec<(usize, f64)>) -> (Vec<f32>, Vec<f32>) {
         let n = irs.iter().map(|ir| ir.dry.len() / 2).max().unwrap_or(0);
@@ -1942,7 +2100,7 @@ impl Grid {
         let energy = |p: &(Vec<f32>, Vec<f32>)| -> f64 {
             p.0.iter().chain(&p.1).map(|v| (*v as f64).powi(2)).sum()
         };
-        let field = self.diffuse_field(irs, direction.horizontal_only, direction.head);
+        let field = self.diffuse_field(irs, direction.horizontal_only);
         let target_energy =
             energy(&direct) * (1.0 - diffuse) as f64 + field.reference_energy * diffuse as f64;
         direct.0.resize(field.left.len(), 0.0);
@@ -2944,6 +3102,267 @@ mod tests {
             }
         }
     }
+
+    fn linear_phase_test_filter(
+        left: Vec<f32>,
+        right: Vec<f32>,
+    ) -> std::sync::Arc<crate::diffuse_field::Filter> {
+        assert_eq!(left.len(), crate::diffuse_field::FILTER_TAPS);
+        assert_eq!(right.len(), crate::diffuse_field::FILTER_TAPS);
+        std::sync::Arc::new(crate::diffuse_field::Filter::from_taps(left, right).unwrap())
+    }
+
+    #[test]
+    fn post_interpolation_diffuse_field_is_raw_first_in_both_interpolators() {
+        let raw = vec![
+            StereoIr {
+                azimuth: -30.0,
+                elevation: 0.0,
+                dry: (0..128)
+                    .map(|sample| {
+                        let envelope = (-(sample as f32) / 34.0).exp();
+                        if sample < 64 {
+                            envelope * 0.85_f32.powi(sample as i32)
+                        } else {
+                            -envelope * 0.8_f32.powi((sample - 64) as i32)
+                        }
+                    })
+                    .collect(),
+                wet: vec![],
+            },
+            StereoIr {
+                azimuth: 30.0,
+                elevation: 0.0,
+                dry: (0..128)
+                    .map(|sample| {
+                        let envelope = (-(sample as f32) / 34.0).exp();
+                        let sign = if sample % 2 == 0 { 1.0 } else { -1.0 };
+                        if sample < 64 {
+                            sign * envelope * 0.9_f32.powi(sample as i32)
+                        } else {
+                            -sign * envelope * 0.72_f32.powi((sample - 64) as i32)
+                        }
+                    })
+                    .collect(),
+                wet: vec![],
+            },
+        ];
+        let center = crate::diffuse_field::COMMON_DELAY;
+        let mut low_pass = vec![0.0; crate::diffuse_field::FILTER_TAPS];
+        low_pass[center - 1] = 0.25;
+        low_pass[center] = 0.5;
+        low_pass[center + 1] = 0.25;
+        let mut high_pass = vec![0.0; crate::diffuse_field::FILTER_TAPS];
+        high_pass[center - 1] = -0.125;
+        high_pass[center] = 1.25;
+        high_pass[center + 1] = -0.125;
+        let filter = linear_phase_test_filter(low_pass, high_pass);
+        let raw_source = std::sync::Arc::new(raw.clone());
+
+        let mut pre_filtered = raw.clone();
+        for ir in &mut pre_filtered {
+            let taps = ir.dry.len() / 2;
+            let (left, right) = filter.apply(&ir.dry[..taps], &ir.dry[taps..]);
+            ir.dry.clear();
+            ir.dry.extend_from_slice(&left);
+            ir.dry.extend_from_slice(&right);
+        }
+
+        for historical in [false, true] {
+            let mut raw_grid = Grid::new_with_notch_guard(&raw, historical);
+            if historical {
+                raw_grid = raw_grid.with_historical_interpolation(&raw, true);
+            }
+            let pre_grid = Grid::new_with_notch_guard(&pre_filtered, historical);
+            let raw_interpolated = raw_grid.interpolate(&raw, 0.0, 0.0);
+            let explicit_order = filter.apply(&raw_interpolated.0, &raw_interpolated.1);
+            let post_grid = raw_grid
+                .clone()
+                .with_post_interpolation_diffuse_field_filter(raw_source.clone(), filter.clone())
+                .unwrap();
+            assert!(post_grid.post_interpolation_diffuse_field_filter_enabled());
+            // NativeHrtfSet keeps its equalized cache for exact-anchor queries,
+            // while the grid remains bound to the raw bank it must interpolate.
+            let actual = post_grid.interpolate(&pre_filtered, 0.0, 0.0);
+            assert_eq!(
+                actual.0.len(),
+                pre_grid.interpolate(&pre_filtered, 0.0, 0.0).0.len()
+            );
+            let order_error = actual
+                .0
+                .iter()
+                .chain(&actual.1)
+                .zip(explicit_order.0.iter().chain(&explicit_order.1))
+                .map(|(a, b)| (*a - *b).abs())
+                .fold(0.0_f32, f32::max);
+            assert!(
+                order_error < 2.0e-6,
+                "historical={historical}: raw-first output differed from explicit interpolation-then-filter by {order_error:.3e}"
+            );
+
+            // The pre-filtered interpolation path is deliberately different:
+            // energy normalization sees already equalized anchors instead of
+            // the raw measurements the diffuse-field filter was designed for.
+            let wrong_order = pre_grid.interpolate(&pre_filtered, 0.0, 0.0);
+            let difference = actual
+                .0
+                .iter()
+                .chain(&actual.1)
+                .zip(wrong_order.0.iter().chain(&wrong_order.1))
+                .map(|(a, b)| f64::from(*a - *b).powi(2))
+                .sum::<f64>();
+            let reference = actual
+                .0
+                .iter()
+                .chain(&actual.1)
+                .map(|sample| f64::from(*sample).powi(2))
+                .sum::<f64>();
+            let relative = (difference / reference.max(1.0e-20)).sqrt();
+            assert!(
+                relative > 1.0e-3,
+                "historical={historical}: interpolation-order regression was not observable ({relative:.3e})"
+            );
+        }
+    }
+
+    #[test]
+    fn post_interpolation_diffuse_field_preserves_anchors_itd_and_seam_continuity() {
+        let raw: Vec<_> = (0..12)
+            .map(|index| {
+                let azimuth = index as f64 * 30.0;
+                let side = azimuth.to_radians().sin();
+                let mut dry = vec![0.0_f32; 256];
+                let left_onset = 48 + (side * 3.0).round() as usize;
+                let right_onset = 48 + (-side * 3.0).round() as usize;
+                for offset in 0..72 {
+                    let envelope = (-(offset as f32) / 28.0).exp();
+                    dry[left_onset + offset] =
+                        envelope * ((offset as f32 * 0.41 + index as f32 * 0.13).sin() * 0.4 + 0.2);
+                    dry[128 + right_onset + offset] =
+                        envelope * ((offset as f32 * 0.43 + index as f32 * 0.17).cos() * 0.35 + 0.15);
+                }
+                StereoIr {
+                    azimuth,
+                    elevation: 0.0,
+                    dry,
+                    wet: vec![],
+                }
+            })
+            .collect();
+        let center = crate::diffuse_field::COMMON_DELAY;
+        let mut taps = vec![0.0_f32; crate::diffuse_field::FILTER_TAPS];
+        taps[center - 1] = 0.2;
+        taps[center] = 0.6;
+        taps[center + 1] = 0.2;
+        let filter = linear_phase_test_filter(taps.clone(), taps);
+        let raw_source = std::sync::Arc::new(raw.clone());
+        let grid = Grid::new(&raw)
+            .with_post_interpolation_diffuse_field_filter(raw_source, filter.clone())
+            .unwrap();
+        // `diffuse_field` must size its accumulation from the bound raw-first
+        // filtered response, not from whichever bank the caller passes. This
+        // catches the otherwise silent truncation of the final FIR tail.
+        let diffuse = grid.diffuse_field(&raw, false);
+        assert_eq!(
+            diffuse.left.len(),
+            raw[0].dry.len() / 2
+                + INTERPOLATION_TAIL
+                + crate::diffuse_field::FILTER_TAPS
+                - 1
+                + 127
+        );
+
+        for ir in &raw {
+            let taps = ir.dry.len() / 2;
+            let raw_anchor = Grid::new(&raw).interpolate(&raw, ir.azimuth, ir.elevation);
+            let raw_error = raw_anchor
+                .0
+                .iter()
+                .zip(&ir.dry[..taps])
+                .chain(raw_anchor.1.iter().zip(&ir.dry[taps..]))
+                .map(|(a, b)| (*a - *b).abs())
+                .fold(0.0_f32, f32::max);
+            assert!(
+                raw_error < 2.0e-6,
+                "unfiltered anchor {} moved by {raw_error:.3e}",
+                ir.azimuth
+            );
+            let expected = filter.apply(&ir.dry[..taps], &ir.dry[taps..]);
+            let actual = grid.interpolate(&raw, ir.azimuth, ir.elevation);
+            assert_eq!(actual.0.len(), expected.0.len() + INTERPOLATION_TAIL);
+            assert_eq!(actual.1.len(), expected.1.len() + INTERPOLATION_TAIL);
+            let left_error = actual.0[..expected.0.len()]
+                .iter()
+                .zip(&expected.0)
+                .map(|(a, b)| (*a - *b).abs())
+                .fold(0.0_f32, f32::max);
+            let right_error = actual.1[..expected.1.len()]
+                .iter()
+                .zip(&expected.1)
+                .map(|(a, b)| (*a - *b).abs())
+                .fold(0.0_f32, f32::max);
+            let error = left_error.max(right_error);
+            assert!(
+                error < 2.0e-6,
+                "post-filtered anchor {} moved by {error:.3e}",
+                ir.azimuth,
+            );
+        }
+
+        // A common symmetric linear-phase FIR adds one sample-independent
+        // delay to both ears, so the interpolated ITD remains intact.
+        let raw_grid = Grid::new(&raw);
+        let (raw_left, raw_right) = raw_grid.interpolate(&raw, 15.0, 0.0);
+        let (filtered_left, filtered_right) = grid.interpolate(&raw, 15.0, 0.0);
+        let peak = |samples: &[f32]| {
+            samples
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+                .map(|(index, _)| index)
+                .unwrap()
+        };
+        assert_eq!(
+            peak(&filtered_left) as isize - peak(&filtered_right) as isize,
+            peak(&raw_left) as isize - peak(&raw_right) as isize
+        );
+        assert_eq!(
+            peak(&filtered_left),
+            peak(&raw_left) + crate::diffuse_field::COMMON_DELAY
+        );
+        assert_eq!(
+            peak(&filtered_right),
+            peak(&raw_right) + crate::diffuse_field::COMMON_DELAY
+        );
+
+        // The +/-180 degree seam and both sides of every measurement remain
+        // continuous after the filter is moved behind interpolation.
+        for azimuth in [-179.999, 179.999, 0.001, -0.001, 29.999, 30.001] {
+            let actual = grid.interpolate(&raw, azimuth, 0.0);
+            assert!(actual.0.iter().chain(&actual.1).all(|sample| sample.is_finite()));
+        }
+        let west = grid.interpolate(&raw, -179.999, 0.0);
+        let east = grid.interpolate(&raw, 179.999, 0.0);
+        let error: f64 = west
+            .0
+            .iter()
+            .chain(&west.1)
+            .zip(east.0.iter().chain(&east.1))
+            .map(|(a, b)| f64::from(*a - *b).powi(2))
+            .sum();
+        let energy: f64 = west
+            .0
+            .iter()
+            .chain(&west.1)
+            .map(|sample| f64::from(*sample).powi(2))
+            .sum();
+        assert!(
+            (error / energy.max(1.0e-20)).sqrt() < 1.0e-3,
+            "post-filtered seam discontinuity was {}",
+            (error / energy.max(1.0e-20)).sqrt()
+        );
+    }
+
     #[test]
     fn interpolation_keeps_a_direct_anchor_when_neighbours_cancel() {
         let mut left = vec![0.0; 64];
@@ -3503,18 +3922,18 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_diffuse_cache_misses_preserve_independent_filters() {
+    fn diffuse_field_is_rotation_invariant_and_reused_across_poses() {
         let irs: Vec<_> = (0..12).map(|i| StereoIr {
             azimuth: i as f64 * 30.0, elevation: 0.0,
             dry: (0..256).map(|n| ((n + i) as f32 * 0.17).sin() * 0.02).collect(),
             wet: vec![],
         }).collect();
         let grid = Grid::new(&irs);
-        let half = 0.2_f32;
-        let pose = Some([0.0, 0.0, half.sin(), half.cos()]);
-        let expected = Grid::new(&irs).diffuse_field(&irs, false, pose);
+        let expected = Grid::new(&irs).diffuse_field(&irs, false);
         std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..4).map(|_| scope.spawn(|| grid.diffuse_field(&irs, false, pose))).collect();
+            let handles: Vec<_> = (0..4)
+                .map(|_| scope.spawn(|| grid.diffuse_field(&irs, false)))
+                .collect();
             for handle in handles {
                 let field = handle.join().unwrap();
                 assert_eq!(field.left, expected.left);
@@ -3522,6 +3941,30 @@ mod tests {
                 assert_eq!(field.reference_energy, expected.reference_energy);
             }
         });
+        assert_eq!(grid.diffuse_field_cache_len(), 1);
+
+        let poses = [
+            None,
+            Some([0.0, 0.0, 0.258_819_05, 0.965_925_8]),
+            Some([0.173_648_18, 0.0, 0.0, 0.984_807_6]),
+            Some([0.0, 0.216_439_7, 0.0, 0.976_296_3]),
+        ];
+        let base = Direction {
+            diffuse: 1.0,
+            position: [0.3, 0.7, 0.2],
+            head: poses[0],
+            horizontal_only: false,
+            width: 0.4,
+            height: 0.3,
+            depth: 0.2,
+            perceptual_width: false,
+        };
+        let reference = grid.footprint(&irs, base);
+        for pose in poses.into_iter().skip(1) {
+            let actual = grid.footprint(&irs, Direction { head: pose, ..base });
+            assert_eq!(actual.0, reference.0, "pose {pose:?} changed the diffuse field");
+            assert_eq!(actual.1, reference.1, "pose {pose:?} changed the diffuse field");
+        }
         assert_eq!(grid.diffuse_field_cache_len(), 1);
     }
     #[test]

@@ -3,6 +3,7 @@ const path=require("node:path");
 const crypto=require("node:crypto");
 const {Worker}=require("node:worker_threads");
 const {ensure:ensureDiffuseField}=require("./personal-hrtf-diffuse-field.cjs");
+const gridSupport=require("./personal-hrtf-grid.cjs");
 const PERSONAL_SET=/^hrtf-personal-[a-f0-9]{64}$/;
 const readText=(object,name)=>{
   const value=object?.attrs?.[name]?.value;
@@ -77,10 +78,11 @@ async function importSofa(sourcePath,store){
   const file=new h5.File(sourcePath,"r");let data;
   try{data=decodeSofa(file);}finally{file.close();}
   const sourceBytes=fs.readFileSync(sourcePath),sourceSha256=crypto.createHash("sha256").update(sourceBytes).digest("hex");
-  const digest=crypto.createHash("sha256").update("sda-personal-sofa-v1\0").update(sourceBytes).digest("hex");
+  const digest=crypto.createHash("sha256").update("sda-personal-sofa-v2\0").update(sourceBytes).digest("hex");
   const set=`hrtf-personal-${digest}`,target=path.join(store,set);
   fs.mkdirSync(store,{recursive:true});
   const staging=fs.mkdtempSync(path.join(store,"import-"));
+  let support=null;
   try{
     const frames=data.frames+Math.ceil(Math.max(...data.delays))+33;
     const positions=data.directions.map((direction,index)=>{
@@ -94,15 +96,20 @@ async function importSofa(sourcePath,store){
       // No measured room supplied: wet equals dry, so the reflection residual is zero.
       return {...direction,dry:name,wet:name};
     });
+    support=gridSupport.generateSupport(positions);
+    if(support)fs.writeFileSync(path.join(staging,gridSupport.TRIANGLE_FILE),support.bytes);
     const manifest={schemaVersion:2,calibrationVersion:0,personalSofaVersion:1,sampleRate:48000,completeSubject:true,subjectId:`personal-${digest}`,
-      source:{name:data.name,database:data.source,license:data.license,fileName:path.basename(sourcePath),sha256:sourceSha256,method:"imported-sofa",convention:"SimpleFreeFieldHRIR"},
-      azimuthConvention:"positive left, degrees; elevation positive up",processing:{diffuseField:{state:"unverified",preparation:"none",method:null,perEar:true},calibrated:false,preserveMeasurements:true,commonDelaySamples:16,delayApplied:true,normalization:false,roomResponse:false},positions};
+      source:{name:data.name,database:data.source,license:data.license,fileName:path.basename(sourcePath),sha256:sourceSha256,method:"imported-sofa",convention:"SimpleFreeFieldHRIR",
+        selection:{version:1,method:"direct-measurement",reason:"imported-personal-sofa-measurement",referenceSubject:null}},
+      ...(support?{triangleSupportFile:gridSupport.TRIANGLE_FILE,triangleSupportSha256:support.sha256}:{}),
+      azimuthConvention:"positive left, degrees; elevation positive up",processing:{diffuseField:{state:"unverified",preparation:"none",method:null,perEar:true},calibrated:false,preserveMeasurements:true,commonDelaySamples:16,delayApplied:true,normalization:false,roomResponse:false,
+        triangleSupport:gridSupport.provenance(support)},positions};
     fs.writeFileSync(path.join(staging,"hrtf-set.json"),JSON.stringify(manifest,null,2));
   fs.writeFileSync(path.join(staging,"profile-info.json"),JSON.stringify({createdAt:new Date().toISOString(),createdAtSource:"recorded"},null,2));
     if(!fs.existsSync(target)){ensureDiffuseField(path.join(staging,"hrtf-set.json"));fs.renameSync(staging,target);}
     else ensureDiffuseField(path.join(target,"hrtf-set.json"));
   }finally{if(fs.existsSync(staging))fs.rmSync(staging,{recursive:true,force:true});}
-  return {id:`personal-${digest}`,name:data.name,directions:data.directions.length,method:"imported-sofa"};
+  return {id:`personal-${digest}`,name:data.name,directions:data.directions.length,method:"imported-sofa",triangleSupport:Boolean(support)};
 }
 function listPersonal(store){
   if(!fs.existsSync(store))return [];

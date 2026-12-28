@@ -93,7 +93,9 @@ async function main(){
     const fractional=delayed(impulse,.5,40);assert(Math.abs(fractional.reduce((a,b)=>a+b,0)-1)<1e-6);
     assert(Math.abs(fractional.reduce((a,b,i)=>a+b*i,0)-16.5)<.01);
 
-    const h5=await import(pathToFileURL(path.resolve("apps/desktop/node_modules/h5wasm/dist/node/hdf5_hl.js")));await h5.ready;
+    const h5Root=["apps/desktop/node_modules/h5wasm","node_modules/h5wasm"]
+      .find(candidate=>fs.existsSync(path.join(candidate,"dist/node/hdf5_hl.js")))||"node_modules/h5wasm";
+    const h5=await import(pathToFileURL(path.resolve(h5Root,"dist/node/hdf5_hl.js")));await h5.ready;
     const source=path.join(temp,"fixture.sofa"),f=new h5.File(source,"w");
     f.create_attribute("SOFAConventions","SimpleFreeFieldHRIR");f.create_attribute("ListenerShortName","Synthetic fixture");
     const ds=(name,data,shape,attrs={})=>{f.create_dataset({name,data,shape,dtype:"<d"});const d=f.get(name);for(const [k,v]of Object.entries(attrs))d.create_attribute(k,v);return d;};

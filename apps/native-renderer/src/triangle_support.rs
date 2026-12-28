@@ -65,7 +65,9 @@ impl TriangleSupport {
                         .zip(directions[face.indices[j]])
                         .map(|(a, b)| a * b)
                         .sum();
-                    if (value - if i == j { 1.0 } else { 0.0 }).abs() > 1e-7 {
+                    if !value.is_finite()
+                        || (value - if i == j { 1.0 } else { 0.0 }).abs() > 1e-7
+                    {
                         return Err("Triangle inverse mismatch".into());
                     }
                 }
@@ -118,17 +120,20 @@ impl TriangleSupport {
                         .zip(self.directions[face.indices[vertex]])
                         .map(|(a, b)| a * b)
                         .sum();
-                    if (value - if row == vertex { 1. } else { 0. }).abs() > 1e-12 {
+                    if !value.is_finite()
+                        || (value - if row == vertex { 1. } else { 0. }).abs() > 1e-12
+                    {
                         return;
                     }
                 }
             }
             let plane: [f64; 3] =
                 std::array::from_fn(|j| face.inverse.iter().map(|row| row[j]).sum());
-            if self
-                .directions
-                .iter()
-                .any(|p| plane.iter().zip(p).map(|(a, b)| a * b).sum::<f64>() > 1. + 1e-8)
+            if !plane.iter().all(|value| value.is_finite())
+                || self.directions.iter().any(|p| {
+                    let projection: f64 = plane.iter().zip(p).map(|(a, b)| a * b).sum();
+                    !projection.is_finite() || projection > 1. + 1e-8
+                })
             {
                 return;
             }

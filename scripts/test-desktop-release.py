@@ -63,6 +63,25 @@ class DesktopArchitectureTests(unittest.TestCase):
    bad={'files':{'personal-hrtf-diffuse-field.cjs':{'size':source.stat().st_size}}}
    with self.assertRaisesRegex(AssertionError,'must be unpacked'):
     module.verify_desktop_diffuse_field_script(resources,bad)
+ def test_installer_requires_current_unpacked_personal_modules(self):
+  root=Path(__file__).resolve().parents[1]
+  names=('personal-hrtf-grid.cjs','personal-hrtf-recommend.cjs')
+  with tempfile.TemporaryDirectory(prefix='sda-desktop-personal-contract-') as temporary:
+   resources=Path(temporary);entries={};bytes_by_name={}
+   for name in names:
+    content=(root/'apps/desktop'/name).read_bytes();digest=hashlib.sha256(content).hexdigest()
+    bytes_by_name[name]=content
+    entries[name]={'size':len(content),'unpacked':True,'integrity':{'algorithm':'SHA256','hash':digest,'blockSize':4*1024*1024,'blocks':[digest]}}
+   header={'files':entries};asar=resources/'app.asar'
+   payload=json.dumps(header,separators=(',',':')).encode()
+   asar.write_bytes(struct.pack('<4I',4,0,0,len(payload))+payload)
+   unpacked=resources/'app.asar.unpacked';unpacked.mkdir()
+   for name,content in bytes_by_name.items():
+    helper=unpacked/name;helper.write_bytes(content)
+    self.assertEqual(module.verify_desktop_unpacked_module(resources,module.asar_header(asar),name),helper)
+   (unpacked/names[1]).unlink()
+   with self.assertRaisesRegex(AssertionError,'personal-hrtf-recommend.cjs missing from app.asar.unpacked'):
+    module.verify_desktop_unpacked_module(resources,module.asar_header(asar),names[1])
  def test_native_helper_hashes_cover_diffuse_field_helper(self):
   with tempfile.TemporaryDirectory(prefix='sda-helper-contract-') as temporary:
    resources=Path(temporary)

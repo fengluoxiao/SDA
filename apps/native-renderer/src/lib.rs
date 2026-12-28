@@ -780,6 +780,16 @@ pub struct SpatialEvent {
     ramp: u32,
 }
 
+#[derive(Clone)]
+struct ProjectedSourceMotion {
+    position: [f32; 3],
+    extent: [f32; 3],
+    spread: f32,
+    diffuse: f32,
+    horizontal_only: bool,
+    zone_exclusion: std::sync::Arc<[adm_zone::Zone]>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SourceKind {
     Object,
@@ -2532,6 +2542,122 @@ impl Engine {
         Ok(())
     }
 
+    /// Project source geometry to the current convolution-block midpoint.
+    /// Linear motion is evaluated at its temporal midpoint so the one HRTF
+    /// rendered for the whole 1024-sample partition represents the block's
+    /// average direction instead of its starting edge.
+    fn project_source_motion(
+        source: &Source,
+        at: u64,
+        samples: u32,
+    ) -> ProjectedSourceMotion {
+        let mut projected = ProjectedSourceMotion {
+            position: source.position,
+            extent: source.extent,
+            spread: source.spread,
+            diffuse: source.diffuse,
+            horizontal_only: source.horizontal_only,
+            zone_exclusion: source.zone_exclusion.clone(),
+        };
+        if samples == 0 {
+            return projected;
+        }
+        let end = at.saturating_add(u64::from(samples));
+        let mut cursor = at;
+        let mut motion = source.motion.clone();
+        let advance = |samples: u64,
+                       projected: &mut ProjectedSourceMotion,
+                       motion: &mut Option<SpatialEvent>| {
+            let Some(active) = motion.as_mut() else {
+                return;
+            };
+            let elapsed = samples.min(u64::from(active.ramp));
+            if elapsed == 0 {
+                return;
+            }
+            let fraction = elapsed as f32 / active.ramp.max(1) as f32;
+            for axis in 0..3 {
+                projected.position[axis] +=
+                    (active.position[axis] - projected.position[axis]) * fraction;
+                projected.extent[axis] +=
+                    (active.extent[axis] - projected.extent[axis]) * fraction;
+            }
+            projected.spread += (active.spread - projected.spread) * fraction;
+            projected.diffuse += (active.diffuse - projected.diffuse) * fraction;
+            active.ramp -= elapsed as u32;
+            if active.ramp == 0 {
+                projected.position = active.position;
+                projected.extent = active.extent;
+                projected.spread = active.spread;
+                projected.diffuse = active.diffuse;
+                *motion = None;
+            }
+        };
+        for (&event_at, event) in source
+            .spatial_events
+            .range(at.saturating_add(1)..=end)
+        {
+            advance(event_at.saturating_sub(cursor), &mut projected, &mut motion);
+            cursor = event_at;
+            if event.depth_only {
+                continue;
+            }
+            projected.horizontal_only = event.horizontal_only;
+            projected.zone_exclusion = event.zone_exclusion.clone();
+            if event.ramp == 0 {
+                projected.position = event.position;
+                projected.extent = event.extent;
+                projected.spread = event.spread;
+                projected.diffuse = event.diffuse;
+                motion = None;
+            } else {
+                motion = Some(event.clone());
+            }
+        }
+        advance(end.saturating_sub(cursor), &mut projected, &mut motion);
+        projected
+    }
+
+    fn continuous_direction(
+        source: &Source,
+        head: Option<[f32; 4]>,
+        extent: source_extent::Settings,
+        presentation: bool,
+        at: u64,
+        lookahead: u32,
+    ) -> directional::Direction {
+        let projected = Self::project_source_motion(source, at, lookahead);
+        let mut position = [
+            projected.position[0],
+            projected.position[1] * source.dolby_y_scale,
+            projected.position[2],
+        ];
+        if projected.horizontal_only {
+            position[2] = 0.0;
+        }
+        let [width, height, depth] = source_extent::presentation_angles(
+            projected.extent,
+            projected.spread,
+            projected.horizontal_only,
+            extent,
+            presentation,
+        );
+        directional::Direction {
+            position,
+            head,
+            diffuse: projected.diffuse.max(if extent.enabled {
+                extent.diffusion
+            } else {
+                0.0
+            }),
+            horizontal_only: projected.horizontal_only,
+            width,
+            height,
+            depth,
+            perceptual_width: presentation,
+        }
+    }
+
     fn start_source_motion(source: &mut Source, event: SpatialEvent) -> bool {
         if event.depth_only {
             let changed = source.distance_m != event.distance_m
@@ -4127,14 +4253,27 @@ impl Engine {
                         (target - source.diffusion_mix).clamp(-1.0 / 9600.0, 1.0 / 9600.0);
                     if source.diffusion_mix > 0.0 {
                         if block_index == 0 {
+                            let projected = Self::project_source_motion(
+                                source,
+                                at,
+                                convolution::DEFAULT_PARTITION as u32 / 2,
+                            );
+                            let mut position = [
+                                projected.position[0],
+                                projected.position[1] * source.dolby_y_scale,
+                                projected.position[2],
+                            ];
+                            if projected.horizontal_only {
+                                position[2] = 0.0;
+                            }
                             source.diffuse_route = bus_renderer::route_zoned(
                                 &vbap,
-                                source.render_position(),
+                                position,
                                 head_pose,
                                 0.0,
                                 1.0,
-                                source.horizontal_only,
-                                &source.zone_exclusion,
+                                projected.horizontal_only,
+                                &projected.zone_exclusion,
                             );
                         }
                         for bus in 0..vbap.bus_count() {
@@ -4199,38 +4338,15 @@ impl Engine {
                             &self.speaker_levels,
                             normalize_direct_routes,
                         );
+                        let direction = Self::continuous_direction(
+                            source,
+                            head_pose,
+                            self.source_extent,
+                            presentation_active,
+                            at,
+                            convolution::DEFAULT_PARTITION as u32 / 2,
+                        );
                         if let Some(continuous) = &mut source.continuous {
-                            let direction = {
-                                let mut position = [
-                                    source.position[0],
-                                    source.position[1] * source.dolby_y_scale,
-                                    source.position[2],
-                                ];
-                                if source.horizontal_only {
-                                    position[2] = 0.0;
-                                }
-                                let [width, height, depth] = source_extent::presentation_angles(
-                                    source.extent,
-                                    source.spread,
-                                    source.horizontal_only,
-                                    self.source_extent,
-                                    presentation_active,
-                                );
-                                directional::Direction {
-                                    position,
-                                    head: head_pose,
-                                    diffuse: source.diffuse.max(if self.source_extent.enabled {
-                                        self.source_extent.diffusion
-                                    } else {
-                                        0.0
-                                    }),
-                                    horizontal_only: source.horizontal_only,
-                                    width,
-                                    height,
-                                    depth,
-                                    perceptual_width: presentation_active,
-                                }
-                            };
                             continuous.schedule(
                                 direction,
                                 self.layout,

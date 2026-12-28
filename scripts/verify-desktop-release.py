@@ -145,8 +145,7 @@ def verify_source_worker(resources):
     for marker in [b'referenceLoudnessJson',b'source-rate-full-track-reference-v1']:
         assert marker in content,'Stale or incomplete source-analysis worker'
     return worker
-def verify_desktop_diffuse_field_script(resources, header):
-    name='personal-hrtf-diffuse-field.cjs'
+def verify_desktop_unpacked_module(resources, header, name):
     entry=header.get('files',{}).get(name)
     assert isinstance(entry,dict) and entry.get('unpacked') is True,f'{name} must be unpacked from app.asar'
     helper=resources/'app.asar.unpacked'/name
@@ -163,6 +162,11 @@ def verify_desktop_diffuse_field_script(resources, header):
     source=repository_root()/'apps/desktop'/name
     assert source.is_file(),f'{name} source missing from checkout'
     assert digest==sha(source),f'{name} does not match the packaged source'
+    return helper
+def verify_desktop_diffuse_field_script(resources, header):
+    name='personal-hrtf-diffuse-field.cjs'
+    helper=verify_desktop_unpacked_module(resources,header,name)
+    content=helper.read_bytes()
     for marker in (b'SdaPrepareDiffuseField',b'prepare_diffuse_field_filter'):
         assert marker in content,f'{name} is missing diffuse-field helper logic'
     return helper
@@ -206,7 +210,10 @@ def verify_payload(app, platform, arch, commit, version):
     for marker in [info['referenceMonitorAlgorithm'].encode(),commit.encode(),b'bedExportReady',b'SDAR Bed Channel with Objects',b'nativeFilePlayback',b'nativeProgrammeReference']:assert marker in binary,marker
     asar=resources/'app.asar'
     pkg=asar_package(asar);validate_package_metadata(pkg,version)
-    roles['personalDiffuseField']=verify_desktop_diffuse_field_script(resources,asar_header(asar))
+    header=asar_header(asar)
+    roles['personalDiffuseField']=verify_desktop_diffuse_field_script(resources,header)
+    roles['personalHrtfGrid']=verify_desktop_unpacked_module(resources,header,'personal-hrtf-grid.cjs')
+    roles['personalHrtfRecommend']=verify_desktop_unpacked_module(resources,header,'personal-hrtf-recommend.cjs')
     if platform=='macOS':
         p=plistlib.loads((app/'Contents/Info.plist').read_bytes());assert p['CFBundleShortVersionString']==version
     if platform=='Windows' and arch=='arm64':assert not (resources/'head-tracking-driver').exists(),'x64 kernel driver in ARM64 package'

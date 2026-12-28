@@ -44,6 +44,13 @@ export interface RoomSimulation {
   paths:Record<string,{wall:string;order:number;distance:number;arrivalMs:number;points:[number,number,number][]}[]>;
   comparison:{metric:string;energyDb:Record<"raw"|"calibrated"|"room",number>&Partial<Record<"direct"|"early"|"hrtfhq",number>>;gainDb:Record<"raw"|"calibrated"|"room",number>&Partial<Record<"direct"|"early"|"hrtfhq",number>>;limited:boolean;basis?:string};
 }
+export interface PersonalHrtfRecommendation {
+  version:number;catalogVersion:string;method:"anthropometric-feature-match-v1"|"explicit-reference-subject"|"prior-subjective-selection"|"neutral-default-subject";
+  selectedSubject:string;reason:string;confidence:number;requestedFeatures:Record<string,number>;usedFeatures:string[];missingFeatures:string[];
+  normalizedRequestedFeatures:Record<string,number>;
+  candidates:{subject:string;score:number;coverage:number;compatible:boolean;matchedFeatures:string[];normalizedFeatures:Record<string,number>;evidence:number}[];
+  limitations:string[];deterministic:boolean;
+}
 
 interface LocalHeadphoneProfileAsset {
   fileName: string;
@@ -158,7 +165,8 @@ declare global {
       listPersonalHrtf?: () => Promise<{id:string;name:string;directions:number;method:string;createdAt?:string;createdAtSource?:string}[]>;
       renamePersonalHrtf?: (id:string,name:string)=>Promise<{id:string;name:string;directions:number;method:string;createdAt?:string;createdAtSource?:string}>;
       personalHrtfArchive?: (action:"copy"|"export",id:string,value:string)=>Promise<{id?:string;path?:string}>;
-      generatePersonalHrtf?: (parameters:import("../../desktop/parametric-hrtf.mjs").PhrtfParameters|undefined,assessment?:unknown) => Promise<{id:string;name:string;method:string}>;
+      generatePersonalHrtf?: (parameters:import("../../desktop/parametric-hrtf.mjs").PhrtfParameters|undefined,assessment?:unknown) => Promise<{id:string;name:string;method:string;referenceSubject?:string;selection?:Record<string,unknown>}>;
+      recommendPersonalHrtf?: (assessment?:unknown) => Promise<PersonalHrtfRecommendation>;
       importPersonalHrtf?: (sourcePath:string) => Promise<{id:string;name:string;directions:number;method:string;createdAt?:string;createdAtSource?:string}>;
       browseMedia?: {
         (action:"places"):Promise<MediaBrowserPlaces>;

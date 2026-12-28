@@ -17,6 +17,7 @@ on:
       - 'apps/mobile/modules/sda-core/ios/PersonalHeadDepthCapture.swift'
       - 'apps/mobile/modules/sda-core/ios/PersonalHrtfCoordinator.swift'
       - 'apps/mobile/modules/sda-core/ios/PersonalHrtfProjectBuilder.swift'
+      - 'apps/mobile/modules/sda-core/ios/PersonalHrtfTriangleSupport.swift'
       - 'apps/mobile/modules/sda-core/ios/PersonalHrtfResponseBuilder.swift'
       - 'apps/mobile/modules/sda-core/ios/PersonalHrtfReview*.swift'
   workflow_dispatch:

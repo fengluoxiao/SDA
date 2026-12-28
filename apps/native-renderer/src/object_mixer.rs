@@ -439,14 +439,27 @@ fn mix_source(
                 (target - source.diffusion_mix).clamp(-1.0 / 9600.0, 1.0 / 9600.0);
             if source.diffusion_mix > 0.0 {
                 if block_index == 0 {
+                    let projected = Engine::project_source_motion(
+                        source,
+                        at,
+                        crate::convolution::DEFAULT_PARTITION as u32 / 2,
+                    );
+                    let mut position = [
+                        projected.position[0],
+                        projected.position[1] * source.dolby_y_scale,
+                        projected.position[2],
+                    ];
+                    if projected.horizontal_only {
+                        position[2] = 0.0;
+                    }
                     source.diffuse_route = bus_renderer::route_zoned(
                         &vbap,
-                        source.render_position(),
+                        position,
                         head_pose,
                         0.0,
                         1.0,
-                        source.horizontal_only,
-                        &source.zone_exclusion,
+                        projected.horizontal_only,
+                        &projected.zone_exclusion,
                     );
                 }
                 for bus in 0..vbap.bus_count() {
@@ -466,35 +479,14 @@ fn mix_source(
         // clocks, filters and envelopes running, but avoid zero bus work.
         let bus_sample = sample * ROOM_SPEAKER_REFERENCE_GAIN * (1.0 - mix);
         if block_index == 0 {
-            let mut position = [
-                source.position[0],
-                source.position[1] * source.dolby_y_scale,
-                source.position[2],
-            ];
-            if source.horizontal_only {
-                position[2] = 0.0;
-            }
-            let [width, height, depth] = source_extent::presentation_angles(
-                source.extent,
-                source.spread,
-                source.horizontal_only,
+            let direction = Engine::continuous_direction(
+                source,
+                head_pose,
                 ctx.extent,
                 ctx.presentation,
+                at,
+                crate::convolution::DEFAULT_PARTITION as u32 / 2,
             );
-            let direction = crate::directional::Direction {
-                position,
-                head: head_pose,
-                diffuse: source.diffuse.max(if ctx.extent.enabled {
-                    ctx.extent.diffusion
-                } else {
-                    0.0
-                }),
-                horizontal_only: source.horizontal_only,
-                width,
-                height,
-                depth,
-                perceptual_width: ctx.presentation,
-            };
             let gains =
                 Engine::continuous_route_gains(source, &levels, ctx.normalize_direct_routes);
             source

@@ -135,25 +135,34 @@ enum PersonalHrtfStore {
    m["personalSofaVersion"] as? Int == 1,
    let processing = m["processing"] as? [String:Any], processing["preserveMeasurements"] as? Bool == true,
    let rows = m["positions"] as? [[String:Any]], (32...2048).contains(rows.count),
-   let files = p["files"] as? [[String:Any]], files.count <= 4096 else {
+   let files = p["files"] as? [[String:Any]], files.count <= 4097 else {
    throw PersonalHrtfError.message("请选择完整的 48 kHz SOFA 转换档案；不接受参数猜测档案")
   }
-  var assets: [String:Data] = [:]; var total = 0
+  var assets: [String:Data] = [:], responseBytes = 0, triangleBytes: Data?
   for f in files {
-   guard let name = f["name"] as? String, name.range(of:"^azm?[0-9]+_elm?[0-9]+_(dry|wet)\\.f32$",options:.regularExpression) != nil,
-    assets[name] == nil, let encoded = f["data"] as? String, encoded.count <= 174764,
+   guard let name = f["name"] as? String,
+    (name == PersonalHrtfTriangleSupport.file || name.range(of:"^azm?[0-9]+_elm?[0-9]+_(dry|wet)\\.f32$",options:.regularExpression) != nil),
+    assets[name] == nil, let encoded = f["data"] as? String,
+    encoded.count <= (name == PersonalHrtfTriangleSupport.file ? 5592408 : 174764),
     let bytes = Data(base64Encoded:encoded), bytes.base64EncodedString() == encoded,
-    bytes.count >= 32, bytes.count % 8 == 0, bytes.count <= 131072,
+    bytes.count >= 32,
     let digest = f["sha256"] as? String, SHA256.hash(data:bytes).map({String(format:"%02x",$0)}).joined() == digest else {
     throw PersonalHrtfError.message("响应路径、尺寸或校验失败")
    }
-   total += bytes.count; try require(total <= maxSamples,"响应总量超过 16 MiB")
-   var energy = [0.0,0.0]
-   for i in stride(from:0,to:bytes.count,by:4) {
-    let word = bytes[i..<(i+4)].enumerated().reduce(UInt32(0)) { $0 | (UInt32($1.element) << (8 * $1.offset)) }
-    let x = Float(bitPattern:word); try require(x.isFinite && abs(x) <= 100,"响应包含无效采样"); energy[i < bytes.count / 2 ? 0 : 1] += Double(x*x)
+   if name == PersonalHrtfTriangleSupport.file {
+    try require(bytes.count <= PersonalHrtfTriangleSupport.maxBytes,"三角支持文件过大")
+    triangleBytes = bytes
+   } else {
+    try require(bytes.count % 8 == 0 && bytes.count <= 131072,"响应数据尺寸无效")
+    responseBytes += bytes.count; try require(responseBytes <= maxSamples,"响应总量超过 16 MiB")
+    var energy = [0.0,0.0]
+    for i in stride(from:0,to:bytes.count,by:4) {
+     let word = bytes[i..<(i+4)].enumerated().reduce(UInt32(0)) { $0 | (UInt32($1.element) << (8 * $1.offset)) }
+     let x = Float(bitPattern:word); try require(x.isFinite && abs(x) <= 100,"响应包含无效采样"); energy[i < bytes.count / 2 ? 0 : 1] += Double(x*x)
+    }
+    try require(energy.allSatisfy { $0 > 1e-16 },"响应不能静音")
    }
-   try require(energy.allSatisfy { $0 > 1e-16 },"响应不能静音"); assets[name] = bytes
+   assets[name] = bytes
   }
   var used = Set<String>(), directions = Set<String>(), sectors = Set<Int>(); var low = false, high = false
   for row in rows {
@@ -166,6 +175,10 @@ enum PersonalHrtfStore {
    if abs(el) <= 30 { sectors.insert(Int((wrapped + 22.5).truncatingRemainder(dividingBy:360) / 45)) }
    low = low || el <= -60; high = high || el >= 60; used.insert(dry); used.insert(wet)
   }
+  if let file = try validateTriangleSupport(
+   manifest:m,processing:processing,rows:rows,bytes:triangleBytes
+  ) { used.insert(file) }
+  let total = responseBytes + (triangleBytes?.count ?? 0)
   try require(used.count == assets.count && sectors.count == 8 && low && high,"个人档案需要完整前后、上方及下方覆盖")
   let root = try root(), target = root.appendingPathComponent(id,isDirectory:true)
   let manifest = try JSONSerialization.data(withJSONObject:m,options:[.sortedKeys])
@@ -238,6 +251,62 @@ enum PersonalHrtfStore {
   }
   manifest["processing"] = processing
   return manifest
+ }
+ private static func validateVerifiedTriangleProvenance(
+  _ processing: [String:Any], file: String, digest: String,
+  grid: PersonalHrtfTriangleSupport.Grid, vertices: Int, faces: Int
+ ) throws {
+  guard let provenance = processing["triangleSupport"] as? [String:Any],
+   provenance["version"] as? Int == 1,
+   provenance["state"] as? String == "verified",
+   provenance["method"] as? String == PersonalHrtfTriangleSupport.method,
+   provenance["file"] as? String == file,
+   provenance["sha256"] as? String == digest,
+   provenance["azimuthSteps"] as? Int == grid.azimuthSteps,
+   provenance["elevationSteps"] as? Int == grid.elevationSteps,
+   provenance["vertices"] as? Int == vertices,
+   provenance["faces"] as? Int == faces,
+   provenance["reason"] == nil || provenance["reason"] is NSNull else {
+   throw PersonalHrtfError.message("三角支持溯源信息不一致")
+  }
+ }
+ private static func validateUnavailableTriangleProvenance(
+  _ processing: [String:Any]
+ ) throws {
+  guard let raw = processing["triangleSupport"] else { return }
+  guard let provenance = raw as? [String:Any],
+   provenance["version"] as? Int == 1,
+   provenance["state"] as? String == "unavailable",
+   provenance["method"] is NSNull, provenance["file"] is NSNull,
+   provenance["sha256"] is NSNull, provenance["azimuthSteps"] is NSNull,
+   provenance["elevationSteps"] is NSNull, provenance["vertices"] is NSNull,
+   provenance["faces"] is NSNull,
+   provenance["reason"] as? String == "positions-do-not-form-a-regular-lat-long-grid" else {
+   throw PersonalHrtfError.message("三角支持溯源信息不一致")
+  }
+ }
+ static func validateTriangleSupport(
+  manifest: [String:Any], processing: [String:Any], rows: [[String:Any]],
+  bytes: Data?
+ ) throws -> String? {
+  let supportFile = manifest["triangleSupportFile"], supportDigest = manifest["triangleSupportSha256"]
+  try require((supportFile == nil) == (supportDigest == nil),"三角支持清单字段不完整")
+  guard supportFile != nil else {
+   try require(bytes == nil,"档案包含未声明的三角支持")
+   try validateUnavailableTriangleProvenance(processing)
+   return nil
+  }
+  guard let file = supportFile as? String, let digest = supportDigest as? String,
+   file == PersonalHrtfTriangleSupport.file, let bytes = bytes,
+   SHA256.hash(data:bytes).map({String(format:"%02x",$0)}).joined() == digest else {
+   throw PersonalHrtfError.message("三角支持文件缺失或摘要不匹配")
+  }
+  let grid = try PersonalHrtfTriangleSupport.validate(bytes,rows:rows)
+  try validateVerifiedTriangleProvenance(
+   processing,file:file,digest:digest,grid:grid,vertices:rows.count,
+   faces:2 * grid.azimuthSteps * grid.rings
+  )
+  return file
  }
  private static func prepareNative(_ path: String) throws {
   guard let result = sda_ios_prepare_hrtf_diffuse_field(path) else { throw PersonalHrtfError.message("原生扩散场滤波准备没有返回结果") }

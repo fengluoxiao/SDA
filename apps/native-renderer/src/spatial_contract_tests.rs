@@ -118,3 +118,188 @@ fn virtual_route_geometry_is_unchanged_and_legacy_control_retains_the_dip() {
         assert!((corrected[i]-legacy[i]*std::f32::consts::SQRT_2).abs()<1e-6);
     }
 }
+
+#[test]
+fn continuous_hrtf_projects_linear_motion_to_the_partition_midpoint() {
+    let settings = source_extent::Settings {
+        enabled: true,
+        width: 0.1,
+        diffusion: 0.2,
+    };
+    let mut source = Source {
+        position: [0.0, 1.0, 0.0],
+        extent: [0.0; 3],
+        spread: 0.0,
+        diffuse: 0.1,
+        dolby_y_scale: 1.0,
+        ..Default::default()
+    };
+    source.motion = Some(SpatialEvent {
+        position: [1.0, 0.0, 0.0],
+        spread: 0.5,
+        extent: [0.6, 0.4, 0.2],
+        diffuse: 0.9,
+        horizontal_only: false,
+        zone_exclusion: Default::default(),
+        distance_m: None,
+        distance_infinite: false,
+        depth_only: false,
+        ramp: 1024,
+    });
+    let direction =
+        Engine::continuous_direction(&source, None, settings, true, 0, 512);
+    assert!((direction.position[0] - 0.5).abs() < 1e-6);
+    assert!((direction.position[1] - 0.5).abs() < 1e-6);
+    assert!((direction.position[2] - 0.0).abs() < 1e-6);
+    assert!((direction.diffuse - 0.5).abs() < 1e-6);
+    let expected = source_extent::presentation_angles(
+        [0.3, 0.2, 0.1],
+        0.25,
+        false,
+        settings,
+        true,
+    );
+    assert!((direction.width - expected[0]).abs() < 1e-5);
+    assert!((direction.height - expected[1]).abs() < 1e-5);
+    assert!((direction.depth - expected[2]).abs() < 1e-5);
+}
+
+#[test]
+fn continuous_hrtf_projection_honors_queued_events_before_the_midpoint() {
+    let initial_zone: std::sync::Arc<[adm_zone::Zone]> = std::sync::Arc::from([adm_zone::Zone::Cartesian {
+        min: [-1.0, 0.0, -1.0],
+        max: [-0.5, 0.5, 1.0],
+    }]);
+    let midpoint_zone: std::sync::Arc<[adm_zone::Zone]> = std::sync::Arc::from([adm_zone::Zone::Polar {
+        min: [-90.0, -30.0],
+        max: [-60.0, 30.0],
+    }]);
+    let mut source = Source {
+        position: [0.0, 1.0, 0.0],
+        dolby_y_scale: 1.0,
+        zone_exclusion: initial_zone.clone(),
+        ..Default::default()
+    };
+    source.motion = Some(SpatialEvent {
+        position: [1.0, 0.0, 0.0],
+        spread: 0.0,
+        extent: [0.0; 3],
+        diffuse: 0.8,
+        horizontal_only: false,
+        zone_exclusion: Default::default(),
+        distance_m: None,
+        distance_infinite: false,
+        depth_only: false,
+        ramp: 1024,
+    });
+    source.spatial_events.insert(
+        256,
+        SpatialEvent {
+            position: [0.0, 0.0, 1.0],
+            spread: 0.0,
+            extent: [0.0; 3],
+            diffuse: 1.0,
+            horizontal_only: true,
+            zone_exclusion: midpoint_zone.clone(),
+            distance_m: None,
+            distance_infinite: false,
+            depth_only: false,
+            ramp: 512,
+        },
+    );
+    let direction = Engine::continuous_direction(
+        &source,
+        None,
+        source_extent::Settings::default(),
+        false,
+        0,
+        512,
+    );
+    assert!((direction.position[0] - 0.125).abs() < 1e-6);
+    assert!((direction.position[1] - 0.375).abs() < 1e-6);
+    assert_eq!(direction.position[2], 0.0);
+    assert!(direction.horizontal_only);
+    assert!((direction.diffuse - 0.6).abs() < 1e-6);
+    let projected = Engine::project_source_motion(&source, 0, 512);
+    assert_eq!(projected.zone_exclusion.as_ref(), midpoint_zone.as_ref());
+}
+
+#[test]
+fn moving_object_applies_midpoint_hrtf_in_both_native_mixers() {
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/hrtf/apple-hrtfhq-v1/hrtf/hrtf-set.json");
+    let set = hrtf::NativeHrtfSet::load_calibrated(&manifest).unwrap();
+    for fast in [true, false] {
+        let mut engine = Engine::new(48_000, 2);
+        engine.set_layout(vbap::LayoutId::Dolby7_1_4).unwrap();
+        engine.replace_hrtf(set.clone(), 0.0).unwrap();
+        engine.set_spatial_enhancement(false).unwrap();
+        engine.set_direct_objects(true).unwrap();
+        engine.set_directional_hrtf(true);
+        engine.direct_mix = 1.0;
+        engine.disable_fast_objects = !fast;
+        engine.output_active = true;
+        engine.paused = false;
+
+        let mut source = Source {
+            kind: SourceKind::Object,
+            object_id: Some(1),
+            position: [0.0, 1.0, 0.0],
+            diffuse: 0.0,
+            gain: 0.25,
+            target_gain: 0.25,
+            availability: 1.0,
+            availability_target: 1.0,
+            continuous_mix: 1.0,
+            ..Default::default()
+        };
+        source.motion = Some(SpatialEvent {
+            position: [1.0, 0.0, 0.0],
+            spread: 0.0,
+            extent: [0.0; 3],
+            diffuse: 0.8,
+            horizontal_only: false,
+            zone_exclusion: Default::default(),
+            distance_m: None,
+            distance_infinite: false,
+            depth_only: false,
+            ramp: 1024,
+        });
+        source.samples.write(0, 0, &[0.001]);
+        engine.sources.insert("obj:1".into(), source);
+        // The source-major fast mixer is intentionally reserved for dense
+        // scenes. Add silent eligible objects so this fixture exercises both
+        // native mixers instead of silently falling back to the general path.
+        for id in 2..=10 {
+            let mut companion = Source {
+                kind: SourceKind::Object,
+                object_id: Some(id),
+                position: [0.0, 1.0, 0.0],
+                diffuse: 0.0,
+                gain: 0.25,
+                target_gain: 0.25,
+                availability: 1.0,
+                availability_target: 1.0,
+                continuous_mix: 1.0,
+                ..Default::default()
+            };
+            companion.motion = engine.sources["obj:1"].motion.clone();
+            companion.samples.write(0, 0, &[0.0]);
+            engine.sources.insert(format!("obj:{id}"), companion);
+        }
+        let mut output = vec![0.0; convolution::DEFAULT_PARTITION * 2];
+        engine.render_into(&mut output, 2);
+
+        let source = &engine.sources["obj:1"];
+        assert_eq!(source.fast_mixed, fast);
+        let route = source
+            .continuous
+            .as_ref()
+            .unwrap()
+            .applied_route_for_audit()
+            .unwrap();
+        assert!((route.0.position[0] - 0.5).abs() < 1e-5);
+        assert!((route.0.position[1] - 0.5).abs() < 1e-5);
+        assert!((route.0.diffuse - 0.4).abs() < 1e-5);
+    }
+}

@@ -9,7 +9,7 @@ python3 scripts/test/check-personal-hrtf-meshopt.py
 python3 scripts/generate-embedded-numcalc.py
 git diff --exit-code -- "$native/Generated"
 device_sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
-swift=("$ios/PersonalHrtfReviewGeometry.swift" "$ios/PersonalHrtfResponseBuilder.swift" "$ios/PersonalHrtfProjectBuilder.swift" "$PWD/scripts/test/personal-hrtf-review-fixture.swift" "$PWD/scripts/test/personal-hrtf-project-builder.swift")
+swift=("$ios/PersonalHrtfReviewGeometry.swift" "$ios/PersonalHrtfTriangleSupport.swift" "$ios/PersonalHrtfResponseBuilder.swift" "$ios/PersonalHrtfProjectBuilder.swift" "$PWD/scripts/test/personal-hrtf-review-fixture.swift" "$PWD/scripts/test/personal-hrtf-project-builder.swift")
 xcrun --sdk iphoneos swiftc -typecheck -parse-as-library -swift-version 5 -target arm64-apple-ios16.4 -sdk "$device_sdk" -import-objc-header "$ios/SdaBridge.h" "${swift[@]}" 2>&1 | tee "$out/project-device-typecheck.log"
 # Optimized + sanitizer builds catch native ABI, ownership, I/O and indexing
 # problems independently. Tiny synthetic geometry is not an ear accuracy test.

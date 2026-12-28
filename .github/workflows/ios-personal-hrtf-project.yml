@@ -6,6 +6,7 @@ on:
       - '.github/workflows/ios-personal-hrtf-project.yml'
       - 'apps/mobile/modules/sda-core/ios/PersonalHrtfNative/**'
       - 'apps/mobile/modules/sda-core/ios/PersonalHrtfProjectBuilder.swift'
+      - 'apps/mobile/modules/sda-core/ios/PersonalHrtfTriangleSupport.swift'
       - 'apps/mobile/modules/sda-core/ios/PersonalHrtfResponseBuilder.swift'
       - 'apps/mobile/modules/sda-core/ios/PersonalHrtfNative/SdaHrtfSolver.cpp'
       - 'scripts/generate-embedded-numcalc.py'

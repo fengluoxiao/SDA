@@ -66,6 +66,7 @@ contextBridge.exposeInMainWorld("sdaDesktop", {
   renamePersonalHrtf: (id,name) => ipcRenderer.invoke("sda:rename-personal-hrtf",id,name),
   personalHrtfArchive: (action,id,value) => ipcRenderer.invoke("sda:personal-hrtf-archive",action,id,value),
   generatePersonalHrtf: (parameters, assessment) => ipcRenderer.invoke("sda:generate-personal-hrtf", parameters, assessment),
+  recommendPersonalHrtf: (assessment) => ipcRenderer.invoke("sda:recommend-personal-hrtf", assessment),
   importPersonalHrtf: (sourcePath) => ipcRenderer.invoke("sda:import-personal-hrtf", sourcePath),
   windowControl: action => ipcRenderer.invoke("sda:window-control", action),
   getWindowMaximized: () => ipcRenderer.invoke("sda:window-state"),

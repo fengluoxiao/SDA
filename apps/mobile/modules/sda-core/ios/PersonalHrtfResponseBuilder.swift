@@ -87,6 +87,7 @@ final class PersonalHrtfResponseBuilder {
    names.append(name); positions.append(["azimuth":d.azimuth,"elevation":d.elevation,"dry":name,"wet":name])
   }
   try require(sectors.count == 8 && low && high,"个人响应需要完整前后、上方和下方覆盖")
+  let triangleSupport = try PersonalHrtfTriangleSupport.generate(positions)
   let available = sda_hrtf_available_memory()
   // Account for pressure, response payload/base64, JSON and compression buffers,
   // separately from numerical arrays; reserve room for playback/application.
@@ -95,11 +96,16 @@ final class PersonalHrtfResponseBuilder {
   guard let job = project.path.withCString({ sda_hrtf_solver_create($0,readerBudget) }) else { throw Failure.message("无法创建本机响应读取任务") }
   lock.lock(); handle = job; if cancelled { sda_hrtf_solver_cancel(job) }; lock.unlock()
   var digest = SHA256()
-  let identity = try JSONSerialization.data(withJSONObject:["positions":positions,"bins":s.bins,"sourceAreas":s.sourceAreas,"radius":s.referenceRadius,"commonShift":s.commonShift],options:[.sortedKeys])
+  digest.update(data:Data("sda-personal-response-v2\0".utf8))
+  let identity = try JSONSerialization.data(withJSONObject:[
+   "positions":positions,"bins":s.bins,"sourceAreas":s.sourceAreas,
+   "radius":s.referenceRadius,"commonShift":s.commonShift,
+   "triangleSupport":PersonalHrtfTriangleSupport.provenance(triangleSupport),
+  ],options:[.sortedKeys])
   digest.update(data:identity)
   if let geometry=s.reviewedGeometry { digest.update(data:try JSONSerialization.data(withJSONObject:geometry.description,options:[.sortedKeys])) }
   // The pressure bank is released before materializing the archive JSON.
-  let files: [[String:Any]] = try {
+  var files: [[String:Any]] = try {
    var pressure = [Double](repeating:0,count:count*4*s.bins)
    var nodeIDs = s.directions.map { $0.nodeID }
    try pressure.withUnsafeMutableBufferPointer { bank in
@@ -131,15 +137,29 @@ final class PersonalHrtfResponseBuilder {
    }
    return files
   }()
+  if let support = triangleSupport {
+   digest.update(data:support.data)
+   files.append([
+    "name":PersonalHrtfTriangleSupport.file,
+    "data":support.data.base64EncodedString(),
+    "sha256":support.sha256,
+   ])
+  }
   try checkpoint()
   let id = "personal-" + Self.hex(digest.finalize())
   let name=s.reviewedGeometry == nil ? "个人头耳 · 本机计算" : "个人头耳 · 实验估算"
   var source:[String:Any]=["name":name,"method":"front-truedepth-local-mesh2hrtf-experimental","convention":"SimpleFreeFieldHRIR","cameraPolicy":"front-truedepth-only","mesh2hrtfVersion":"1.3.0","physicalAccuracyValidated":false]
   if let geometry=s.reviewedGeometry { source["geometry"]=geometry.description }
-  let manifest: [String:Any] = ["schemaVersion":2,"calibrationVersion":0,"personalSofaVersion":1,"sampleRate":48000,"completeSubject":true,"subjectId":id,
+  let processing:[String:Any] = ["diffuseField":["state":"unverified","preparation":"none","method":NSNull(),"perEar":true],"calibrated":false,"preserveMeasurements":true,"commonDelaySamples":s.commonShift,"delayApplied":true,"normalization":false,"roomResponse":false,
+   "triangleSupport":PersonalHrtfTriangleSupport.provenance(triangleSupport)]
+  var manifest: [String:Any] = ["schemaVersion":2,"calibrationVersion":0,"personalSofaVersion":1,"sampleRate":48000,"completeSubject":true,"subjectId":id,
    "source":source,
    "azimuthConvention":"positive left, degrees; elevation positive up",
-   "processing":["diffuseField":["state":"unverified","preparation":"none","method":NSNull(),"perEar":true],"calibrated":false,"preserveMeasurements":true,"commonDelaySamples":s.commonShift,"delayApplied":true,"normalization":false,"roomResponse":false],"positions":positions]
+   "processing":processing,"positions":positions]
+  if let support = triangleSupport {
+   manifest["triangleSupportFile"] = PersonalHrtfTriangleSupport.file
+   manifest["triangleSupportSha256"] = support.sha256
+  }
   // Keep the base64 payload at its planned size even when samples encode '/'.
   let json = try JSONSerialization.data(withJSONObject:["format":"sda-phrtf","version":1,"name":name,"assessment":NSNull(),"manifest":manifest,"files":files],options:[.sortedKeys,.withoutEscapingSlashes])
   try require(json.count <= 24*1024*1024,"个人响应档案展开尺寸超出上限")

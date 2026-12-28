@@ -97,7 +97,7 @@ g_{\mathrm{bounded},e}(f)
 10^{+6/20}\right),
 \]
 
-即每只耳最多 `-6 dB` 到 `+6 dB`。
+即每只耳相对本库自身扩散场响应的谱形修正最多 `-6 dB` 到 `+6 dB`。密集／辅助库之间用于对齐绝对 1 kHz 参考的独立标量不包含在这个界限内，见下节。
 
 频带权重 `b(f)` 为：
 
@@ -121,6 +121,19 @@ g_e(f)=1+b(f)\left(g_{\mathrm{bounded},e}(f)-1\right).
 
 因此，标称工作带是 `100 Hz–14 kHz`；完全平坦的权重从 `125 Hz` 开始，`100 Hz` 位于低频余弦过渡带内，权重约为 `0.413`。`80 Hz` 以下和 `16 kHz` 以上保持单位增益。文档和界面不应把 `100 Hz–14 kHz` 误写成平坦通带。
 
+### 密集主库与辅助库共享 1 kHz 参考
+
+带 companion／fallback bank 的密集库（例如 `hrtf-dense` 与 `hrtf`）必须先由主库产生扩散场参考，再载入辅助库，不能各自按自己的 HDF 独立设计：
+
+1. 主库仍按自身的球面加权 HDF 计算共同标量参考 `R`，均衡后左右耳在 1 kHz 的目标都是 `R`；
+2. `filter_reference_1khz` 根据主库原始 bank 和实际 FIR 在 1 kHz 的幅度，记录每耳目标 `[T_L, T_R]`；对正常主库，两者都等于 `R`；
+3. 辅助库若需要现场设计，把 `[T_L, T_R]` 作为外部参考传入 `equalize_bank_to_reference`。先按本库自身 HDF 完成有界 `±6 dB` 谱形校正，再乘每耳一个与频率无关的参考标量；该标量单独记入 `Report.shared_reference_gain_db`，可以为超过 `±6 dB`，因为两个库的绝对测量电平本来就可能不同；
+4. 辅助库若使用 schema-v1 预计算 FIR，则先根据“原始 bank + FIR”计算当前 1 kHz 每耳输出，再用每耳一个与频率无关的正标量重新缩放全部 257 个系数，使 1 kHz 达到 `[T_L, T_R]`。标量只改变电平，不改变滤波器形状、线性相位、ITD 或共同 128 采样延迟。
+
+这样，密集网格缺少某些物理音箱锚点而切换到标准辅助库时，两条库的 1 kHz HDF 与耳间平衡保持在同一参考上，不会因切换产生整体电平或 ILD 台阶。该参考对齐只约束 1 kHz 标尺；其它频率仍由各库的扩散场形状与测量网格决定。现场设计路径的 `Report.max_correction_db` 只记录前述有界谱形校正，跨库参考增益由 `Report.shared_reference_gain_db` 单独审计，不能把后者误报成超过 ±6 dB 的扩散场谱形修正；预计算路径在载入时直接执行同一标量缩放，不生成这份设计报告。
+
+清单和 `processing.diffuseFieldFilter` 仍保持 schema v1，旧系数继续兼容。旧格式没有独立保存参考场，因此预计算路径的当前参考按“原始 bank 的扩散场 HDF × FIR 在 1 kHz 的幅度”推断，再与主库目标比较和缩放。主库与辅助库的共享清晰度策略、扩散场来源状态仍必须一致；任一边缺少可用 bank 时，开启操作在改变主库前失败。
+
 ## 257-tap FIR、相位与 ITD
 
 频率响应用以下参数离散化并设计 FIR：
@@ -131,7 +144,7 @@ g_e(f)=1+b(f)\left(g_{\mathrm{bounded},e}(f)-1\right).
 | FIR 长度 | 257 taps |
 | 中心/共同群延迟 | 128 samples |
 | 正则化 | `1e-3` |
-| 单耳最大修正 | ±6 dB |
+| 单耳谱形修正 | ±6 dB（不含独立共享参考增益） |
 | 面积采样 | 每个方向 32 点，限制在 16,384–65,536 点 |
 | 1/3 倍频程采样 | 15 点 |
 | 设计 FFT 最小长度 | 4096 |
@@ -157,7 +170,45 @@ N=\max\left(\operatorname{nextPow2}(\text{maxDryTaps}+256),4096\right).
 - 每只耳内不同方向之间的相位差；
 - 每只耳内不同方向之间的相对谱形。
 
-左右耳 FIR 可以不同，而且各自都以共同 1 kHz 参考设计，所以共同耳间频响平衡、ILD 和总电平可以发生变化。`Report` 中的 `before_hdf_db` / `after_hdf_db` 记录 250 Hz、1 kHz、8 kHz 的逐耳 HDF，`max_correction_db` 记录截断前目标增益的峰值修正，`max_ild_change_db` 记录上述三个检查点的 ILD 变化；不能把“保留 ITD”表述成“保留全部双耳线索”。
+左右耳 FIR 可以不同，而且各自都以共同 1 kHz 参考设计，所以共同耳间频响平衡、ILD 和总电平可以发生变化。`Report` 中的 `before_hdf_db` / `after_hdf_db` 记录 250 Hz、1 kHz、8 kHz 的逐耳 HDF，`max_correction_db` 记录截断前有界谱形目标增益的峰值修正，`shared_reference_gain_db` 记录跨库共享参考的独立标量增益，`max_ild_change_db` 记录上述三个检查点的 ILD 变化；不能把“保留 ITD”表述成“保留全部双耳线索”。
+
+## 逐方向双耳指标与汇总
+
+`measure_direction_metrics` 对 bank 中每个方向同时计算均衡前后的以下指标，并保存在 `Report.direction_metrics_before` 与 `Report.direction_metrics_after`：
+
+| 指标 | 定义 |
+| --- | --- |
+| `broadband_ild_db` | 完整直达 HRIR 的左右耳样本能量比，`10 log10(E_L / E_R)` |
+| `interaural_phase_rad[3]` | 三个频段内左右耳复数互谱相位的等权平均，包含原始耳间到达差 |
+| `broadband_coherence` | 左右耳归一化互相关的峰值绝对值，搜索范围为 `±1 ms` |
+| `broadband_drr_db` | 左右耳合计直达能量与左右耳合计房间残差能量之比 |
+| `band_drr_db[3]` | 同一能量比在三个频段内按 FFT 频点功率分别求和 |
+
+频段边界固定为：
+
+- 低频：`[125, 500) Hz`；
+- 中频：`[500, 4 kHz)`；
+- 高频：`[4 kHz, 16 kHz)`。
+
+每个频段从 `ceil(low * N / sample_rate)` 到 `ceil(high * N / sample_rate)`（不含上界）累计 FFT 频点，并限制在正频率范围内。相位平均不使用普通复互谱 `L R*`：它在每个有效频点先归一化为单位相量
+
+\[
+\frac{L_k R_k^*}{|L_k|\,|R_k|},
+\]
+
+再取频段内平均值的主值角。这样逐耳扩散场 FIR 的正幅度变化不会因改变各频点权重而制造虚假的相位偏移。没有有效频点，或单位相量平均恰好抵消时，相位字段记为 `0`，因此它只是该退化条件下的数值占位，不应解释为“耳间相位为零”。
+
+相干性字段是 `±1 ms` 延迟范围内的归一化互相关峰值绝对值，限制在 `[0, 1]`，不是 Welch 互谱相干函数，也不排除原始 ITD 造成的时移。DRR 把 `wet - dry` 当作房间残差，见下一节；没有 wet 或某只耳 wet 全零时，该耳残差为空，不产生虚假的 `-dry` 能量。
+
+DRR 的无穷值采用确定规则：
+
+| 直达能量 | 残差能量 | DRR |
+| --- | --- | --- |
+| `<= 0` | `<= 0` | `0 dB`（数值占位） |
+| `<= 0` | `> 0` | `-∞ dB` |
+| `> 0` | `<= 0` | `+∞ dB` |
+
+比较前后 DRR 时，相同数值（包括同为 `+∞` 或同为 `-∞`）的变化为 `0`；有限值与无穷值互换，或任一值非数时为 `+∞`。相位变化按圆周差 `[-π, π]` 计算。`Report` 另外记录每个频段的最大相位变化 `max_phase_change_rad`、最大相干性变化 `max_coherence_change`、最大宽带 DRR 变化 `max_drr_change_db`，以及三个频段各自的最大 DRR 变化 `max_band_drr_change_db`。
 
 ## 房间残差公式
 
@@ -173,26 +224,127 @@ R_e=W_e-D_e.
 D'_e=h_e * D_e.
 \]
 
-代码保留旧房间残差样本，只把它整体延迟 128 个采样，以对齐新 FIR 的共同群延迟：
+为了让扩散场校正既不把房间变干、也不把房间变湿，代码用左右耳共享的一个标量
 
 \[
-W'_e=D'_e+z^{-128}R_e.
+g=
+\begin{cases}
+\sqrt{\dfrac{\sum_e\lVert D'_e\rVert^2}
+                   {\sum_e\lVert D_e\rVert^2}},
+  & \sum_e\lVert D_e\rVert^2>10^{-20}
+    \ \text{且}\
+    \sum_e\lVert D'_e\rVert^2>10^{-20},\\
+1, & \text{其它情况},
+\end{cases}
+\]
+
+缩放旧残差，再整体延迟 128 个采样以对齐新 FIR 的共同群延迟：
+
+\[
+W'_e=D'_e+z^{-128}gR_e.
 \]
 
 等价地：
 
 \[
-R'_e=W'_e-D'_e=z^{-128}(W_e-D_e).
+R'_e=W'_e-D'_e=z^{-128}g(W_e-D_e).
 \]
+
+标量 `g` 在理想对齐下保持宽带直达／残差能量比，也就是保持宽带 DRR；因为两耳使用同一个 `g`，旧残差的左右耳能量比、到达时序和波形形状也保持不变。分频段 DRR 仍可能小幅变化：新直达响应经过频率相关 FIR，而残差只得到标量补偿。这个差别由 `max_band_drr_change_db` 如实报告，不能被“保持 DRR”掩盖。
 
 这条规则同时用于：
 
 - `equalize_bank` / `apply_filter_to_bank` 对 HRTF/BRIR 系数库的预处理；
 - `Filter::apply_with_residual` 对独立房间档案中直达响应和完整 wet 响应的运行时处理。
 
-在 `mixed_speaker` 调用 `apply_with_residual` 时，参数名虽然叫 `room_left` / `room_right`，传入的是完整 wet BRIR `W_e`，代码内部用 `W_e - D_e` 得到残差。若 HRTF 只有直达响应而没有 wet 数据，则新 wet 直接复制新 dry。
+在 `mixed_speaker` 调用 `apply_with_residual` 时，参数名虽然叫 `room_left` / `room_right`，传入的是完整 wet BRIR `W_e`，代码内部用 `W_e - D_e` 得到残差。若某只耳没有 wet 数据或 wet 全零，该耳按直达响应处理，不生成 `-dry` 伪残差；若 HRTF 只有直达响应，则新 wet 直接复制新 dry。
 
 这意味着扩散场均衡只改变直达 HRIR，不把房间反射重新染成扩散场均衡后的方向谱形。对于强反射或混响节目，直达声和残差之间的音色关系仍可能与直接均衡整个 BRIR 不同；这是当前算法有意的边界。
+
+## 原始网格先插值，再施加扩散场 FIR
+
+`Grid` 的波形插值包含方向相关的能量归一化、相干混合和 KU100 凹口保护，这些步骤与逐耳扩散场 FIR 不交换。因此开启扩散场调音时，运行路径使用以下顺序：
+
+1. 在未均衡的原始测量 HRIR 上计算方向权重、对齐、能量归一化与凹口保护；
+2. 得到当前方向的原始插值 HRIR；
+3. 对插值结果施加与实测锚点相同的逐耳 257-tap FIR；
+4. 进入既有直达声、房间残差、扩散与对象卷积路径。
+
+启用后的 `Grid` 保存原始 HRIR bank 的共享引用，并校验其方向与网格一致；即使调用方误传入均衡后的 bank，也明确使用绑定的原始源，避免把已经均衡的系数再插值一次。两耳滤波器的 FFT 计划与滤波器频谱在 `Grid` 构建时准备，运动路径只执行有界的缓存 FFT 卷积，不重新规划 FFT，也不接触节目音频。房间残差仍按上一节的共享标量公式保持宽带 DRR，与这条“先原始插值、后直达均衡”的直达路径分离。
+
+输出长度保持为“最大原始 dry 长度 + 96 采样插值尾部 + 256 采样 FIR 尾部”，其中 257-tap FIR 的共同中心延迟为 128 采样，因此不会改变下游卷积分区与缓冲区长度契约。当前仍有每次方向插值增加一次 257-tap FIR 卷积的计算成本；本地数值测试验证顺序、锚点、ITD、共同延迟与 ±180° 接缝，尚未替代真机实时预算和听感验证。
+
+## 扩散场的头坐标语义与静态缓存
+
+双耳渲染中的去相关扩散场在监听者本地坐标中合成。每个 `Grid` 实例为球面模式和水平模式各保留一个无锁 `OnceLock<Arc<DiffuseField>>`：
+
+- 球面模式使用 12 个等面积分布的仰角／方位采样；
+- 水平模式固定在同一水平面上的 12 个方位；
+- 每个采样先经当前 bank 的方向插值取得直达 HRIR，再以固定延迟和权重叠加；
+- 最终能量按 12 个直达响应的平均能量归一化。
+
+这些方向不随头部姿态旋转。扩散场本身被定义为各向同性；若把固定世界方向重新投影到转动后的头坐标，同一个静态场会在头部经过不同姿态时得到不同的离散实现，产生可闻抖动，并迫使热路径重复构造场。当前实现让直达 HRIR 的正常头部旋转保持有效，而扩散场在头坐标中保持同一实现。
+
+缓存按 bank／`Grid` 实例及其球面或水平模式隔离，不保存歌曲、PCM、前次头姿或查询结果。旧实现按姿态键缓存、达到 8 项后整体清空并在热路径重建的路径已移除；静止姿态和连续转头现在都读取同一静态场。该选择保证旋转不变性和时序稳定，不宣称在世界坐标中固定某个反射体位置。
+
+## 运动对象与 1024 采样分块
+
+原生卷积器每个分块处理 1024 个采样，但分块开始时已知的对象运动状态只代表该块的起点。当前两条原生混音路径都会把对象几何与运动投影到分块时间中点：
+
+1. 从分块起点 `at` 开始，沿已排队的 `spatial_events` 前进到中点 `at + 512`；
+2. 对线性 ramp 按经过时间插值 `position`、`extent`、`spread` 与 `diffuse`；`horizontal_only` 与 `zone_exclusion` 在各自事件时刻切换；
+3. 使用中点投影方向选择整个分块使用的连续 HRTF；
+4. 扩散扬声器路由也使用同一中点位置与投影后的排除区，避免对象 HRTF 与扩散路由落在不同时间点。
+
+这样消除了“整块都使用块首方向”所引入的系统性半块滞后。距离字段继续由既有逐采样事件路径和近场模型处理，不参与方向 HRTF 的中点投影。
+
+限制是每个 1024 采样分块仍然只有一个连续 HRTF，不能表示块内突然反向或多次转向。中点投影降低线性运动的平均误差；若需要表示块内急转，必须在更短的分区更新卷积状态并同步更新加速器布局，这是独立于本次改动的架构工作。
+
+## 个人 HRTF 三角支持与离线匹配
+
+### 三角支持
+
+个人 HRTF 的移动端生成器和桌面 SOFA 导入器会识别规则经纬网格：南极点、若干等仰角环、北极点，每一环具有相同方位采样数、均匀方位步进和共同方位偏移，并且整个方位集合必须包含每个方向的左右镜像；配对直接检查全部实际方向，并按原生加载器相同的单位方向分量 `1e-9` 容差判定。例如 16 方位环的 `0°` 与 `11.25°` 偏移可镜像闭合，`17.5°` 偏移则不能。满足全部条件时生成 `triangle-grid.json`，其中包含：
+
+- 与 manifest 完全同序的方向位置；
+- 闭合球面三角面的顶点索引；
+- 每个三角面的精确逆基矩阵；
+- 拓扑尺寸和文件的 SHA-256。
+
+生成后要求所有面非退化、逆基与三个单位方向满足 `M V = I`（容差 `1e-7`，中间与最终数值必须有限）、每个面位于其余顶点的凸包支撑平面内侧、所有顶点均被使用、每条边恰属于两个面，且总面数不超过 8192。文件限制为 4 MiB。manifest 的 `triangleSupportFile`、`triangleSupportSha256` 与 `processing.triangleSupport` 必须一致；`.phrtf` 归档会携带并再次校验支持文件，缺失、未声明、摘要错误、方向顺序错误、非有限矩阵、退化面、非凸或非闭合网格都会被拒绝。旧归档若原本没有三角支持字段仍可读取，并在缺少显式字段时沿用旧插值。
+
+原生 `TriangleSupport` 在载入时再次核对方向顺序、逆基、左右镜像方向和全方向覆盖；缺少镜像或覆盖检查失败的资产会被拒绝。有效闭合凸网格可用邻接面查找并计算重心权重；方向覆盖通过但网格未闭合或矩阵精度不足、无法安全建立邻接索引的旧资产保留原线性搜索。三角支持只定义“应取哪些测量方向及权重”，不生成新的耳廓测量，也不保证任意非规则个人网格都能获得该支持。
+
+### 离线匹配建议
+
+桌面端离线匹配器只在随包内置的 `ku100` 与 `h3`–`h20` 完整受试者库中选择，不联网，也不读取歌曲或节目音频。它支持 `headWidthMm`、`headLengthMm`、`headHeightMm`、`interauralDistanceMm`、`earLengthMm`、`earWidthMm`、`earProtrusionMm` 及对应短别名。
+
+非数值或超出定义范围的特征会被忽略并写入限制记录。有可用的人体测量特征时，候选按归一化特征距离计算，覆盖率和准确度共同形成分数，并由主观历史证据打破同分；结果写入推荐方法、置信度、候选列表、缺失特征与限制。没有特征时不会伪造测量匹配，而是依次回退到：
+
+1. 调用方明确指定的受试者；
+2. 既有主观选择历史；
+3. 中性默认 `ku100`。
+
+回退置信度分别为 `0.5`、`0.35`、`0.1`，并明确记录原因。当前随包 SADIE II manifest 尚不包含人体测量特征，所以真实内置资产通常只能走回退路径；合成目录上的特征匹配测试验证的是算法路径，不能当作现有受试者库已经具备人体测量匹配能力。即使将来补齐特征，匹配结果也只是受试者代理选择，不是对当前听者耳朵的测量，不能据此保证定位准确度或主观改善。
+
+## 近场距离模型的单调范围
+
+独立近场校正与扩散场 bank 是两条不同处理。近场层接收显式物理距离；没有物理距离时，只有用户开启映射才把 ADM 坐标半径乘 `metres_per_unit`。无限距离、零向量或无效输入保持透明。
+
+当前模型在 `0.2–1.0 m` 之间使用连续衰减系数
+
+\[
+\text{fade}=\operatorname{clamp}\left(\frac{1-r}{0.8},0,1\right),
+\]
+
+并始终先把距离限制到 `0.2 m`。因此：
+
+- `r >= 1.0 m` 时逐耳增益严格为 `[1, 1]`；
+- 从 `1.0 m` 接近到 `0.2 m` 时，正前／正后方向感增益、横向 ILD 和低频贴近感单调增加；
+- `0.2 m` 以下的直达增益和房间发送均保持在同一地板，不再出现直达已经饱和而残差继续变化的不一致；
+- 房间发送系数为 `0.25 + 0.75 * clamp(r, 0.2, 1.0)`，在 `0.2 m` 为 `0.4`、在 `1.0 m` 及以上为 `1.0`。
+
+旧版在 `0.6–1.0 m` 才渐入、`0.6 m` 内已经饱和，导致 `0.2–0.6 m` 的静态距离听感相同。现在整个支持区间都保留距离线索。该模型仍是球形扩散近似、约 700 Hz 低频棚形和 20 ms 平滑的工程模型，不是实测近场 HRTF；它补充径向贴近线索，不能替代 HRTF 的前后方向信息，也不推导歌曲录制时的真实距离。
 
 ## 资产来源与防重复处理
 
@@ -265,11 +417,11 @@ R'_e=W'_e-D'_e=z^{-128}(W_e-D_e).
 
 ## 运行路径、切换与旁路
 
-“使用完全扩散场调音”默认关闭。它有两处生效点：资产加载时选择预先均衡的 HRTF/BRIR 系数库；独立房间档案在 `mixed_speaker` 中通过保留的 `Filter` 均衡直达 BRIR 并保留房间残差。两条路径使用同一组逐耳 FIR。
+“使用完全扩散场调音”默认关闭。它有两处生效点：资产加载时准备原始网格与 post-interpolation diffuse-field 网格，开关在两者间选择；独立房间档案在 `mixed_speaker` 中通过保留的 `Filter` 均衡直达 BRIR 并保留房间残差。两条路径使用同一组逐耳 FIR。
 
-- 内置 Apple 系数在资产构建时预计算；桌面端和 iOS 的个人 HRTF 在导入或旧档案迁移时调用原生准备工具。播放器打开歌曲时只读取清单中的 257-tap 系数，校验源样本与系数摘要，再应用静态 FIR；不会读取节目音频，也不会在打开文件时设计滤波器。
+- 内置 Apple 系数在资产构建时预计算；桌面端和 iOS 的个人 HRTF 在导入或旧档案迁移时调用原生准备工具。播放器打开歌曲时只读取清单中的 257-tap 系数，校验源样本与系数摘要；精确锚点读取已均衡 cache，连续方向则在原始 HRIR 插值后应用同一静态 FIR。这里不会读取节目音频，也不会在打开文件时设计滤波器。
 - 没有预计算系数的旧资产以 raw bank 正常载入；关闭开关可用。尝试开启时，原生层在修改任何状态前拒绝，并提示重新导入或重新生成。
-- 切换开关时，`set_diffuse_field_enabled` 预检主 HRTF 和 companion bank，选择 raw bank 或 diffuse-field bank，并使原生卷积 bank 失效后重建。任何一边缺少 bank 时不会发生半切换。
+- 切换开关时，`set_diffuse_field_enabled` 预检主 HRTF 和 companion bank，选择 raw bank／grid 或 diffuse-field cache／raw-bound post-filter grid，并使原生卷积 bank 失效后重建。任何一边缺少 bank 时不会发生半切换。
 - 关闭开关会回到原始 HRTF 系数；该回退在测试中要求逐样本 bit-exact。
 - 再次发送相同设置不会重新启动 HRTF 准备。
 - `replace_hrtf` 会按当前设置选择新资产的 bank，因此切换预设后偏好仍然保留。
@@ -288,14 +440,18 @@ R'_e=W'_e-D'_e=z^{-128}(W_e-D_e).
 
 1. **只处理 HRTF/BRIR 的平均扩散场响应**。它不是通用耳机频响修正；对任意耳机，它不会测量或消除耳机本身的 HpTF、漏音、佩戴差异或耳罩共振。
 2. **只保留原始方向谱形，不合成新的个体 HRTF**。非个体 HRTF 原有的前后混淆、个体耳廓不匹配和测量网格缺口不会被消除。
-3. **只均衡直达 HRIR**。房间残差保持原样本并延迟 128 采样，所以有混响的 BRIR 不会得到完整扩散场均衡。
-4. **有明确的频带与幅度边界**。80 Hz 以下和 16 kHz 以上不处理，14–16 kHz 和 80–125 Hz 平滑淡出；单耳修正限制为 ±6 dB，且使用 1/3 倍频程功率平滑。
+3. **只均衡直达 HRIR**。房间残差按两耳共享标量保持宽带 DRR，再延迟 128 采样；它不会被逐耳扩散场 FIR 染色，所以有混响的 BRIR 仍不会得到完整扩散场均衡，分频段 DRR 也不保证完全不变。
+4. **有明确的频带与幅度边界**。80 Hz 以下和 16 kHz 以上不处理，14–16 kHz 和 80–125 Hz 平滑淡出；单耳谱形修正限制为 ±6 dB，且使用 1/3 倍频程功率平滑。密集／辅助库共享 1 kHz 参考的独立电平标量单独报告，可能超过 ±6 dB。
 5. **FIR 长度有限**。257 taps 会截断目标响应，并带来 128 采样共同群延迟。它保留原始 ITD，但左右耳的不同修正会改变 ILD 和耳间频谱差。
 6. **1 kHz 是共同标尺，不是绝对目标**。代码让左右耳都对齐到共同 1 kHz HDF 参考，因此可能改变整体输出电平；它与响度平衡、Apple 响度对齐和峰值保护是不同机制。
 7. **依赖来源元数据**。若资产被错误标成 `publisher-equalized`，SDA 不会再次校正；若已完成其它扩散场均衡却缺少标记，SDA 会再处理一次。
 8. **Apple 资产的范围有限**。`AVAudioEnvironmentNode` 的 `HRTFHQ` 离线合成响应不等同于 AirPods、Apple Music 或消费者系统空间音频的真实处理链。
 9. **没有主观听感保证**。频响、ITD、残差和位精确性可以测试；是否在某个耳机或某首歌上“更好听”仍需独立听音验证，不能由单元测试推断。
-10. **插值顺序仍是一个保守限制**。当前实现先对测量 HRIR 逐耳施加共同 FIR，再用现有 `Grid` 对均衡后的 HRIR 做对齐、相干混合与插值。由于 `Grid` 包含幅度/相关性相关的非线性步骤，结果不等同于“先在原始 HRIR 网格上插值，再对插值结果施加同一 FIR”；后者更接近线性滤波与插值的交换顺序，但会牵动直达声、移动对象、房间残差、扬声器 bank 和共同延迟的全部路径，尚未在本版本中切换。
+10. **插值后滤波增加实时计算量**。当前实现已改为先在原始 HRIR 上完成对齐、能量归一化、相干混合和凹口保护，再施加共同 FIR；这修正了非线性插值与均衡的顺序，但每次方向插值仍多一次 257-tap FIR 卷积，尚未用真机实时预算或听感证明其开销与收益。
+11. **运动对象仍按 1024 采样分区更新**。中点投影减少块首滞后，但单个分区只有一个 HRTF，不能准确表示块内急转；距离事件也不在这组方向中点投影内。
+12. **三角支持只覆盖可验证且左右镜像闭合的规则网格**。任意散点、缺少镜像配对的规则网格、非凸或不完整个人 HRTF 不会被猜成闭合球面，而是回退到原有方向插值；通过几何验证也不等于测量声学精度更高。
+13. **离线匹配目前缺少真实人体测量目录**。随包受试者清单没有人体测量特征，实际结果通常只能是指定受试者、主观历史或中性默认回退；指定受试者或历史选择不在兼容候选集时也会回退。置信度同时受特征覆盖率与归一化距离约束，但合成测试不能证明真实听者匹配收益。
+14. **近场模型不是实测 NF-HRTF**。`0.2–1.0 m` 的单调修正补充径向贴近线索，不求解刚性球散射、个体躯干反射或真实录音距离，也不能替代前后方向 HRTF。
 
 ## 验证方法
 
@@ -303,7 +459,13 @@ R'_e=W'_e-D'_e=z^{-128}(W_e-D_e).
 
 - `diffuse_field::tests::per_ear_hdf_is_equalized_independently_to_a_flat_common_target`：在左右耳 HDF 明显不同的合成 bank 上，检查均衡后两只耳的 HDF 在 250 Hz–12 kHz 检查点趋于共同平坦目标、1 kHz 左右耳差收敛，且峰值修正不超过 ±6 dB；该合成夹具还要求 ILD 变化不超过 3 dB。
 - `diffuse_field::tests::common_linear_phase_filter_preserves_itd_and_directional_spectra`：检查多个方向的左右耳互相关到达差和主峰 ITD 最多变化 1 个采样，并检查 500 Hz、1 kHz、3 kHz、6 kHz、10 kHz 的前后方向谱形比误差小于 0.1 dB。
-- `diffuse_field::tests::room_residual_is_time_aligned_and_exact`：同时比较系数库预处理与 `Filter::apply_with_residual` 的结果，检查残差按 128 采样延迟后保持原值，且新 wet 与新 dry 的组合一致。
+- `diffuse_field::tests::direction_metrics_cover_ild_phase_coherence_and_drr`：检查每个方向的 ILD、三段相位、`±1 ms` 相干性、宽带 DRR 与分段 DRR 的取值，并用独立能量计算核对 ILD。
+- `diffuse_field::tests::linear_phase_dfe_preserves_band_phase_and_coherence`：在含独立噪声残差的合成 bank 上检查线性相位 DFE 后分段相位变化小于 `1e-3 rad`、相干性与 DRR 汇总为有限值。
+- `diffuse_field::tests::room_residual_is_time_aligned_and_exact`：同时比较系数库预处理与 `Filter::apply_with_residual` 的结果，检查残差按共享标量缩放并延迟 128 采样、宽带 DRR 变化小于 `1e-5 dB`，以及独立计算的宽带／分段 DRR 与报告一致。
+- `diffuse_field::tests::direct_only_wet_ears_create_no_residual_and_match_filter_composition`：覆盖空 wet、全零 wet 与单耳零 wet，检查不会从直达响应减去自身产生伪残差，且逐耳组合与 bank 预处理一致。
+- `diffuse_field::tests::companion_bank_shares_the_primary_diffuse_field_reference`：用 `0.4×` 辅助库刻意制造超过 `6 dB` 的跨库电平差，检查独立 `shared_reference_gain_db` 正确记录、有界谱形修正仍不超过 `±6 dB`，且共享参考后的 1 kHz HDF、ILD 与边界响应一致；`precomputed_companion_filter_is_rescaled_without_changing_its_shape` 另检查预计算 FIR 只按每耳正标量缩放，系数比例和波形不变。
+- `directional::tests::post_interpolation_diffuse_field_is_raw_first_in_both_interpolators`：在波形插值与历史频谱插值两条路径中，分别比较显式“原始插值→滤波”和开启 post-filter 的结果，并确认旧“先滤波→插值”顺序确有差异、传入均衡 bank 时仍使用绑定的原始 HRIR。
+- `directional::tests::post_interpolation_diffuse_field_preserves_anchors_itd_and_seam_continuity`：检查测量锚点保持、共同群延迟／ITD 与方位 ±180° 接缝连续性。
 - `diffuse_field::tests::precomputed_filter_matches_designed_bank_without_runtime_design`：检查预先计算的系数与资产准备阶段设计的 bank 一致，而运行时应用路径不重新设计滤波器。
 - `diffuse_field::tests::publisher_equalized_bank_is_bit_exact`：检查发布方已均衡资产使用单位滤波器、HDF 摘要不变、全部 dry/wet 样本不被修改。
 - `hrtf::raw_tests::diffuse_field_provenance_rejects_contradictory_preparation_records`：检查发布方已均衡、未处理、SDA 已准备三类合法记录，并拒绝 `publisher-equalized` 叠加 SDA、缺失或错误的 `method`、以及未处理状态残留 `method` 等矛盾组合。
@@ -311,11 +473,17 @@ R'_e=W'_e-D'_e=z^{-128}(W_e-D_e).
 - `hrtf::raw_tests::prepared_diffuse_field_bank_switches_atomically_and_reverts_bit_exact`：检查开启后切换到均衡 bank，关闭后恢复原始系数且逐样本一致。
 - `hrtf::raw_tests::legacy_manifest_loads_raw_and_rejects_enable`：检查旧资产在 release 语义下可载入 raw bank，但缺少预计算系数时开启会失败；声明准备却缺系数或摘要损坏的资产会直接加载失败。
 - `hrtf::raw_tests::missing_companion_bank_rejects_enable_before_primary_changes`：检查 dense 主 bank 与 companion 任一边缺少系数时，开启不会造成半切换。
+- `hrtf::raw_tests::dense_and_companion_share_reference_across_boundary_switching`：构造密集主库与缩放不同的标准辅助库，检查共享 1 kHz 参考、HDF／ILD、精确边界回退以及切换后的响应一致性。
 - `listening_profile::renderer_tests::diffuse_field_switch_does_not_introduce_a_sample_discontinuity`：检查开关切换前后输出接缝无样本不连续。
 - `listening_profile::renderer_tests::diffuse_field_switch_selects_prepared_hrtf_bank_atomically`：检查 PCM 队列保留、准备结果原子发布以及重复设置不重建。
 - `listening_profile::renderer_tests::unavailable_diffuse_field_bank_rejects_switch_without_changing_preferences_or_graph`：检查缺 bank 时偏好、渲染图和准备编号均不被污染。
 - `listening_profile::renderer_tests::publisher_equalized_sadie_bank_is_not_processed_a_second_time`：检查 SADIE II 开关不创建第二只均衡滤波器、不改变准备编号。
 - `listening_profile::renderer_tests::engine_render_uses_hrtf_diffuse_field_for_objects_and_beds_and_ignores_legacy_field`：检查对象与声床都走 HRTF bank 扩散场路径，旧的 `perSourceDiffuseField` 不再改变渲染结果。
+- `spatial_contract_tests::continuous_hrtf_projects_linear_motion_to_the_partition_midpoint`、`continuous_hrtf_projection_honors_queued_events_before_the_midpoint` 与 `moving_object_applies_midpoint_hrtf_in_both_native_mixers`：检查线性运动按分块中点求方向、中点前已排队事件参与投影，并在普通与快速两条原生混音路径产生一致结果。
+- `directional::tests::diffuse_field_is_rotation_invariant_and_reused_across_poses`：检查球面与水平扩散场在不同头姿下逐样本保持同一实现，并且每个模式只构造一次。
+- `near_field::tests::static_distance_and_dry_wet_cues_remain_monotonic_to_the_floor`：检查 `1.0→0.2 m` 的正面存在感、横向 ILD 与房间发送单调变化，且 `0.2 m` 地板在直达与残差路径一致。
+- `scripts/test/personal-hrtf-grid.test.cjs` 与 `scripts/test/personal-hrtf-library.test.cjs`：覆盖规则网格检测、三角面／逆基生成、损坏与非闭合网格拒绝、归档支持文件往返，以及无支持旧档案兼容。
+- `scripts/test/personal-hrtf-recommend.test.cjs`：覆盖合成人体测量目录的确定性排序、特征缺失回退、主观历史、显式受试者、持久化与桌面 IPC/preload 可达性；真实随包目录没有人体测量特征这一限制应单独记录。
 
 另有默认忽略的实资产探针 `diffuse_field::tests::real_hrtf_assets_preparation_probe`。它加载 Apple HRTFHQ 与 SADIE II 资产，输出准备耗时、前后 HDF、修正范围、ILD 变化与残差误差，便于检查真实网格上的数值行为；它不作为普通打包测试运行。
 
@@ -333,7 +501,7 @@ cargo test --manifest-path apps/native-renderer/Cargo.toml --lib real_hrtf_asset
 1. 用同一套 Fibonacci 球面采样复算 `w_m`，确认权重总和为 1。
 2. 比较均衡前后 `HDF_L`、`HDF_R` 在 250 Hz、1 kHz、8 kHz 的值；检查带内共同 1 kHz 目标，并确认报告的最大修正不超过 ±6 dB。
 3. 检查左右耳 FIR 的中心对称性和 128 采样群延迟。
-4. 对任意方向比较 `W'_e - D'_e` 与延迟 128 采样后的 `W_e - D_e`，确认房间残差不被二次染色。
+4. 对任意方向按 `W'_e - D'_e = z^-128 g (W_e - D_e)` 独立计算共享标量 `g`，检查残差形状、时序与宽带 DRR 保持，同时检查分段 DRR 报告。
 5. 对 `publisher-equalized` 资产做逐字节或逐样本比较，确认开关前后 bit-exact。
 6. 将客观频响、ITD、残差结果与实际听音分开记录；苹果捕获脚本的 LTI 检查只属于测量有效性验证。
 
@@ -341,13 +509,15 @@ cargo test --manifest-path apps/native-renderer/Cargo.toml --lib real_hrtf_asset
 
 - 核心算法：`apps/native-renderer/src/diffuse_field.rs`
 - HRTF bank 与元数据解析：`apps/native-renderer/src/hrtf.rs`
-- 设置校验与渲染接入：`apps/native-renderer/src/listening_profile.rs`、`apps/native-renderer/src/lib.rs`
+- 连续方向、扩散场静态缓存与三角支持：`apps/native-renderer/src/directional.rs`、`apps/native-renderer/src/triangle_support.rs`
+- 设置校验、运动中点投影与渲染接入：`apps/native-renderer/src/listening_profile.rs`、`apps/native-renderer/src/lib.rs`、`apps/native-renderer/src/object_mixer.rs`
+- 近场距离模型：`apps/native-renderer/src/near_field.rs`
 - 预计算工具：`apps/native-renderer/examples/prepare_diffuse_field_filter.rs`、`scripts/prepare-diffuse-field-filters.mjs`
 - Apple 合成响应捕获：`scripts/apple-spatial-reference.swift`
 - Apple 清单：`assets/hrtf/apple-hrtfhq-v1/`
 - 个人档案准备与迁移：`apps/desktop/personal-hrtf-diffuse-field.cjs`、`apps/mobile/modules/sda-core/ios/PersonalHrtfStore.swift`
 - SADIE II/KU100 生成与清单：`scripts/build-hrtf.mjs`、`scripts/build-calibrated-hrtf.mjs`、`scripts/build-raw-ku100.mjs`、`scripts/build-mobile-ku100.mjs`
-- 个人 HRTF 清单生成：`apps/desktop/personal-hrtf.cjs`、`apps/mobile/modules/sda-core/ios/PersonalHrtfResponseBuilder.swift`
+- 个人 HRTF 清单、三角支持与离线匹配：`apps/desktop/personal-hrtf.cjs`、`apps/desktop/personal-hrtf-grid.cjs`、`apps/desktop/personal-hrtf-recommend.cjs`、`apps/mobile/modules/sda-core/ios/PersonalHrtfResponseBuilder.swift`、`apps/mobile/modules/sda-core/ios/PersonalHrtfTriangleSupport.swift`
 
 发布方资料：
 

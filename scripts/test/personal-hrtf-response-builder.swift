@@ -40,9 +40,17 @@ import zlib
     try rows.write(to:path,atomically:true,encoding:.utf8)
    }
   }
-  var directions: [PersonalHrtfResponseBuilder.Direction] = []
-  for d in 0..<32 { directions.append(.init(nodeID:Int32(400000+d),azimuth:Double(d)*11.25,elevation:0)) }
-  directions.append(.init(nodeID:400032,azimuth:0,elevation:-90)); directions.append(.init(nodeID:400033,azimuth:0,elevation:90))
+  var directions: [PersonalHrtfResponseBuilder.Direction] = [
+   .init(nodeID:400000,azimuth:0,elevation:-90),
+  ]
+  for elevation in [-30.0,30.0] {
+   for azimuth in 0..<16 {
+    directions.append(.init(
+     nodeID:Int32(400000+directions.count),azimuth:Double(azimuth)*22.5,elevation:elevation
+    ))
+   }
+  }
+  directions.append(.init(nodeID:400032,azimuth:0,elevation:90))
   let spec = PersonalHrtfResponseBuilder.Specification(directions:directions,bins:bins,sourceAreas:[2.3e-5,3.1e-5],referenceRadius:1.2,commonShift:32)
   let builder = PersonalHrtfResponseBuilder(), archive = try builder.build(project:root,specification:spec,numericalBudget:64*1024*1024)
   let archiveBytes = try Data(contentsOf:archive)
@@ -50,9 +58,29 @@ import zlib
   let payload = try JSONSerialization.jsonObject(with:json) as! [String:Any]
   let manifest = payload["manifest"] as! [String:Any], files = payload["files"] as! [[String:Any]], positions = manifest["positions"] as! [[String:Any]]
   try require(payload["name"] as? String == "个人头耳 · 本机计算" && payload["assessment"] is NSNull,"Archive library metadata")
-  try require(payload["format"] as? String == "sda-phrtf" && files.count == count && positions.count == count,"Archive structure")
+  try require(payload["format"] as? String == "sda-phrtf" && files.count == count + 1 && positions.count == count,"Archive structure")
   let processing = manifest["processing"] as! [String:Any]
   try require(processing["normalization"] as? Bool == false && processing["preserveMeasurements"] as? Bool == true && processing["commonDelaySamples"] as? Int == 32,"Processing must preserve ear response")
+  let supportFile = manifest["triangleSupportFile"] as? String,
+   supportDigest = manifest["triangleSupportSha256"] as? String,
+   provenance = processing["triangleSupport"] as? [String:Any]
+  try require(supportFile == PersonalHrtfTriangleSupport.file && supportDigest != nil,"Regular grid support declaration")
+  try require(
+   provenance?["state"] as? String == "verified" &&
+    provenance?["method"] as? String == PersonalHrtfTriangleSupport.method &&
+    provenance?["sha256"] as? String == supportDigest,
+   "Regular grid support provenance"
+  )
+  let supportEntry = files.first { $0["name"] as? String == PersonalHrtfTriangleSupport.file }!
+  let supportBytes = Data(base64Encoded:supportEntry["data"] as! String)!
+  try require(
+   supportBytes.base64EncodedString() == supportEntry["data"] as? String &&
+    supportEntry["sha256"] as? String == supportDigest &&
+    SHA256.hash(data:supportBytes).map({String(format:"%02x",$0)}).joined() == supportDigest,
+   "Regular grid support bytes"
+  )
+  let grid = try PersonalHrtfTriangleSupport.validate(supportBytes,rows:positions)
+  try require(grid.azimuthSteps == 16 && grid.elevationSteps == 3,"Regular grid dimensions")
   let expected = try Data(contentsOf:fixture.appendingPathComponent("fft-expected-f32.bin")), length = bins*4*4
   for d in 0..<count {
    let bytes = Data(base64Encoded:files[d]["data"] as! String)!
