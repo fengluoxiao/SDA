@@ -36,22 +36,27 @@ class DesktopArchitectureTests(unittest.TestCase):
    worker.write_bytes(b'referenceLoudnessJson source-rate-full-track-reference-v1')
    self.assertEqual(module.verify_source_worker(resources),worker)
  def test_installer_requires_current_unpacked_diffuse_field_script(self):
-  import tempfile
   root=Path(__file__).resolve().parents[1]
   source=root/'apps/desktop/personal-hrtf-diffuse-field.cjs'
+  source_bytes=source.read_bytes();digest=hashlib.sha256(source_bytes).hexdigest()
   with tempfile.TemporaryDirectory(prefix='sda-desktop-dfe-contract-') as temporary:
    resources=Path(temporary)
    asar=resources/'app.asar'
-   header={'files':{'personal-hrtf-diffuse-field.cjs':{'size':source.stat().st_size,'unpacked':True}}}
+   header={'files':{'personal-hrtf-diffuse-field.cjs':{'size':len(source_bytes),'unpacked':True,'integrity':{'algorithm':'SHA256','hash':digest,'blockSize':4*1024*1024,'blocks':[digest]}}}}
    payload=json.dumps(header,separators=(',',':')).encode()
    asar.write_bytes(struct.pack('<4I',4,0,0,len(payload))+payload)
    helper=resources/'app.asar.unpacked/personal-hrtf-diffuse-field.cjs'
    helper.parent.mkdir()
-   helper.write_bytes(source.read_bytes())
+   helper.write_bytes(source_bytes)
    self.assertEqual(module.verify_desktop_diffuse_field_script(resources,module.asar_header(asar)),helper)
-   helper.write_bytes(b'stale helper')
+   stale=bytearray(source_bytes);stale[-1]^=1
+   helper.write_bytes(stale)
    with self.assertRaisesRegex(AssertionError,'does not match'):
     module.verify_desktop_diffuse_field_script(resources,module.asar_header(asar))
+   helper.write_bytes(source_bytes)
+   wrong_size={'files':{'personal-hrtf-diffuse-field.cjs':{**header['files']['personal-hrtf-diffuse-field.cjs'],'size':len(source_bytes)+1}}}
+   with self.assertRaisesRegex(AssertionError,'size does not match'):
+    module.verify_desktop_diffuse_field_script(resources,wrong_size)
    helper.unlink()
    with self.assertRaisesRegex(AssertionError,'missing from app.asar.unpacked'):
     module.verify_desktop_diffuse_field_script(resources,module.asar_header(asar))

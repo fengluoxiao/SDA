@@ -269,8 +269,20 @@ def verify_desktop_diffuse_field_script(resources, header):
     assert isinstance(entry,dict) and entry.get('unpacked') is True,f'{name} must be unpacked from app.asar'
     helper=resources/'app.asar.unpacked'/name
     assert helper.is_file(),f'{name} missing from app.asar.unpacked'
+    content=helper.read_bytes()
+    digest=hashlib.sha256(content).hexdigest()
+    assert entry.get('size')==len(content),f'{name} size does not match app.asar'
+    integrity=entry.get('integrity')
+    assert isinstance(integrity,dict) and integrity.get('algorithm')=='SHA256' and integrity.get('hash')==digest,f'{name} does not match app.asar integrity'
+    block_size=integrity.get('blockSize')
+    assert type(block_size) is int and block_size>0,f'{name} app.asar integrity block size is invalid'
+    expected_blocks=[hashlib.sha256(content[offset:offset+block_size]).hexdigest() for offset in range(0,len(content),block_size)]
+    assert integrity.get('blocks')==expected_blocks,f'{name} does not match app.asar integrity blocks'
     source=repository_root()/'apps/desktop'/name
-    assert sha(helper)==sha(source),f'{name} does not match the packaged source'
+    assert source.is_file(),f'{name} source missing from checkout'
+    assert digest==sha(source),f'{name} does not match the packaged source'
+    for marker in (b'SdaPrepareDiffuseField',b'prepare_diffuse_field_filter'):
+        assert marker in content,f'{name} is missing diffuse-field helper logic'
     return helper
 def verify_native_helper_hashes(info, roles):
     for role, field in (('renderer', 'sha256'), ('room', 'roomReferenceSha256'), ('diffuseField', 'diffuseFieldHelperSha256')):

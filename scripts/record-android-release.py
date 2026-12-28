@@ -67,6 +67,7 @@ def main():
                 b'Java_com_sda_nativebridge_SdaEngine_nativePrepareReferenceMonitor',
                 b'Java_com_sda_nativebridge_SdaEngine_nativePrepareSpatialCues',
                 b'Java_com_sda_nativebridge_SdaEngine_nativeSetListeningProfile',
+                b'Java_com_sda_nativebridge_SdaEngine_nativeSetBinauralEnabled',
                 b'android-system-vulkan-compute-1.0', b'aaudio-callback', b'setDownmixTrims',
                 b'fresh-complete-stereo-reference-v1', shader,
             ]
