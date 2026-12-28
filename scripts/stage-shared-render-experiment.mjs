@@ -9,15 +9,18 @@ const DIFFUSE_FIELD_METHOD='sda-hdf-dtf-v1';
 const DIFFUSE_FIELD_TAPS=257;
 const DIFFUSE_FIELD_SAMPLE_RATE=48000;
 const SHA256_HEX=/^[a-f0-9]{64}$/;
+const SHARED_CLARITY_SOURCE_MARKER='Shared HRTFHQ clarity profile v1';
+const SHARED_CLARITY_RECIPE=join(root,'apps/native-renderer/assets/shared-clarity/recipe.json');
 // Staging recomputes the raw HRIR digest in Node and pins the approved
-// post-clarity digest; the package verifiers recompute both byte-for-byte.
+// platform-independent prepared-source digest; the package verifiers
+// recompute both byte-for-byte.
 const MEASURED_RAW_SOURCE_SHA256={
  'hrtf/17':'4721705ffbca227d8294b994f11b3e38dc923a6c1ea6b7d248b2b7f6e4dd0aa6',
  'hrtf-dense/542':'ce147087bdb35cfe93dc8f3b6dea54cabd370acd171b37c304fce3fa913f1cec',
 };
 const MEASURED_PREPARED_SOURCE_SHA256={
- 'hrtf/17':'3572027a39a4e5d092538e6c074840723cda479e8f07e75c8c65aebe6feaf2f4',
- 'hrtf-dense/542':'abf00a8a2d58cba23bacfded991422d2bbca995e4ac5eff7784ae342b822d833',
+ 'hrtf/17':'11b986357d3561a2a93a399ef6204efda36d7988a8ae6c2b970d604324e0de30',
+ 'hrtf-dense/542':'b1c14a3d00be1e9225b20ae61614374e511df4303324b195a7e43ebd722ba4ed',
 };
 export function validateDiffuseFieldFilter(manifest,{requireUnverified=true,expectedSampleRate=DIFFUSE_FIELD_SAMPLE_RATE}={}) {
  const field=manifest.processing?.diffuseField;
@@ -60,6 +63,43 @@ export function preparedHrtfRawSourceSha256(manifest,source) {
  }
  return digest.digest('hex');
 }
+export function normalizedRecipeSha256(recipe) {
+ const input=Buffer.isBuffer(recipe)?recipe:Buffer.from(recipe);
+ const normalized=Buffer.allocUnsafe(input.length);
+ let length=0;
+ for(let index=0;index<input.length;index++) {
+  if(input[index]===0x0d && input[index+1]===0x0a)continue;
+  normalized[length++]=input[index];
+ }
+ return createHash('sha256').update(normalized.subarray(0,length)).digest();
+}
+export function preparedHrtfSourceSha256(manifest,source,{recipePath=SHARED_CLARITY_RECIPE}={}) {
+ const clarity=manifest.sharedClarityVersion===1;
+ const digest=createHash('sha256');
+ if(clarity) {
+  if(!Number.isInteger(manifest.sampleRate)||manifest.sampleRate<=0||manifest.sampleRate>0xffffffff)
+   throw Error('Invalid HRTF sampleRate');
+  digest.update(Buffer.from('sda-hrtf-dfe-source-v2\0'));
+  digest.update(Buffer.from(`${SHARED_CLARITY_SOURCE_MARKER}\0`));
+  digest.update(normalizedRecipeSha256(readFileSync(recipePath)));
+  const sampleRate=Buffer.alloc(4);sampleRate.writeUInt32LE(manifest.sampleRate);digest.update(sampleRate);
+ } else {
+  digest.update(Buffer.from('sda-hrtf-dfe-source-v1\0'));
+ }
+ const count=Buffer.alloc(8),azimuth=Buffer.alloc(8),elevation=Buffer.alloc(8),samples=Buffer.alloc(8);
+ count.writeBigUInt64LE(BigInt(manifest.positions.length));digest.update(count);
+ for(const position of manifest.positions) {
+  azimuth.writeDoubleLE(position.azimuth);elevation.writeDoubleLE(position.elevation);
+  digest.update(azimuth);digest.update(elevation);
+  for(const kind of ['dry','wet']) {
+   if(!safeAssetName(position[kind]))throw Error('Invalid response path or wet response');
+   const data=readFileSync(join(source,position[kind]));
+   if(data.length<8||data.length%8!==0)throw Error('Invalid packed stereo HRIR');
+   samples.writeBigUInt64LE(BigInt(data.length/4));digest.update(samples);digest.update(data);
+  }
+ }
+ return digest.digest('hex');
+}
 function safeAssetName(name) {
  return typeof name==='string' && name.length>0 && basename(name)===name && !name.includes('\\') && !name.includes(':') && !name.includes('\0') && name!=='.' && name!=='..';
 }
@@ -69,6 +109,8 @@ export function validateMeasuredDiffuseFieldSource(manifest,source) {
  if(!expectedRaw||!expectedPrepared)throw Error(`Unknown measured diffuse-field source profile: ${key}`);
  if(preparedHrtfRawSourceSha256(manifest,source)!==expectedRaw)
   throw Error('Measured response source HRIRs do not match the approved diffuse-field source');
+ if(preparedHrtfSourceSha256(manifest,source)!==expectedPrepared)
+  throw Error('Measured response prepared sourceSha256 mismatch');
  const filter=manifest.processing?.diffuseFieldFilter;
  if(filter?.sourceSha256!==expectedPrepared)
   throw Error('Measured response diffuse-field sourceSha256 mismatch');

@@ -7,6 +7,7 @@ scripts/build-lyric-identity.mjs text eol=lf
 scripts/accompanist-lyrics-core/** text eol=lf
 apps/mobile/ios-experiments/**/*.json text eol=lf
 apps/mobile/assets/hrtf-restored/**/*.json text eol=lf
+apps/native-renderer/assets/shared-clarity/recipe.json text eol=lf
 apps/mobile/rendering-presets.json text eol=lf
 apps/mobile/assets/hrtf-restored/**/*.txt text eol=lf
 

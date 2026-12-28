@@ -260,12 +260,39 @@ fn sha256_hex(hasher: Sha256) -> String {
         .collect()
 }
 
-/// Stable digest of the exact HRTF samples and geometry on which a
-/// precomputed diffuse-field FIR was designed. This hashes transfer-function
-/// coefficients only, never programme audio.
-fn prepared_hrtf_source_sha256(cache: &[StereoIr]) -> String {
+fn normalized_recipe_sha256(bytes: &[u8]) -> [u8; 32] {
     let mut hasher = Sha256::new();
-    hasher.update(b"sda-hrtf-dfe-source-v1\0");
+    for (index, byte) in bytes.iter().enumerate() {
+        if *byte == b'\r' && bytes.get(index + 1) == Some(&b'\n') {
+            continue;
+        }
+        hasher.update([*byte]);
+    }
+    hasher.finalize().into()
+}
+
+/// Stable digest of the exact source HRTF samples and geometry on which a
+/// precomputed diffuse-field FIR was designed. Shared clarity is identified by
+/// its versioned transform and recipe digest instead of hashing platform-
+/// dependent post-transform floats. This hashes transfer-function coefficients
+/// only, never programme audio.
+fn prepared_hrtf_source_sha256(
+    cache: &[StereoIr],
+    sample_rate: u32,
+    shared_clarity: bool,
+) -> String {
+    let mut hasher = Sha256::new();
+    if shared_clarity {
+        hasher.update(b"sda-hrtf-dfe-source-v2\0");
+        hasher.update(crate::shared_clarity::PROFILE_MARKER.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(normalized_recipe_sha256(include_bytes!(
+            "../assets/shared-clarity/recipe.json"
+        )));
+        hasher.update(sample_rate.to_le_bytes());
+    } else {
+        hasher.update(b"sda-hrtf-dfe-source-v1\0");
+    }
     hasher.update((cache.len() as u64).to_le_bytes());
     for ir in cache {
         hasher.update(ir.azimuth.to_bits().to_le_bytes());
@@ -576,7 +603,7 @@ impl NativeHrtfSet {
         };
         let diffuse_field_source_sha256 = provenance
             .may_apply_residual()
-            .then(|| prepared_hrtf_source_sha256(&raw_cache));
+            .then(|| prepared_hrtf_source_sha256(&raw_cache, 48_000, false));
         let mut equalized = (*raw_cache).clone();
         let filter = if provenance.may_apply_residual() {
             Some(std::sync::Arc::new(
@@ -864,6 +891,23 @@ impl NativeHrtfSet {
         // Validate the original measurement layout first. The versioned
         // presentation acts only on preparation copies, exactly once per load.
         let shared_clarity_enabled = apply_clarity && manifest.shared_clarity_version == Some(1);
+        let preparation_declared = manifest
+            .processing
+            .diffuse_field
+            .as_ref()
+            .is_some_and(|field| field.preparation == DiffuseFieldPreparation::SdaHdfDtfV1);
+        let has_precomputed_filter = manifest.processing.diffuse_field_filter.is_some();
+        let diffuse_field_source_sha256 = (diffuse_field_provenance.may_apply_residual()
+            && (compute_diffuse_field_filter
+                || (load_precomputed_diffuse_field
+                    && (has_precomputed_filter || preparation_declared))))
+            .then(|| {
+                prepared_hrtf_source_sha256(
+                    &cache,
+                    manifest.sample_rate,
+                    shared_clarity_enabled,
+                )
+            });
         if shared_clarity_enabled {
             crate::shared_clarity::apply_bank(&mut cache)?;
         }
@@ -938,17 +982,6 @@ impl NativeHrtfSet {
             Ok(grid)
         };
         let raw_directional_grid = build_grid(&cache)?;
-        let preparation_declared = manifest
-            .processing
-            .diffuse_field
-            .as_ref()
-            .is_some_and(|field| field.preparation == DiffuseFieldPreparation::SdaHdfDtfV1);
-        let has_precomputed_filter = manifest.processing.diffuse_field_filter.is_some();
-        let diffuse_field_source_sha256 = (diffuse_field_provenance.may_apply_residual()
-            && (compute_diffuse_field_filter
-                || (load_precomputed_diffuse_field
-                    && (has_precomputed_filter || preparation_declared))))
-            .then(|| prepared_hrtf_source_sha256(&cache));
         let raw_cache = std::sync::Arc::new(cache);
         let (diffuse_field_cache, diffuse_field_grid, diffuse_field_filter) =
             if diffuse_field_provenance.may_apply_residual() {
@@ -2413,6 +2446,51 @@ mod raw_tests {
         );
     }
 
+    fn digest_hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    #[test]
+    fn source_digest_normalizes_recipe_line_endings_and_pins_recipe() {
+        assert_eq!(
+            normalized_recipe_sha256(b"{\r\n  \"points\": []\r\n}\r\n"),
+            normalized_recipe_sha256(b"{\n  \"points\": []\n}\n")
+        );
+        assert_eq!(
+            digest_hex(&normalized_recipe_sha256(include_bytes!(
+                "../assets/shared-clarity/recipe.json"
+            ))),
+            "2f1e82a43e5f1569814e169dbd798bc03d1c5abd136e3d2775bf0dc959252325"
+        );
+    }
+
+    #[test]
+    fn prepared_source_digest_changes_with_raw_samples_sample_rate_and_clarity() {
+        let cache = vec![StereoIr {
+            azimuth: 30.0,
+            elevation: 10.0,
+            dry: vec![0.25, -0.5, 0.125, 0.75],
+            wet: vec![0.5, -0.25, 0.0625, -0.125],
+        }];
+        let clarity = prepared_hrtf_source_sha256(&cache, 48_000, true);
+        let mut changed_samples = cache.clone();
+        changed_samples[0].dry[0] =
+            f32::from_bits(changed_samples[0].dry[0].to_bits() ^ 1);
+
+        assert_ne!(
+            clarity,
+            prepared_hrtf_source_sha256(&changed_samples, 48_000, true)
+        );
+        assert_ne!(
+            clarity,
+            prepared_hrtf_source_sha256(&cache, 44_100, true)
+        );
+        assert_ne!(
+            clarity,
+            prepared_hrtf_source_sha256(&cache, 48_000, false)
+        );
+    }
+
     #[test]
     fn atomic_manifest_write_keeps_the_previous_file_on_failure() {
         let root = std::env::temp_dir().join(format!(
@@ -2458,6 +2536,13 @@ mod raw_tests {
     #[test]
     fn bundled_apple_asset_uses_precomputed_filter_without_design_metadata_mismatch() {
         for family in ["hrtf", "hrtf-dense"] {
+            let expected_source_sha256 = match family {
+                "hrtf" => "11b986357d3561a2a93a399ef6204efda36d7988a8ae6c2b970d604324e0de30",
+                "hrtf-dense" => {
+                    "b1c14a3d00be1e9225b20ae61614374e511df4303324b195a7e43ebd722ba4ed"
+                }
+                _ => unreachable!(),
+            };
             let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
                 "../../assets/hrtf/apple-hrtfhq-v1/{family}/hrtf-set.json"
             ));
@@ -2469,8 +2554,13 @@ mod raw_tests {
             assert_eq!(precomputed.taps, crate::diffuse_field::FILTER_TAPS);
             assert_eq!(precomputed.left.len(), crate::diffuse_field::FILTER_TAPS);
             assert_eq!(precomputed.right.len(), crate::diffuse_field::FILTER_TAPS);
+            assert_eq!(precomputed.source_sha256, expected_source_sha256);
 
             let mut set = NativeHrtfSet::load_calibrated(&path).unwrap();
+            assert_eq!(
+                set.diffuse_field_source_sha256.as_deref(),
+                Some(expected_source_sha256)
+            );
             assert!(set.diffuse_field_filter().is_some(), "{family}");
             assert!(set.set_diffuse_field_enabled(true).unwrap(), "{family}");
             assert!(set.diffuse_field_enabled(), "{family}");
@@ -2556,13 +2646,18 @@ mod raw_tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let apple = root.join("assets/hrtf/apple-hrtfhq-v1/hrtf-dense/hrtf-set.json");
         let sadie = root.join("apps/web/public/hrtf/hrtf-set.json");
+        let raw_apple = NativeHrtfSet::load_without_shared_clarity(&apple).unwrap();
 
         let apple_started = std::time::Instant::now();
         let apple_set = NativeHrtfSet::load_calibrated(&apple).unwrap();
         let apple_total = apple_started.elapsed();
         let apple_filter = apple_set.diffuse_field_filter().unwrap().clone();
         let apple_hash_started = std::time::Instant::now();
-        let apple_hash = prepared_hrtf_source_sha256(apple_set.raw_cache.as_slice());
+        let apple_hash = prepared_hrtf_source_sha256(
+            raw_apple.raw_cache.as_slice(),
+            raw_apple.sample_rate,
+            true,
+        );
         let apple_hash_elapsed = apple_hash_started.elapsed();
         assert_eq!(
             apple_set.diffuse_field_source_sha256.as_deref(),

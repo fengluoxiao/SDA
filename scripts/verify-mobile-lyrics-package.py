@@ -26,6 +26,8 @@ SOURCES += [
     'apps/native-renderer/src/live_spatial_cues.rs',
     'apps/native-renderer/src/listening_profile.rs',
     'apps/native-renderer/src/object_mixer.rs',
+    'apps/native-renderer/src/shared_clarity.rs',
+    'apps/native-renderer/assets/shared-clarity/recipe.json',
     'apps/native-renderer/examples/prepare_diffuse_field_filter.rs',
     'scripts/prepare-diffuse-field-filters.mjs',
     'scripts/build-shared-hrtfhq.py',

@@ -75,24 +75,69 @@ class DesktopArchitectureTests(unittest.TestCase):
    info['diffuseFieldHelperSha256']='0'*64
    with self.assertRaisesRegex(AssertionError,'diffuseField: native helper hash mismatch'):
     module.verify_native_helper_hashes(info,roles)
- def test_apple_diffuse_field_source_digest_is_recomputed_from_hrir(self):
+ def test_apple_diffuse_field_source_digest_uses_platform_independent_v2(self):
   root=Path(__file__).resolve().parents[1]
-  manifest=json.loads((root/'assets/hrtf/apple-hrtfhq-v1/hrtf/hrtf-set.json').read_text(encoding='utf-8'))
-  reader=module.directory_reader(root/'assets/hrtf/apple-hrtfhq-v1/hrtf')
+  recipe=root/'apps/native-renderer/assets/shared-clarity/recipe.json'
+  expected={
+   'hrtf':'11b986357d3561a2a93a399ef6204efda36d7988a8ae6c2b970d604324e0de30',
+   'hrtf-dense':'b1c14a3d00be1e9225b20ae61614374e511df4303324b195a7e43ebd722ba4ed',
+  }
+  for family,digest in expected.items():
+   with self.subTest(family=family):
+    directory=root/'assets/hrtf/apple-hrtfhq-v1'/family
+    manifest=json.loads((directory/'hrtf-set.json').read_text(encoding='utf-8'))
+    reader=module.directory_reader(directory)
+    self.assertEqual(module.prepared_hrtf_source_sha256(manifest,reader,recipe),digest)
+    module.validate_apple_diffuse_field_filter(manifest,family,reader,recipe)
+ def test_apple_diffuse_field_source_digest_rejects_missing_or_tampered_inputs(self):
+  root=Path(__file__).resolve().parents[1]
+  directory=root/'assets/hrtf/apple-hrtfhq-v1/hrtf-dense'
+  manifest=json.loads((directory/'hrtf-set.json').read_text(encoding='utf-8'))
+  reader=module.directory_reader(directory)
   recipe=root/'apps/native-renderer/assets/shared-clarity/recipe.json'
   expected=manifest['processing']['diffuseFieldFilter']['sourceSha256']
-  self.assertEqual(module.prepared_hrtf_source_sha256(manifest,reader,recipe),expected)
-  module.validate_apple_diffuse_field_filter(manifest,'hrtf',reader,recipe)
+  with self.assertRaisesRegex(AssertionError,'shared clarity recipe path is required'):
+   module.prepared_hrtf_source_sha256(manifest,reader,None)
+  with self.assertRaises(FileNotFoundError):
+   module.prepared_hrtf_source_sha256(manifest,reader,directory/'missing-recipe.json')
   altered=json.loads(json.dumps(manifest))
   altered['processing']['diffuseFieldFilter']['sourceSha256']='0'*64
   with self.assertRaisesRegex(AssertionError,'sourceSha256 does not match'):
-   module.validate_apple_diffuse_field_filter(altered,'hrtf',reader,recipe)
+   module.validate_apple_diffuse_field_filter(altered,'hrtf-dense',reader,recipe)
   first=manifest['positions'][0]['dry']
   def changed(name):
    data=bytearray(reader(name))
    if name==first:data[-1]^=1
    return bytes(data)
   self.assertNotEqual(module.prepared_hrtf_source_sha256(manifest,changed,recipe),expected)
+  with self.assertRaisesRegex(AssertionError,'hash mismatch'):
+   module.validate_apple_diffuse_field_filter(manifest,'hrtf-dense',changed,recipe)
+  with tempfile.TemporaryDirectory(prefix='sda-dfe-recipe-') as temporary:
+   tampered=Path(temporary)/'recipe.json'
+   tampered.write_bytes(recipe.read_bytes()+b' ')
+   self.assertNotEqual(module.prepared_hrtf_source_sha256(manifest,reader,tampered),expected)
+ def test_shared_clarity_recipe_line_endings_are_normalized(self):
+  root=Path(__file__).resolve().parents[1]
+  directory=root/'assets/hrtf/apple-hrtfhq-v1/hrtf'
+  manifest=json.loads((directory/'hrtf-set.json').read_text(encoding='utf-8'))
+  reader=module.directory_reader(directory)
+  recipe=root/'apps/native-renderer/assets/shared-clarity/recipe.json'
+  normalized=recipe.read_bytes().replace(b'\r\n',b'\n')
+  with tempfile.TemporaryDirectory(prefix='sda-dfe-recipe-eol-') as temporary:
+   lf=Path(temporary)/'lf.json';lf.write_bytes(normalized)
+   crlf=Path(temporary)/'crlf.json';crlf.write_bytes(normalized.replace(b'\n',b'\r\n'))
+   self.assertIn(b'\r\n',crlf.read_bytes())
+   lf_digest=module.prepared_hrtf_source_sha256(manifest,reader,lf)
+   crlf_digest=module.prepared_hrtf_source_sha256(manifest,reader,crlf)
+   self.assertEqual(lf_digest,crlf_digest)
+   self.assertEqual(lf_digest,manifest['processing']['diffuseFieldFilter']['sourceSha256'])
+ def test_non_clarity_source_digest_keeps_v1_format(self):
+  raw=struct.pack('<2f',1.0,-1.0)
+  manifest={'positions':[{'azimuth':0,'elevation':0,'dry':'direction.f32','wet':'direction.f32'}]}
+  self.assertEqual(
+   module.prepared_hrtf_source_sha256(manifest,lambda _:raw),
+   '616346416ed4287fff36990da5ed6e918cd53e0fc261cdaac6c584d670ad35dc',
+  )
  def test_invalid_executable_is_rejected(self):
   with self.assertRaises(ValueError):module.architectures(b'not an executable')
 if __name__=='__main__':unittest.main()

@@ -34,6 +34,8 @@ class AndroidSourceManifestTests(unittest.TestCase):
             'apps/native-renderer/src/hrtf.rs',
             'apps/native-renderer/src/direct_renderer.rs',
             'apps/native-renderer/src/listening_profile.rs',
+            'apps/native-renderer/src/shared_clarity.rs',
+            'apps/native-renderer/assets/shared-clarity/recipe.json',
             'apps/native-renderer/examples/prepare_diffuse_field_filter.rs',
             'scripts/prepare-diffuse-field-filters.mjs',
         }

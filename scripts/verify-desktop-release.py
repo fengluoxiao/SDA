@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Verify real desktop payload architecture, version, native provenance and installer contents."""
 import argparse
-import functools
 import hashlib
 import json
 import math
@@ -16,122 +15,12 @@ import tempfile
 CPU = {0x1000007: 'x64', 0x100000c: 'arm64', 0x8664: 'x64', 0xaa64: 'arm64'}
 DIFFUSE_FIELD_METHOD = 'sda-hdf-dtf-v1'
 DIFFUSE_FIELD_TAPS = 257
-SHARED_CLARITY_FREQUENCIES = (500.0, 630.0, 800.0, 1000.0, 1250.0, 1600.0, 2000.0)
-_SHARED_CLARITY_FFT_TABLES = None
+HRTF_SOURCE_DOMAIN_V1 = b'sda-hrtf-dfe-source-v1\0'
+HRTF_SOURCE_DOMAIN_V2 = b'sda-hrtf-dfe-source-v2\0'
+SHARED_CLARITY_SOURCE_MARKER = b'Shared HRTFHQ clarity profile v1\0'
 
 def repository_root():
     return Path(os.environ.get('GITHUB_WORKSPACE', Path(__file__).resolve().parents[1]))
-
-def _shared_clarity_fft_tables():
-    global _SHARED_CLARITY_FFT_TABLES
-    if _SHARED_CLARITY_FFT_TABLES is not None:
-        return _SHARED_CLARITY_FFT_TABLES
-    size = 4096
-    bit_reversed = []
-    for index in range(size):
-        value = index
-        reversed_index = 0
-        for _ in range(12):
-            reversed_index = (reversed_index << 1) | (value & 1)
-            value >>= 1
-        bit_reversed.append(reversed_index)
-    stages = []
-    length = 2
-    while length <= size:
-        angle = 2.0 * math.pi / length
-        step = complex(math.cos(angle), math.sin(angle))
-        twiddle = complex(1.0, 0.0)
-        values = []
-        for _ in range(length // 2):
-            values.append(twiddle)
-            twiddle *= step
-        stages.append((length, length // 2, values))
-        length <<= 1
-    _SHARED_CLARITY_FFT_TABLES = (size, bit_reversed, stages)
-    return _SHARED_CLARITY_FFT_TABLES
-
-def _shared_clarity_inverse_fft(values):
-    size, bit_reversed, stages = _shared_clarity_fft_tables()
-    for index, target in enumerate(bit_reversed):
-        if index < target:
-            values[index], values[target] = values[target], values[index]
-    for length, half, twiddles in stages:
-        for start in range(0, size, length):
-            for offset in range(half):
-                left = values[start + offset]
-                right = values[start + offset + half] * twiddles[offset]
-                values[start + offset] = left + right
-                values[start + offset + half] = left - right
-
-def _shared_clarity_vector(azimuth, elevation):
-    azimuth = math.radians(azimuth)
-    elevation = math.radians(elevation)
-    return (
-        math.sin(azimuth) * math.cos(elevation),
-        math.cos(azimuth) * math.cos(elevation),
-        math.sin(elevation),
-    )
-
-@functools.lru_cache(maxsize=None)
-def _shared_clarity_recipe(path):
-    recipe = json.loads(Path(path).read_text(encoding='utf-8'))
-    return tuple(recipe['points'])
-
-def _shared_clarity_curve(azimuth, elevation, recipe):
-    if abs(azimuth) <= 45.0:
-        return [0.0] * 7
-    position = (abs(azimuth) - 45.0) / 30.0
-    position = max(0.0, min(1.0, position))
-    gate = position * position * (3.0 - 2.0 * position)
-    direction = _shared_clarity_vector(azimuth, elevation)
-    totals = [0.0] * 7
-    weight_sum = 0.0
-    for point in recipe:
-        neighbor = _shared_clarity_vector(point['azimuth'], point['elevation'])
-        distance = sum((left - right) ** 2 for left, right in zip(direction, neighbor))
-        if distance < 1e-16:
-            return [value * gate for value in point['gainsDb']]
-        weight = 1.0 / (distance * distance)
-        weight_sum += weight
-        for index in range(7):
-            totals[index] += weight * point['gainsDb'][index]
-    return [max(-3.0, min(3.0, value / weight_sum * gate)) for value in totals]
-
-def _shared_clarity_interpolate(gains, frequency):
-    for index in range(1, 7):
-        if frequency <= SHARED_CLARITY_FREQUENCIES[index]:
-            low = SHARED_CLARITY_FREQUENCIES[index - 1]
-            high = SHARED_CLARITY_FREQUENCIES[index]
-            ratio = math.log(frequency / low) / math.log(high / low)
-            return gains[index - 1] + ratio * (gains[index] - gains[index - 1])
-    return gains[6]
-
-def _shared_clarity_filter(gains):
-    spectrum = [0j] * 4096
-    for bin_index in range(2049):
-        frequency = bin_index * 48000.0 / 4096.0
-        decibels = 0.0 if frequency <= 500.0 or frequency >= 2000.0 else _shared_clarity_interpolate(gains, frequency)
-        amplitude = 10.0 ** (decibels / 20.0)
-        spectrum[bin_index] = complex(amplitude, 0.0)
-        if 0 < bin_index < 2048:
-            spectrum[4096 - bin_index] = complex(amplitude, 0.0)
-    _shared_clarity_inverse_fft(spectrum)
-    taps = []
-    for index in range(257):
-        sample = (index + 4096 - 128) % 4096
-        window = 0.5 - 0.5 * math.cos(math.tau * index / 256.0)
-        taps.append(spectrum[sample].real / 4096.0 * window)
-    total = sum(taps)
-    return [value / total for value in taps]
-
-def _shared_clarity_process(samples, taps):
-    output = [0.0] * (len(samples) + 256)
-    for index, sample in enumerate(samples):
-        if sample != 0.0:
-            for tap_index, tap in enumerate(taps):
-                output[index + tap_index] += sample * tap
-    assert all(abs(value) <= 1e-12 for value in output[:128]), 'unsupported clarity early response'
-    return list(struct.unpack(f'<{len(output) - 128}f', struct.pack(f'<{len(output) - 128}f', *output[128:])))
 
 def _safe_asset_name(value, label):
     assert isinstance(value, str) and value and Path(value).name == value and all(separator not in value for separator in ('\\', '/', ':', '\0')) and value not in ('.', '..'), f'{label}: unsafe asset path'
@@ -140,9 +29,19 @@ def prepared_hrtf_source_sha256(manifest, read_file, recipe_path=None):
     positions = manifest.get('positions')
     assert isinstance(positions, list) and positions, 'HRTF manifest has no positions'
     clarity = manifest.get('sharedClarityVersion') == 1
-    recipe = _shared_clarity_recipe(str(recipe_path)) if clarity else None
     assert not clarity or recipe_path is not None, 'shared clarity recipe path is required'
-    bank = []
+    digest = hashlib.sha256()
+    if clarity:
+        sample_rate = manifest.get('sampleRate')
+        assert type(sample_rate) is int and sample_rate > 0, 'invalid HRTF sampleRate'
+        digest.update(HRTF_SOURCE_DOMAIN_V2)
+        digest.update(SHARED_CLARITY_SOURCE_MARKER)
+        recipe = Path(recipe_path).read_bytes().replace(b'\r\n', b'\n')
+        digest.update(hashlib.sha256(recipe).digest())
+        digest.update(struct.pack('<I', sample_rate))
+    else:
+        digest.update(HRTF_SOURCE_DOMAIN_V1)
+    digest.update(struct.pack('<Q', len(positions)))
     for position in positions:
         azimuth = position.get('azimuth')
         elevation = position.get('elevation')
@@ -154,30 +53,13 @@ def prepared_hrtf_source_sha256(manifest, read_file, recipe_path=None):
         raw_dry, raw_wet = read_file(dry_name), read_file(wet_name)
         assert len(raw_dry) >= 8 and len(raw_dry) % 8 == 0, f'{dry_name}: invalid packed stereo HRIR'
         assert len(raw_wet) >= 8 and len(raw_wet) % 8 == 0, f'{wet_name}: invalid packed stereo HRIR'
-        dry = list(struct.unpack(f'<{len(raw_dry) // 4}f', raw_dry))
-        wet = list(struct.unpack(f'<{len(raw_wet) // 4}f', raw_wet))
         if clarity:
-            assert len(dry) % 2 == 0 and len(wet) == len(dry), 'shared clarity requires matching stereo HRIRs'
             if manifest.get('measuredResponseVersion') is not None:
-                assert len(dry) == 1024 and raw_wet == raw_dry, 'Invalid measured response samples'
-            gains = _shared_clarity_curve(azimuth, elevation, recipe)
-            if any(abs(gain) >= 1e-12 for gain in gains):
-                taps = _shared_clarity_filter(gains)
-            else:
-                taps = [0.0] * 257
-                taps[128] = 1.0
-            half = len(dry) // 2
-            dry = _shared_clarity_process(dry[:half], taps) + _shared_clarity_process(dry[half:], taps)
-            wet = dry
-        bank.append((float(azimuth), float(elevation), dry, wet))
-    digest = hashlib.sha256()
-    digest.update(b'sda-hrtf-dfe-source-v1\0')
-    digest.update(struct.pack('<Q', len(bank)))
-    for azimuth, elevation, dry, wet in bank:
-        digest.update(struct.pack('<dd', azimuth, elevation))
-        for samples in (dry, wet):
-            digest.update(struct.pack('<Q', len(samples)))
-            digest.update(struct.pack(f'<{len(samples)}f', *samples))
+                assert len(raw_dry) == 4096 and raw_wet == raw_dry, 'Invalid measured response samples'
+        digest.update(struct.pack('<dd', float(azimuth), float(elevation)))
+        for raw in (raw_dry, raw_wet):
+            digest.update(struct.pack('<Q', len(raw) // 4))
+            digest.update(raw)
     return digest.hexdigest()
 
 def directory_reader(directory):

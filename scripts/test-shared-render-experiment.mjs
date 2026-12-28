@@ -2,9 +2,19 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,readFileSync,writeFileSync,rmSync,realpathSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,sep,basename} from 'node:path';
-import {stageSharedExperiment,verifySharedExperiment,activeExperiment,validateMeasuredDiffuseFieldSource} from './stage-shared-render-experiment.mjs';
+import {stageSharedExperiment,verifySharedExperiment,activeExperiment,validateMeasuredDiffuseFieldSource,normalizedRecipeSha256,preparedHrtfSourceSha256} from './stage-shared-render-experiment.mjs';
 const temporary=mkdtempSync(join(tmpdir(),'sda-shared-experiment-'));
 try {
+ assert.deepEqual(
+  normalizedRecipeSha256(Buffer.from('{\r\n  "points": []\r\n}\r\n')),
+  normalizedRecipeSha256(Buffer.from('{\n  "points": []\n}\n')),
+  'recipe digest must normalize CRLF to LF',
+ );
+ assert.equal(
+  normalizedRecipeSha256(readFileSync('apps/native-renderer/assets/shared-clarity/recipe.json')).toString('hex'),
+  '2f1e82a43e5f1569814e169dbd798bc03d1c5abd136e3d2775bf0dc959252325',
+  'shared-clarity recipe digest changed',
+ );
  const roots=['ios','android','windows','macos'].map(name=>join(temporary,name));
  for(const root of roots) {
   const selected=stageSharedExperiment(root);assert.equal(selected.id,activeExperiment().experiment.id);
@@ -26,6 +36,8 @@ try {
   assert.equal(fallback.measuredResponseVersion,3);
   assert.equal(fallback.sharedClarityVersion,1);
   assert.equal(manifest.sharedClarityVersion,1);
+  assert.equal(preparedHrtfSourceSha256(manifest,join(roots[0],'hrtf-dense')),'b1c14a3d00be1e9225b20ae61614374e511df4303324b195a7e43ebd722ba4ed');
+  assert.equal(preparedHrtfSourceSha256(fallback,join(roots[0],'hrtf')),'11b986357d3561a2a93a399ef6204efda36d7988a8ae6c2b970d604324e0de30');
   assert.equal(manifest.sharedReferenceVersion,1);assert.equal(fallback.sharedReferenceVersion,1);
   assert.equal(activeExperiment().experiment.userFacingName,"SDA Spatial");
   assert.equal(fallback.sharedDepthVersion,1);
