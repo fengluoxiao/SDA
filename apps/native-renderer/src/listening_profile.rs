@@ -308,7 +308,7 @@ mod renderer_tests {
         let input: Vec<f32> = (0..frames)
             .map(|i| {
                 let t = std::f32::consts::TAU * i as f32 / 48000.;
-                0.002 * ((40. * t).sin() + (8000. * t).sin())
+                0.002 * ((40. * t).sin() + (1000. * t).sin() + (8000. * t).sin())
             })
             .collect();
         source.samples.write(0, 0, &input);
@@ -494,7 +494,7 @@ mod renderer_tests {
                 },
                 fast,
             );
-            for (hz, expected_db) in [(40., -0.565), (8000., -8.143)] {
+            for (hz, expected_db) in [(40., -2.698), (1000., 0.530), (8000., 2.049)] {
                 for ear in 0..2 {
                     let db = 20.
                         * (tone(&tuned, hz, ear) / tone(&baseline, hz, ear)).log10();

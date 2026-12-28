@@ -1,10 +1,11 @@
-# 通用完全扩散场调音层
+# 通用扩散场参考调音层
 
 ## 行为
 
 设置中的“使用完全扩散场调音”是一个独立的原生双声道 DSP 开关：
 
 - 对任意耳机或扬声器的 SDA 输出使用同一组固定频响参数，系数按当前原生输出采样率生成。
+- 参考 HE 1 官方手册第 54 页的扩散场参考偏差，并应用指向理想扩散场零偏差线的反向修正；目标不是复刻 HE 1 的剩余音色。
 - 叠加在现有 `.sdaheadphone` 或其他输出设备补偿之后，不替换、不修改这些配置。
 - 不读取耳机名称、设备 ID、蓝牙地址或 `.sdaheadphone` 内容。
 - 不分析歌曲，不创建响度或音频缓存，不增加打开文件后的等待。
@@ -16,34 +17,32 @@
 
 ## 曲线定义
 
-曲线不是 Sennheiser 官方公布的扩散场目标，也不是对未知耳机的自动校准。它是两条已发布数据的平滑差值：
+曲线不是 HE 1 原始频响，也不是对未知耳机的自动校准。它来自 [Sennheiser HE 1 官方手册](https://assets.sennheiser.com/global-downloads/file/7510/HE1_Manual_0917_EN.pdf)；2017 英文版与 2022 版保留同一曲线：
 
-1. oratory1990 测量的 Sennheiser HE 1 / Orpheus 2 原始响应；
-2. AutoEq 的 GRAS KEMAR diffuse-field 目标响应。
+- 印刷页 51 将 HE 1-HP 的频率特性写为 `diffuse field equalized`；
+- 印刷页 54 给出 `Reference diffuse-field frequency response curve`，比较 HE 1／HE 90 与理想扩散场在 100 Hz–12.5 kHz 三分之一倍频程的主观响度差；
+- 手册说明理想状态是扩散场与耳机的响度印象一致。HE 1 曲线仍保留约 +2.7 dB 低频和 −2.4 dB 上中高频的剩余偏差。
 
-数据固定在 AutoEq 提交 `7ae0f56d53074872b028649617a22bbb4232feb7`：
-
-- [HE 1 原始测量](https://raw.githubusercontent.com/jaakkopasanen/AutoEq/7ae0f56d53074872b028649617a22bbb4232feb7/measurements/oratory1990/data/over-ear/Sennheiser%20HE%201%20Orpheus%202.csv)
-- [GRAS KEMAR diffuse-field 目标](https://raw.githubusercontent.com/jaakkopasanen/AutoEq/7ae0f56d53074872b028649617a22bbb4232feb7/targets/Diffuse%20field%20GRAS%20KEMAR.csv)
-
-在 20 Hz–20 kHz 对数频率网格上计算 `HE 1 − GRAS KEMAR DF`，以约三分之一倍频程平滑后拟合为 5 段 RBJ biquad：
+设置开关不复刻这条剩余偏差，而是把它反向，作为指向理想扩散场零偏差参考线的通用固定修正。官方曲线存在测量阶梯和窄带起伏，实际使用 5 段 RBJ biquad 做平滑、无陡阶跃拟合：
 
 | 类型 | 频率 | Q | 增益 |
 | --- | ---: | ---: | ---: |
-| Low shelf | 100 Hz | 0.66 | +5.1 dB |
-| Peaking | 215 Hz | 0.40 | +2.0 dB |
-| Peaking | 2030 Hz | 0.89 | −4.3 dB |
-| Peaking | 8980 Hz | 1.50 | −2.6 dB |
-| High shelf | 10160 Hz | 1.15 | −2.3 dB |
+| Low shelf | 170 Hz | 0.65 | −2.7 dB |
+| Peaking | 320 Hz | 0.60 | −0.8 dB |
+| Peaking | 3000 Hz | 0.45 | +1.8 dB |
+| Peaking | 8500 Hz | 0.80 | +1.7 dB |
+| High shelf | 11500 Hz | 0.70 | −3.0 dB |
 
-固定前级为 −5.8 dB。滤波器峰值约 +5.24 dB，前级后保留约 0.56 dB 数值余量。拟合对平滑目标在 20 Hz–20 kHz 的误差为 0.090 dB RMS、0.234 dB 最大误差。滤波器按当前原生输出采样率实时生成系数，44.1、48 和 96 kHz 的 40 Hz 响应一致，8 kHz 响应差异小于 0.3 dB。
+固定前级为 0 dB，不再用 −5.8 dB 整体压低。曲线在粉噪功率谱上的宽带变化约 −0.1 dB，不靠固定大衰减换取数值余量；数字峰值仍由现有原生节目动态和真峰值保护处理，没有新增歌曲分析、音频缓存或启动等待。滤波器按当前原生输出采样率实时生成系数。44.1、48 和 96 kHz 的关键点响应差异小于约 0.3 dB。
+
+48 kHz 下 40 Hz 为 −2.70 dB、1 kHz 为 +0.53 dB、8 kHz 为 +2.05 dB；全频段最大提升约 +2.24 dB，最大衰减约 −2.88 dB。
 
 ## 适用范围
 
-这条曲线表达的是 HE 1 相对扩散场目标的固定音色偏差。把它应用到任意输出时，只会加入相同的幅度偏移；它不知道当前耳机距离扩散场目标原本有多远，因此不能把任意耳机变成实测扩散场耳机，也不能替代个体耳廓、佩戴和耳机单元测量。固定前级和系统峰值保护会共同防止数字削波，但不能恢复源文件已经丢失的带宽。
+这条曲线表达的是“以官方参考偏差反推的扩散场固定修正”。它不知道当前耳机距离扩散场目标原本有多远，因此不能把任意耳机变成实测扩散场耳机，也不能替代个体耳廓、佩戴和耳机单元测量。它不再叠加 HE 1 原始测量相对 GRAS KEMAR 目标的大幅差值，也不追求复刻 HE 1 音色。系统真峰值保护会防止数字削波，但不能恢复源文件已经丢失的带宽。
 
 ## 验证
 
-- `output_device` 单元测试检查 44.1、48、96 kHz 下的 5 段系数、双耳一致性、固定余量、目标频响和无延迟变化的淡变。
-- `listening_profile` 单元测试检查该层不替换现有输出 bank、对普通输出同样生效、会话重置后保留，以及实际最终混音在 40 Hz 和 8 kHz 达到固定传递值。
+- `output_device` 单元测试检查 44.1、48、96 kHz 下的 5 段系数、双耳一致性、无固定前级衰减、目标频响和无延迟变化的淡变。
+- `listening_profile` 单元测试检查该层不替换现有输出 bank、对普通输出同样生效、会话重置后保留，以及实际最终混音在 40 Hz、1 kHz 和 8 kHz 达到固定传递值。
 - 移动端与桌面偏好保留旧四字段 JSON 的兼容性，新字段为 `diffuseFieldTuning`，默认 `false`。

@@ -84,17 +84,18 @@ pub const XM5_BANDS: [(f32, f32, f32); 3] = [
 ];
 pub const XM5_PREAMP_DB: f32 = -2.0;
 
-/// Fixed tonal signature of the measured HE 1 relative to the AutoEq GRAS
-/// KEMAR diffuse-field target. This is a device-independent layer: it is
-/// neither an official Sennheiser curve nor a per-headphone correction.
-/// Fit to the 20 Hz–20 kHz smoothed difference: 0.090 dB RMS, 0.234 dB max.
-pub const DIFFUSE_FIELD_REFERENCE_PREAMP_DB: f32 = -5.8;
+/// Fixed diffuse-field reference correction derived from the official HE 1
+/// manual's p.54 residual curve against the ideal diffuse-field reference.
+/// The manual's HE 1 residual is inverted here: this layer targets the ideal
+/// zero-deviation line rather than reproducing HE 1's own remaining tilt.
+/// It is device-independent and is not a per-headphone measurement.
+pub const DIFFUSE_FIELD_REFERENCE_PREAMP_DB: f32 = 0.0;
 pub const DIFFUSE_FIELD_REFERENCE_BANDS: [(sda_headphone::Kind, f32, f32, f32); 5] = [
-    (sda_headphone::Kind::LowShelf, 100.0, 0.66, 5.1),
-    (sda_headphone::Kind::Peaking, 215.0, 0.40, 2.0),
-    (sda_headphone::Kind::Peaking, 2030.0, 0.89, -4.3),
-    (sda_headphone::Kind::Peaking, 8980.0, 1.50, -2.6),
-    (sda_headphone::Kind::HighShelf, 10160.0, 1.15, -2.3),
+    (sda_headphone::Kind::LowShelf, 170.0, 0.65, -2.7),
+    (sda_headphone::Kind::Peaking, 320.0, 0.60, -0.8),
+    (sda_headphone::Kind::Peaking, 3000.0, 0.45, 1.8),
+    (sda_headphone::Kind::Peaking, 8500.0, 0.80, 1.7),
+    (sda_headphone::Kind::HighShelf, 11500.0, 0.70, -3.0),
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -437,12 +438,12 @@ mod tests {
         }
     }
     #[test]
-    fn diffuse_field_reference_is_a_generic_bounded_fixed_transfer() {
+    fn diffuse_field_reference_is_a_generic_fixed_transfer_without_preamp_attenuation() {
         for rate in [44100, 48000, 96000] {
             let bank = Bank::new(Profile::DiffuseFieldReference, rate).unwrap();
             assert_eq!(bank.filters.as_ref().unwrap()[0].len(), 5);
+            assert_eq!(bank.gain, 1.0);
             let filters = bank.filters.unwrap();
-            let mut maximum = 0.0_f64;
             let response_at = |f: f64| {
                 let response = filters[0].iter().fold([f64::from(bank.gain), 0.0], |a, s| {
                     let b = s.frequency_response(rate, f);
@@ -457,16 +458,25 @@ mod tests {
                 );
                 response
             };
+            let mut minimum = f64::INFINITY;
+            let mut maximum = f64::NEG_INFINITY;
             for i in 1..(rate / 2) {
                 let response = response_at(i as f64);
-                maximum = maximum.max(response[0].hypot(response[1]));
-                assert!(
-                    maximum <= 1.0001,
-                    "diffuse-field reference exceeded fixed headroom at {rate} Hz"
-                );
+                let db = 20.0 * response[0].hypot(response[1]).log10();
+                minimum = minimum.min(db);
+                maximum = maximum.max(db);
             }
-            assert!(20.0 * maximum.log10() > -1.0);
-            for (hz, expected_db, tolerance) in [(40., -0.565, 0.03), (8000., -8.143, 0.35)] {
+            assert!(
+                (-3.0..=-2.0).contains(&minimum),
+                "diffuse-field reference low-end correction changed at {rate}: {minimum} dB"
+            );
+            assert!(
+                (1.5..=2.5).contains(&maximum),
+                "diffuse-field reference peak changed at {rate}: {maximum} dB"
+            );
+            for (hz, expected_db, tolerance) in
+                [(40., -2.698, 0.12), (1000., 0.530, 0.12), (8000., 2.049, 0.15)]
+            {
                 let response = response_at(hz);
                 let actual_db = 20.0 * response[0].hypot(response[1]).log10();
                 assert!(

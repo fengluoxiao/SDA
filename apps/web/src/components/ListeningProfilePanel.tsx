@@ -37,12 +37,12 @@ export function ListeningProfilePanel({ calibrationDisabled = false, diffuseFiel
   return <>
   <fieldset className="settings-group" disabled={diffuseFieldDisabled}>
     <legend>通用调音</legend>
-    <label className="settings-switch" title="对任意耳机或扬声器的 SDA 输出使用同一组固定修正，并叠加在现有耳机补偿之后。不读取耳机型号或 .sdaheadphone，也不等同逐耳机校准。固定前级，不分析歌曲或创建缓存。">
+    <label className="settings-switch" title="应用指向理想扩散场零偏差线的固定参考修正，不复刻 HE 1 音色；对任意耳机或扬声器的 SDA 输出使用同一组修正。不读取耳机型号或 .sdaheadphone，也不等同逐耳机校准。不设固定衰减，不分析歌曲或创建缓存。">
       <span>使用完全扩散场调音 <small>通用固定调音 · 不绑定耳机或 .sdaheadphone</small></span>
       <input type="checkbox" role="switch" checked={candidate.diffuseFieldTuning}
         onChange={e=>setDiffuseFieldTuning(e.target.checked)} />
     </label>
-    <p className="dim">使用 HE 1 实测相对 GRAS 扩散场目标的固定偏差，不是 Sennheiser 官方曲线，也不替代对当前耳机的个体测量；它会对任意耳机或扬声器的 SDA 输出使用同一组修正，并叠加在现有输出配置之后。文件混音参数和硬件监听旁路时不生效。</p>
+    <p className="dim">依据 HE 1 官方手册第 54 页的扩散场参考偏差，反向修正到理想扩散场的零偏差参考线，不复刻 HE 1 的剩余音色，也不替代对当前耳机的个体测量；它会对任意耳机或扬声器的 SDA 输出使用同一组修正，并叠加在现有输出配置之后。文件混音参数和硬件监听旁路时不生效。</p>
   </fieldset>
   <fieldset className="settings-group" disabled={calibrationDisabled}>
     <legend>耳机与个人试听校准</legend>
