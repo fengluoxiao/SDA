@@ -362,6 +362,14 @@ impl Default for Frame {
         }
     }
 }
+
+/// Prepared replacement filter for one continuous source. The active convolver
+/// and route are untouched until every source in the transaction has prepared.
+pub(crate) struct PreparedDiffuseFieldRefresh {
+    first_route: bool,
+    replacement: Option<(Route, crate::convolution::PreparedStereoFilter)>,
+}
+
 pub struct ContinuousSource {
     preparation: Option<crate::filter_preparation::LatestPreparation<Route, Result<(Route, crate::convolution::PreparedStereoFilter), String>>>,
     preparing_route: Option<Route>,
@@ -629,23 +637,47 @@ impl ContinuousSource {
     /// Recompute the active object route from a new HRTF bank without
     /// replacing its convolver. Live tuning switches must retain the overlap
     /// and moving-object history just like a directional route update.
-    pub(crate) fn refresh_diffuse_field(
-        &mut self,
+    pub(crate) fn prepare_diffuse_field_refresh(
+        &self,
         set: &crate::hrtf::NativeHrtfSet,
-    ) -> Result<(), String> {
-        if let Some((direction, layout, gains, amounts)) = self.pending.or(self.route) {
+    ) -> Result<PreparedDiffuseFieldRefresh, String> {
+        let replacement = if let Some((direction, layout, gains, amounts)) =
+            self.pending.or(self.route)
+        {
             let (left, right) =
                 set.directional_dry_compact(direction, layout, gains, amounts)?;
-            if self.route.is_none() {
-                let filter = self.convolver.prepare_pair(&left, &right);
-                self.convolver.set_prepared_filter(filter);
-            } else {
-                self.convolver.transition_to_pair(
+            Some((
+                (direction, layout, gains, amounts),
+                crate::convolution::PreparedStereoFilter::from_pair(
                     &left,
                     &right,
+                    crate::convolution::DEFAULT_PARTITION,
+                ),
+            ))
+        } else {
+            None
+        };
+        Ok(PreparedDiffuseFieldRefresh {
+            first_route: self.route.is_none(),
+            replacement,
+        })
+    }
+
+    pub(crate) fn apply_prepared_diffuse_field_refresh(
+        &mut self,
+        prepared: PreparedDiffuseFieldRefresh,
+        set: &crate::hrtf::NativeHrtfSet,
+    ) {
+        if let Some((route, filter)) = prepared.replacement {
+            if prepared.first_route {
+                self.convolver.set_prepared_filter(filter);
+            } else {
+                self.convolver.transition_to(
+                    filter,
                     crate::convolution::DIRECTIONAL_FILTER_TRANSITION_SAMPLES,
                 );
             }
+            let (direction, layout, gains, amounts) = route;
             self.route = Some((direction, layout, gains, amounts));
             self.route_age_blocks = 0;
             self.pending = None;
@@ -657,8 +689,22 @@ impl ContinuousSource {
             // a duplicate transition for the same route.
             self.pending = None;
         }
-        Ok(())
     }
+
+    #[cfg(test)]
+    pub(crate) fn same_active_filter_as(&self, other: &Self) -> bool {
+        self.convolver.same_static_response(&other.convolver)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn finish_pending_for_test(
+        &mut self,
+        set: &crate::hrtf::NativeHrtfSet,
+    ) -> Result<(), String> {
+        self.input[0] = 0.01;
+        self.finish(set)
+    }
+
     fn configure_preparation(&mut self, set: &crate::hrtf::NativeHrtfSet) {
         if let Some(previous) = &self.preparation { previous.cancel(); }
         // A new asset revision needs a new filter even when spatial metadata

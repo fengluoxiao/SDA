@@ -2179,17 +2179,10 @@ impl Engine {
         wet: f32,
     ) -> Result<(), String> {
         let mut candidate = candidate;
-        for source in self.sources.values_mut() {
-            if let Some(direct) = source.direct.as_mut() {
-                direct.refresh_cue_filters(&mut candidate, &self.vbap, wet)?;
-                if let Some(reference) = direct.near_reference.as_mut() {
-                    reference.refresh_cue_filters(&mut candidate, &self.vbap, 0.0)?;
-                }
-            }
-            if let Some(continuous) = source.continuous.as_mut() {
-                continuous.refresh_diffuse_field(&candidate)?;
-            }
-        }
+        let prepared = self.prepare_source_cue_updates(&mut candidate, wet)?;
+        // All per-source filters were prepared from the candidate set above.
+        // Commit sources and bus together without any remaining fallible step.
+        self.apply_prepared_source_cue_updates(prepared, &candidate);
         if let Some(current) = self.bus_renderer.as_mut() {
             current.transition_filters_from(&bus);
         } else {

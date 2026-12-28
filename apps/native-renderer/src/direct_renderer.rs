@@ -366,6 +366,15 @@ pub(super) struct DirectSource {
     pub right: [f32; DEFAULT_PARTITION],
 }
 
+/// Fully prepared cue-filter replacement for one direct source. Building this
+/// value may populate the candidate HRTF set, but it cannot mutate the active
+/// convolver. Applying it is therefore infallible and preserves source history.
+pub(crate) struct PreparedCueRefresh {
+    route: Route,
+    bank: FilterBank,
+    residual_bank: FilterBank,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -946,16 +955,71 @@ impl DirectSource {
         Ok(())
     }
 
-    pub(super) fn refresh_cue_filters(&mut self, set: &mut NativeHrtfSet,
-        solver: &vbap::VbapSolver, wet: f32) -> Result<(), String> {
-        let Some(route) = self.pending_route.or(self.idle_route).or(self.route) else { return Ok(()); };
+    pub(crate) fn prepare_cue_filters(
+        &self,
+        set: &mut NativeHrtfSet,
+        solver: &vbap::VbapSolver,
+        wet: f32,
+    ) -> Result<Option<PreparedCueRefresh>, String> {
+        let Some(route) = self.pending_route.or(self.idle_route).or(self.route) else {
+            return Ok(None);
+        };
         let bank = prepare_bank(set, solver, wet)?;
-        let residual = vbap::speakers(solver.layout()).iter().map(|s| Ok([
-            set.prepared_reflection_speaker(s.name, solver.layout().as_str(), s.azimuth as f64, s.elevation as f64, wet, false)?,
-            set.prepared_reflection_speaker(s.name, solver.layout().as_str(), s.azimuth as f64, s.elevation as f64, wet, true)?,
-        ])).collect::<Result<FilterBank, String>>()?;
-        self.update_from_bank(&bank, Some(&residual), route);
+        let residual_bank = vbap::speakers(solver.layout())
+            .iter()
+            .map(|s| {
+                Ok([
+                    set.prepared_reflection_speaker(
+                        s.name,
+                        solver.layout().as_str(),
+                        s.azimuth as f64,
+                        s.elevation as f64,
+                        wet,
+                        false,
+                    )?,
+                    set.prepared_reflection_speaker(
+                        s.name,
+                        solver.layout().as_str(),
+                        s.azimuth as f64,
+                        s.elevation as f64,
+                        wet,
+                        true,
+                    )?,
+                ])
+            })
+            .collect::<Result<FilterBank, String>>()?;
+        Ok(Some(PreparedCueRefresh {
+            route,
+            bank,
+            residual_bank,
+        }))
+    }
+
+    pub(crate) fn apply_prepared_cue_filters(&mut self, prepared: Option<PreparedCueRefresh>) {
+        if let Some(prepared) = prepared {
+            self.update_from_bank(
+                &prepared.bank,
+                Some(&prepared.residual_bank),
+                prepared.route,
+            );
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn refresh_cue_filters(
+        &mut self,
+        set: &mut NativeHrtfSet,
+        solver: &vbap::VbapSolver,
+        wet: f32,
+    ) -> Result<(), String> {
+        let prepared = self.prepare_cue_filters(set, solver, wet)?;
+        self.apply_prepared_cue_filters(prepared);
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn same_active_filter_as(&self, other: &Self) -> bool {
+        self.convolver.same_static_response(&other.convolver)
     }
 
     pub fn schedule_focus(

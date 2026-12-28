@@ -567,6 +567,208 @@ mod tests {
         std::fs::remove_dir_all(directory).unwrap();
     }
     #[test]
+    fn cue_and_reference_c_abi_prepare_both_diffuse_field_banks() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let hrtf = CString::new(
+            root.join("assets/hrtf/apple-hrtfhq-v1/hrtf/hrtf-set.json")
+                .to_string_lossy()
+                .as_ref(),
+        )
+        .unwrap();
+        let layout = CString::new("7.1.4").unwrap();
+        let reference_id =
+            CString::new(sda_native_renderer::reference_room::ID).unwrap();
+        let invalid = CString::new(
+            root.join("assets/hrtf/missing-diffuse-field-test/hrtf-set.json")
+                .to_string_lossy()
+                .as_ref(),
+        )
+        .unwrap();
+        let read_reply = |pointer: *mut c_char| {
+            assert!(!pointer.is_null());
+            let value: Value =
+                serde_json::from_str(unsafe { CStr::from_ptr(pointer) }.to_str().unwrap()).unwrap();
+            unsafe { sda_ios_string_free(pointer) };
+            value
+        };
+        for diffuse_field in [false, true] {
+            let mut error = std::ptr::null_mut();
+            let update = unsafe {
+                sda_ios_prepare_cues(
+                    hrtf.as_ptr(),
+                    layout.as_ptr(),
+                    0.5011872,
+                    diffuse_field,
+                    &mut error,
+                )
+            };
+            assert!(!update.is_null(), "cue preparation rejected diffuse={diffuse_field}");
+            assert!(error.is_null());
+            unsafe { sda_ios_free_cues(update) };
+
+            let mut error = std::ptr::null_mut();
+            let update = unsafe {
+                sda_ios_prepare_reference(
+                    hrtf.as_ptr(),
+                    layout.as_ptr(),
+                    reference_id.as_ptr(),
+                    0.5011872,
+                    diffuse_field,
+                    &mut error,
+                )
+            };
+            assert!(
+                !update.is_null(),
+                "reference preparation rejected diffuse={diffuse_field}"
+            );
+            assert!(error.is_null());
+            unsafe { sda_ios_free_cues(update) };
+        }
+
+        for (path, layout_pointer) in [
+            (invalid.as_ptr(), layout.as_ptr()),
+            (std::ptr::null(), layout.as_ptr()),
+        ] {
+            let mut error = std::ptr::null_mut();
+            let update = unsafe {
+                sda_ios_prepare_cues(
+                    path,
+                    layout_pointer,
+                    0.5011872,
+                    true,
+                    &mut error,
+                )
+            };
+            assert!(update.is_null());
+            let reply = read_reply(error);
+            assert_eq!(reply["ok"], false, "{reply}");
+            assert!(reply["error"].as_str().is_some_and(|text| !text.is_empty()));
+        }
+        let mut error = std::ptr::null_mut();
+        let update = unsafe {
+            sda_ios_prepare_reference(
+                invalid.as_ptr(),
+                layout.as_ptr(),
+                reference_id.as_ptr(),
+                0.5011872,
+                true,
+                &mut error,
+            )
+        };
+        assert!(update.is_null());
+        let reply = read_reply(error);
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply["error"].as_str().is_some_and(|text| !text.is_empty()));
+    }
+    #[test]
+    fn personal_hrtf_c_abi_precomputes_and_validates_diffuse_field_coefficients() {
+        let directory = std::env::temp_dir().join(format!(
+            "sda-ios-personal-diffuse-field-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("hrtf-set.json");
+        let packed: Vec<u8> = [0.2_f32, 0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.0]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        std::fs::write(directory.join("ir.f32"), &packed).unwrap();
+        let positions: Vec<Value> = (0..8)
+            .map(|index| {
+                json!({
+                    "azimuth": index as f32 * 45.0,
+                    "elevation": 0.0,
+                    "dry": "ir.f32",
+                    "wet": "ir.f32"
+                })
+            })
+            .collect();
+        std::fs::write(
+            &path,
+            json!({
+                "schemaVersion": 2,
+                "personalSofaVersion": 1,
+                "sampleRate": 48000,
+                "completeSubject": true,
+                "subjectId": format!("personal-{}", "a".repeat(64)),
+                "processing": {
+                    "calibrated": false,
+                    "preserveMeasurements": true
+                },
+                "positions": positions
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let cpath = CString::new(path.to_str().unwrap()).unwrap();
+        let read_reply = |pointer: *mut c_char| {
+            assert!(!pointer.is_null());
+            let value: Value =
+                serde_json::from_str(unsafe { CStr::from_ptr(pointer) }.to_str().unwrap()).unwrap();
+            unsafe { sda_ios_string_free(pointer) };
+            value
+        };
+
+        let reply = read_reply(unsafe { sda_ios_prepare_hrtf_diffuse_field(cpath.as_ptr()) });
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["value"]["prepared"], true);
+        let prepared = std::fs::read(&path).unwrap();
+        let manifest: Value = serde_json::from_slice(&prepared).unwrap();
+        let processing = &manifest["processing"];
+        assert_eq!(processing["diffuseField"]["preparation"], "sda-hdf-dtf-v1");
+        assert_eq!(processing["diffuseField"]["method"], "sda-hdf-dtf-v1");
+        assert_eq!(processing["diffuseField"]["perEar"], true);
+        let filter = &processing["diffuseFieldFilter"];
+        assert_eq!(filter["schemaVersion"], 1);
+        assert_eq!(filter["method"], "sda-hdf-dtf-v1");
+        assert_eq!(filter["sampleRate"], 48000);
+        assert_eq!(filter["taps"], 257);
+        assert_eq!(filter["left"].as_array().unwrap().len(), 257);
+        assert_eq!(filter["right"].as_array().unwrap().len(), 257);
+        assert!(filter["left"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(filter["right"].as_array().unwrap())
+            .all(|tap| tap.as_f64().is_some_and(f64::is_finite)));
+        for digest in ["sourceSha256", "filterSha256"] {
+            assert!(filter[digest]
+                .as_str()
+                .is_some_and(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())));
+        }
+        assert_eq!(
+            read_reply(unsafe { sda_ios_validate_hrtf(cpath.as_ptr()) })["ok"],
+            true
+        );
+        // Re-exporting the same profile is deterministic and keeps the source
+        // samples untouched.
+        assert_eq!(
+            read_reply(unsafe { sda_ios_prepare_hrtf_diffuse_field(cpath.as_ptr()) })["ok"],
+            true
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), prepared);
+        assert_eq!(std::fs::read(directory.join("ir.f32")).unwrap(), packed);
+
+        let missing = directory.join("missing/hrtf-set.json");
+        let missing = CString::new(missing.to_str().unwrap()).unwrap();
+        for input in [missing.as_ptr(), std::ptr::null()] {
+            let reply = read_reply(unsafe { sda_ios_prepare_hrtf_diffuse_field(input) });
+            assert_eq!(reply["ok"], false, "{reply}");
+            assert!(reply["error"].as_str().is_some_and(|text| !text.is_empty()));
+        }
+        let invalid_path = directory.join("invalid-hrtf-set.json");
+        std::fs::write(&invalid_path, b"{}").unwrap();
+        let invalid = CString::new(invalid_path.to_str().unwrap()).unwrap();
+        let reply = read_reply(unsafe { sda_ios_prepare_hrtf_diffuse_field(invalid.as_ptr()) });
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert_eq!(std::fs::read(&invalid_path).unwrap(), b"{}");
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+    #[test]
     fn null_commands_return_owned_error_json() {
         let p =
             unsafe { sda_ios_command(std::ptr::null_mut(), c"status".as_ptr(), c"{}".as_ptr()) };

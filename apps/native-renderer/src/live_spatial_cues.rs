@@ -111,11 +111,134 @@ impl PreparedCueUpdate {
         })
     }
 }
+
+/// Prepared replacements for every active source. Preparation may populate
+/// caches on the candidate set, while applying this value performs only
+/// infallible convolver and route updates.
+pub(crate) struct PreparedSourceCueRefresh {
+    direct: Option<direct_renderer::PreparedCueRefresh>,
+    near_reference: Option<direct_renderer::PreparedCueRefresh>,
+    continuous: Option<crate::directional::PreparedDiffuseFieldRefresh>,
+}
+
+impl PreparedSourceCueRefresh {
+    pub(crate) fn prepare(
+        source: &crate::Source,
+        set: &mut NativeHrtfSet,
+        solver: &vbap::VbapSolver,
+        wet: f32,
+    ) -> Result<Self, String> {
+        let direct = source
+            .direct
+            .as_deref()
+            .map(|direct| direct.prepare_cue_filters(set, solver, wet))
+            .transpose()?
+            .flatten();
+        let near_reference = source
+            .direct
+            .as_deref()
+            .and_then(|direct| direct.near_reference.as_deref())
+            .map(|reference| reference.prepare_cue_filters(set, solver, 0.0))
+            .transpose()?
+            .flatten();
+        let continuous = source
+            .continuous
+            .as_deref()
+            .map(|continuous| continuous.prepare_diffuse_field_refresh(set))
+            .transpose()?;
+        Ok(Self {
+            direct,
+            near_reference,
+            continuous,
+        })
+    }
+
+    fn apply(self, source: &mut crate::Source, set: &NativeHrtfSet) {
+        let Self {
+            direct,
+            near_reference,
+            continuous,
+        } = self;
+        if let Some(current) = source.direct.as_deref_mut() {
+            current.apply_prepared_cue_filters(direct);
+            if let Some(reference) = current.near_reference.as_deref_mut() {
+                reference.apply_prepared_cue_filters(near_reference);
+            } else {
+                debug_assert!(near_reference.is_none());
+            }
+        } else {
+            debug_assert!(direct.is_none() && near_reference.is_none());
+        }
+        if let Some(current) = source.continuous.as_deref_mut() {
+            if let Some(prepared) = continuous {
+                current.apply_prepared_diffuse_field_refresh(prepared, set);
+            }
+        } else {
+            debug_assert!(continuous.is_none());
+        }
+    }
+}
+
 impl Engine {
-    pub fn apply_spatial_cue_update(
+    pub(crate) fn prepare_source_cue_updates_with<F>(
+        &self,
+        set: &mut NativeHrtfSet,
+        wet: f32,
+        mut prepare: F,
+    ) -> Result<Vec<(String, PreparedSourceCueRefresh)>, String>
+    where
+        F: FnMut(
+            &crate::Source,
+            &mut NativeHrtfSet,
+            &vbap::VbapSolver,
+            f32,
+        ) -> Result<PreparedSourceCueRefresh, String>,
+    {
+        let mut prepared = Vec::with_capacity(self.sources.len());
+        for (id, source) in &self.sources {
+            prepared.push((
+                id.clone(),
+                prepare(source, set, &self.vbap, wet)?,
+            ));
+        }
+        Ok(prepared)
+    }
+
+    pub(crate) fn prepare_source_cue_updates(
+        &self,
+        set: &mut NativeHrtfSet,
+        wet: f32,
+    ) -> Result<Vec<(String, PreparedSourceCueRefresh)>, String> {
+        self.prepare_source_cue_updates_with(set, wet, PreparedSourceCueRefresh::prepare)
+    }
+
+    pub(crate) fn apply_prepared_source_cue_updates(
+        &mut self,
+        prepared: Vec<(String, PreparedSourceCueRefresh)>,
+        set: &NativeHrtfSet,
+    ) {
+        for (id, prepared) in prepared {
+            if let Some(source) = self.sources.get_mut(&id) {
+                prepared.apply(source, set);
+            } else {
+                debug_assert!(false, "prepared source disappeared before commit");
+            }
+        }
+    }
+
+    fn apply_spatial_cue_update_with<F>(
         &mut self,
         mut update: PreparedCueUpdate,
-    ) -> Result<(), String> {
+        prepare: F,
+    ) -> Result<(), String>
+    where
+        F: FnMut(
+            &crate::Source,
+            &mut NativeHrtfSet,
+            &vbap::VbapSolver,
+            f32,
+        ) -> Result<PreparedSourceCueRefresh, String>,
+    {
         if self.layout != update.layout {
             return Err("spatial cue layout changed; retry".into());
         }
@@ -143,12 +266,12 @@ impl Engine {
         {
             return Err("spatial cue asset shape changed".into());
         }
+        let prepared =
+            self.prepare_source_cue_updates_with(&mut update.set, update.wet, prepare)?;
+        // Every fallible operation is complete. The remaining state changes are
+        // one native transaction and preserve all source/convolution history.
+        self.apply_prepared_source_cue_updates(prepared, &update.set);
         // No graph replacement, transport operation, PCM flush, or clock reset.
-        for source in self.sources.values_mut() {
-            if let Some(direct) = source.direct.as_mut() {
-                direct.refresh_cue_filters(&mut update.set, &self.vbap, update.wet)?;
-            }
-        }
         if let Some(bus) = self.bus_renderer.as_mut() {
             bus.transition_filters_from(&update.bus);
         }
@@ -163,6 +286,13 @@ impl Engine {
         self.publish_hrtf_set(update.set);
         self.hrtf_wet_weight = update.wet;
         Ok(())
+    }
+
+    pub fn apply_spatial_cue_update(
+        &mut self,
+        update: PreparedCueUpdate,
+    ) -> Result<(), String> {
+        self.apply_spatial_cue_update_with(update, PreparedSourceCueRefresh::prepare)
     }
 }
 
@@ -674,5 +804,227 @@ mod tests {
         let active = engine.active_hrtf_set.as_ref().unwrap();
         assert!(active.diffuse_field_enabled());
         assert!(active.diffuse_field_filter().is_some());
+    }
+
+    fn direct_source_fixture(
+        set: &mut NativeHrtfSet,
+        layout: vbap::LayoutId,
+        position: [f32; 3],
+        wet: f32,
+    ) -> direct_renderer::DirectSource {
+        let solver = vbap::VbapSolver::with_layout(layout);
+        let gains = crate::bus_renderer::route(&solver, position, None, 0.0);
+        let mut source = direct_renderer::DirectSource::new(set, wet).unwrap();
+        source.update(set, &solver, wet, gains).unwrap();
+        source
+    }
+
+    fn continuous_source_fixture(
+        set: &mut NativeHrtfSet,
+        layout: vbap::LayoutId,
+        position: [f32; 3],
+    ) -> crate::directional::ContinuousSource {
+        let solver = vbap::VbapSolver::with_layout(layout);
+        let direction = crate::directional::Direction {
+            perceptual_width: false,
+            diffuse: 0.0,
+            horizontal_only: false,
+            position,
+            head: None,
+            width: 0.0,
+            height: 0.0,
+            depth: 0.0,
+        };
+        let gains = crate::bus_renderer::route(&solver, position, None, 0.0);
+        let mut source = crate::directional::ContinuousSource::new(set).unwrap();
+        source.schedule(
+            direction,
+            layout,
+            gains,
+            [0.0; vbap::MAX_BUS_COUNT],
+        );
+        source.finish_pending_for_test(set).unwrap();
+        source
+    }
+
+    #[test]
+    fn cue_transaction_failure_is_atomic_and_retry_refreshes_every_source_path() {
+        let layout = vbap::LayoutId::Dolby7_1_4;
+        let positions = [[-0.6, 0.7, 0.2], [0.7, -0.5, 0.3]];
+        let mut initial_set = NativeHrtfSet::synthetic(24, 96, 768).unwrap();
+        initial_set.set_diffuse_field_enabled(true).unwrap();
+        initial_set.configure_spatial_cues(layout).unwrap();
+        let initial_preparation = initial_set.preparation_id();
+        let solver = vbap::VbapSolver::with_layout(layout);
+        let initial_bus = BusRenderer::new(&initial_set, &solver, 0.0).unwrap();
+
+        let mut engine = Engine::new(48_000, 2);
+        engine
+            .set_listening_profile(crate::listening_profile::Settings {
+                diffuse_field_tuning: true,
+                ..Default::default()
+            })
+            .unwrap();
+        engine.layout = layout;
+        engine.vbap = solver;
+        engine.active_hrtf_set = Some(initial_set.clone());
+        engine.bus_renderer = Some(initial_bus);
+        engine.sample_pos = 91_337;
+        engine.render_epoch = 211;
+
+        let mut baselines = Vec::new();
+        for (index, position) in positions.into_iter().enumerate() {
+            let mut source = Source {
+                kind: crate::SourceKind::Object,
+                position,
+                ..Default::default()
+            };
+            let direct = direct_source_fixture(&mut initial_set, layout, position, 0.0);
+            let near_reference = direct_source_fixture(&mut initial_set, layout, position, 0.0);
+            let continuous = continuous_source_fixture(&mut initial_set, layout, position);
+            source.direct = Some(Box::new(direct));
+            source.direct.as_mut().unwrap().near_reference = Some(Box::new(near_reference));
+            source.continuous = Some(Box::new(continuous));
+            engine.sources.insert(format!("obj:{index}"), source);
+
+            baselines.push((
+                direct_source_fixture(&mut initial_set, layout, position, 0.0),
+                direct_source_fixture(&mut initial_set, layout, position, 0.0),
+                continuous_source_fixture(&mut initial_set, layout, position),
+            ));
+        }
+
+        let update = synthetic_update(layout, 0.5);
+        let mut attempts = 0;
+        let error = engine
+            .apply_spatial_cue_update_with(update, |source, set, solver, wet| {
+                attempts += 1;
+                if attempts == 2 {
+                    Err("injected second-source preparation failure".into())
+                } else {
+                    PreparedSourceCueRefresh::prepare(source, set, solver, wet)
+                }
+            })
+            .unwrap_err();
+        assert!(error.contains("injected second-source"), "unexpected error: {error}");
+        assert_eq!(attempts, 2);
+
+        let active = engine.active_hrtf_set.as_ref().unwrap();
+        assert_eq!(active.preparation_id(), initial_preparation);
+        assert!(active.diffuse_field_enabled());
+        assert_eq!(engine.sample_pos, 91_337);
+        assert_eq!(engine.render_epoch, 211);
+        for (index, (direct, near_reference, continuous)) in baselines.iter().enumerate() {
+            let source = &engine.sources[&format!("obj:{index}")];
+            let current_direct = source.direct.as_ref().unwrap();
+            assert!(current_direct.same_active_filter_as(direct));
+            assert!(
+                current_direct
+                    .near_reference
+                    .as_ref()
+                    .unwrap()
+                    .same_active_filter_as(near_reference)
+            );
+            assert!(
+                source
+                    .continuous
+                    .as_ref()
+                    .unwrap()
+                    .same_active_filter_as(continuous)
+            );
+        }
+
+        let update = synthetic_update(layout, 0.5);
+        engine.apply_spatial_cue_update(update).unwrap();
+        assert!(
+            engine
+                .active_hrtf_set
+                .as_ref()
+                .unwrap()
+                .diffuse_field_enabled()
+        );
+        for (index, (direct, near_reference, continuous)) in baselines.iter().enumerate() {
+            let source = &engine.sources[&format!("obj:{index}")];
+            let current_direct = source.direct.as_ref().unwrap();
+            assert!(!current_direct.same_active_filter_as(direct));
+            assert!(
+                !current_direct
+                    .near_reference
+                    .as_ref()
+                    .unwrap()
+                    .same_active_filter_as(near_reference)
+            );
+            assert!(
+                !source
+                    .continuous
+                    .as_ref()
+                    .unwrap()
+                    .same_active_filter_as(continuous)
+            );
+        }
+    }
+
+    #[test]
+    fn diffuse_field_toggle_refreshes_near_reference_and_continuous_sources() {
+        let layout = vbap::LayoutId::Dolby7_1_4;
+        let position = [-0.6, 0.7, 0.2];
+        let mut initial_set = NativeHrtfSet::synthetic(24, 96, 768).unwrap();
+        initial_set.configure_spatial_cues(layout).unwrap();
+        let solver = vbap::VbapSolver::with_layout(layout);
+        let bus = BusRenderer::new(&initial_set, &solver, 0.0).unwrap();
+
+        let mut engine = Engine::new(48_000, 2);
+        engine.layout = layout;
+        engine.vbap = solver;
+        engine.active_hrtf_set = Some(initial_set.clone());
+        engine.bus_renderer = Some(bus);
+
+        let direct = direct_source_fixture(&mut initial_set, layout, position, 0.0);
+        let near_reference = direct_source_fixture(&mut initial_set, layout, position, 0.0);
+        let continuous = continuous_source_fixture(&mut initial_set, layout, position);
+        let baseline_direct = direct_source_fixture(&mut initial_set, layout, position, 0.0);
+        let baseline_near = direct_source_fixture(&mut initial_set, layout, position, 0.0);
+        let baseline_continuous = continuous_source_fixture(&mut initial_set, layout, position);
+
+        let mut source = Source {
+            kind: crate::SourceKind::Object,
+            position,
+            ..Default::default()
+        };
+        source.direct = Some(Box::new(direct));
+        source.direct.as_mut().unwrap().near_reference = Some(Box::new(near_reference));
+        source.continuous = Some(Box::new(continuous));
+        engine.sources.insert("obj:0".into(), source);
+
+        engine
+            .set_listening_profile(crate::listening_profile::Settings {
+                diffuse_field_tuning: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(
+            engine
+                .active_hrtf_set
+                .as_ref()
+                .unwrap()
+                .diffuse_field_enabled()
+        );
+        let source = &engine.sources["obj:0"];
+        let direct = source.direct.as_ref().unwrap();
+        assert!(!direct.same_active_filter_as(&baseline_direct));
+        assert!(
+            !direct
+                .near_reference
+                .as_ref()
+                .unwrap()
+                .same_active_filter_as(&baseline_near)
+        );
+        assert!(
+            !source
+                .continuous
+                .as_ref()
+                .unwrap()
+                .same_active_filter_as(&baseline_continuous)
+        );
     }
 }
