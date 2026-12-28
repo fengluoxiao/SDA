@@ -27,7 +27,9 @@ struct Manifest {
     positions: Vec<Position>,
 }
 
-fn default_spatial_cue_gain() -> f32 { 1.0 }
+fn default_spatial_cue_gain() -> f32 {
+    1.0
+}
 
 /// Optional asset policy; omitted retains the existing motion attenuation.
 /// This controls bundled residual excitation only, never source/direct gain.
@@ -93,6 +95,10 @@ pub struct NativeHrtfSet {
     diffuse_references: std::sync::Arc<
         std::sync::Mutex<std::collections::HashMap<(&'static str, bool), std::sync::Arc<Vec<f64>>>>,
     >,
+    diffuse_field_model: std::sync::Arc<
+        std::sync::OnceLock<Option<std::sync::Arc<crate::diffuse_field_direction::Model>>>,
+    >,
+    diffuse_field_model_started: std::sync::Arc<std::sync::atomic::AtomicBool>,
     front_ear_isolation: bool,
     pub cinema: crate::cinema::Settings,
     pub room_profile: Option<std::sync::Arc<crate::cinema::RoomProfile>>,
@@ -124,12 +130,66 @@ impl NativeHrtfSet {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     }
-    pub(crate) fn preparation_id(&self) -> u64 { self.preparation_id }
+    pub(crate) fn preparation_id(&self) -> u64 {
+        self.preparation_id
+    }
+    pub(crate) fn diffuse_field_model(
+        &self,
+    ) -> Option<&std::sync::Arc<crate::diffuse_field_direction::Model>> {
+        self.diffuse_field_model.get().and_then(Option::as_ref)
+    }
+    pub(crate) fn request_diffuse_field_model(&self) {
+        if self.diffuse_field_model.get().is_some()
+            || self
+                .diffuse_field_model_started
+                .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            return;
+        }
+        let cache = self.cache.clone();
+        let sample_rate = self.sample_rate;
+        let result = self.diffuse_field_model.clone();
+        let started = self.diffuse_field_model_started.clone();
+        let spawned = std::thread::Builder::new()
+            .name("sda-diffuse-model".into())
+            .spawn(move || {
+                let model = crate::diffuse_field_direction::Model::prepare(&cache, sample_rate)
+                    .ok()
+                    .map(std::sync::Arc::new);
+                let _ = result.set(model);
+            });
+        if spawned.is_err() {
+            started.store(false, std::sync::atomic::Ordering::Release);
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn diffuse_field_model_ready(&self) -> bool {
+        self.diffuse_field_model.get().is_some()
+    }
+    #[cfg(test)]
+    pub(crate) fn prepare_diffuse_field_model_for_test(
+        &self,
+    ) -> Option<std::sync::Arc<crate::diffuse_field_direction::Model>> {
+        self.request_diffuse_field_model();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !self.diffuse_field_model_ready() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        self.diffuse_field_model().cloned()
+    }
     pub(crate) fn preparation_snapshot(&self) -> std::sync::Arc<Self> {
         type Cache = std::collections::HashMap<u64, std::sync::Weak<NativeHrtfSet>>;
         static CACHE: std::sync::OnceLock<std::sync::Mutex<Cache>> = std::sync::OnceLock::new();
-        let mut cache = CACHE.get_or_init(|| std::sync::Mutex::new(Cache::new())).lock().unwrap();
-        if let Some(snapshot) = cache.get(&self.preparation_id).and_then(std::sync::Weak::upgrade) { return snapshot; }
+        let mut cache = CACHE
+            .get_or_init(|| std::sync::Mutex::new(Cache::new()))
+            .lock()
+            .unwrap();
+        if let Some(snapshot) = cache
+            .get(&self.preparation_id)
+            .and_then(std::sync::Weak::upgrade)
+        {
+            return snapshot;
+        }
         cache.retain(|_, value| value.strong_count() > 0);
         // Directional preparation does not use the legacy prepared banks.
         // Share immutable measurements and omit those large spectral copies.
@@ -149,6 +209,8 @@ impl NativeHrtfSet {
             shared_clarity_enabled: self.shared_clarity_enabled,
             shared_depth: self.shared_depth.clone(),
             diffuse_references: self.diffuse_references.clone(),
+            diffuse_field_model: self.diffuse_field_model.clone(),
+            diffuse_field_model_started: self.diffuse_field_model_started.clone(),
             front_ear_isolation: self.front_ear_isolation,
             cinema: self.cinema.clone(),
             room_profile: self.room_profile.clone(),
@@ -252,6 +314,10 @@ impl NativeHrtfSet {
             shared_clarity_enabled: false,
             shared_depth: None,
             diffuse_references: Default::default(),
+            diffuse_field_model: std::sync::Arc::new(std::sync::OnceLock::new()),
+            diffuse_field_model_started: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+                false,
+            )),
             front_ear_isolation: false,
             cinema: crate::cinema::Settings::default(),
             room_profile: None,
@@ -284,7 +350,9 @@ impl NativeHrtfSet {
     }
 
     #[cfg(test)]
-    pub(crate) fn shared_clarity_active(&self) -> bool { self.shared_clarity_enabled }
+    pub(crate) fn shared_clarity_active(&self) -> bool {
+        self.shared_clarity_enabled
+    }
 
     fn load_calibrated_policy(manifest_path: &Path, apply_clarity: bool) -> Result<Self, String> {
         let manifest: Manifest =
@@ -296,26 +364,36 @@ impl NativeHrtfSet {
             return Err("Measured response profile version missing or unsupported".into());
         }
         if let Some(version) = manifest.measured_response_version {
-            if !matches!(version,1 | 2 | 3)
-                || manifest.shared_depth_version != (version>=2).then_some(1)
-                || manifest.shared_clarity_version != (version==3).then_some(1)
+            if !matches!(version, 1 | 2 | 3)
+                || manifest.shared_depth_version != (version >= 2).then_some(1)
+                || manifest.shared_clarity_version != (version == 3).then_some(1)
                 || manifest.calibration_version.is_some()
                 || manifest.subject_id.as_deref() != Some("apple-public-hrtfhq")
-                || manifest.complete_subject != Some(true) || manifest.sample_rate != 48000
-                || !manifest.processing.calibrated || !manifest.processing.preserve_measurements
-                || manifest.processing.historical_interpolation || manifest.processing.mobile_direct_only
-                || manifest.processing.spatial_cues || manifest.processing.front_ear_isolation
+                || manifest.complete_subject != Some(true)
+                || manifest.sample_rate != 48000
+                || !manifest.processing.calibrated
+                || !manifest.processing.preserve_measurements
+                || manifest.processing.historical_interpolation
+                || manifest.processing.mobile_direct_only
+                || manifest.processing.spatial_cues
+                || manifest.processing.front_ear_isolation
                 || manifest.processing.historical_interpolation_mode.is_some()
             {
                 return Err("Measured response profile must preserve its calibrated transfer without KU100 processing".into());
             }
         }
-        if manifest.shared_clarity_version.is_some() && manifest.measured_response_version != Some(3) {
-            return Err(format!("{}: incompatible response family", crate::shared_clarity::PROFILE_MARKER));
+        if manifest.shared_clarity_version.is_some()
+            && manifest.measured_response_version != Some(3)
+        {
+            return Err(format!(
+                "{}: incompatible response family",
+                crate::shared_clarity::PROFILE_MARKER
+            ));
         }
         if !manifest.processing.spatial_cue_gain.is_finite()
             || manifest.processing.spatial_cue_gain <= 0.0
-            || manifest.processing.spatial_cue_gain > 1.0 {
+            || manifest.processing.spatial_cue_gain > 1.0
+        {
             return Err("spatialCueGain must be finite and in (0, 1]".into());
         }
         if manifest.processing.historical_interpolation
@@ -324,13 +402,23 @@ impl NativeHrtfSet {
                 || manifest.processing.mobile_direct_only
                 || manifest.subject_id.as_deref().is_some_and(|s| s != "ku100"))
         {
-            return Err("historical interpolation requires a calibrated v4/v5 non-mobile KU100 pack".into());
+            return Err(
+                "historical interpolation requires a calibrated v4/v5 non-mobile KU100 pack".into(),
+            );
         }
-        let waveform_interpolation = match manifest.processing.historical_interpolation_mode.as_deref() {
-            None | Some("spectral") => false,
-            Some("aligned-waveform" | "aligned-pairwise") if manifest.processing.historical_interpolation => true,
-            _ => return Err("Unsupported historicalInterpolationMode or missing historicalInterpolation".into()),
-        };
+        let waveform_interpolation =
+            match manifest.processing.historical_interpolation_mode.as_deref() {
+                None | Some("spectral") => false,
+                Some("aligned-waveform" | "aligned-pairwise")
+                    if manifest.processing.historical_interpolation =>
+                {
+                    true
+                }
+                _ => return Err(
+                    "Unsupported historicalInterpolationMode or missing historicalInterpolation"
+                        .into(),
+                ),
+            };
         let raw_ku100 = manifest.subject_id.as_deref() == Some("ku100")
             && manifest.calibration_version == Some(0)
             && !manifest.processing.calibrated
@@ -382,8 +470,11 @@ impl NativeHrtfSet {
             })
             .collect::<Result<Vec<_>, String>>()?;
         if manifest.measured_response_version.is_some()
-            && cache.iter().any(|ir| ir.dry.len() != 1024 || ir.wet != ir.dry
-                || ir.dry.iter().any(|sample| !sample.is_finite()))
+            && cache.iter().any(|ir| {
+                ir.dry.len() != 1024
+                    || ir.wet != ir.dry
+                    || ir.dry.iter().any(|sample| !sample.is_finite())
+            })
         {
             return Err("Invalid measured response samples".into());
         }
@@ -422,12 +513,16 @@ impl NativeHrtfSet {
         }
         .map(|name| {
             let parent = root.parent().ok_or("HRTF asset root has no parent")?;
-            Self::load_calibrated_policy(&parent.join(name).join("hrtf-set.json"), apply_clarity).map(Box::new)
+            Self::load_calibrated_policy(&parent.join(name).join("hrtf-set.json"), apply_clarity)
+                .map(Box::new)
         })
         .transpose()?;
         if let Some(companion) = &speaker_set {
             if companion.shared_clarity_enabled != shared_clarity_enabled {
-                return Err(format!("{}: dense/fallback policy mismatch", crate::shared_clarity::PROFILE_MARKER));
+                return Err(format!(
+                    "{}: dense/fallback policy mismatch",
+                    crate::shared_clarity::PROFILE_MARKER
+                ));
             }
         }
         // KU100 is a complete dummy-head measurement set, not an individual
@@ -440,20 +535,31 @@ impl NativeHrtfSet {
         // 61-point fallback until that provenance is added to the asset.
         let ku100_notch_guard = manifest.subject_id.as_deref() == Some("ku100")
             || (is_dense_ku100 && manifest.subject_id.is_none());
-        let mut directional_grid=crate::directional::Grid::new_with_notch_guard(&cache,ku100_notch_guard)
-            .with_historical_interpolation(&cache,manifest.processing.historical_interpolation);
+        let mut directional_grid =
+            crate::directional::Grid::new_with_notch_guard(&cache, ku100_notch_guard)
+                .with_historical_interpolation(
+                    &cache,
+                    manifest.processing.historical_interpolation,
+                );
         if manifest.measured_response_version.is_some()
-            || manifest.processing.historical_interpolation_mode.as_deref()==Some("aligned-pairwise") {
-            directional_grid=directional_grid.with_consistent_waveform_interpolation();
+            || manifest.processing.historical_interpolation_mode.as_deref()
+                == Some("aligned-pairwise")
+        {
+            directional_grid = directional_grid.with_consistent_waveform_interpolation();
         } else if waveform_interpolation {
-            directional_grid=directional_grid.with_aligned_waveform_interpolation();
+            directional_grid = directional_grid.with_aligned_waveform_interpolation();
         }
-        if let Some(file)=&manifest.triangle_support_file {
-            let relative=std::path::Path::new(file);
-            if relative.is_absolute() || relative.components().any(|c| !matches!(c,std::path::Component::Normal(_))) {
+        if let Some(file) = &manifest.triangle_support_file {
+            let relative = std::path::Path::new(file);
+            if relative.is_absolute()
+                || relative
+                    .components()
+                    .any(|c| !matches!(c, std::path::Component::Normal(_)))
+            {
                 return Err("Triangle support path must stay within asset directory".into());
             }
-            directional_grid=directional_grid.with_triangle_support(&root.join(relative),&cache)?;
+            directional_grid =
+                directional_grid.with_triangle_support(&root.join(relative), &cache)?;
         }
         Ok(Self {
             preparation_id: Self::next_preparation_id(),
@@ -465,12 +571,16 @@ impl NativeHrtfSet {
             spatial_cue_window: manifest.processing.spatial_cue_window,
             spatial_cue_motion: manifest.processing.spatial_cue_motion,
             spatial_cues_active: false,
-            shared_depth_enabled: manifest.shared_depth_version==Some(1),
-            shared_reference_enabled: manifest.shared_reference_version==Some(1),
+            shared_depth_enabled: manifest.shared_depth_version == Some(1),
+            shared_reference_enabled: manifest.shared_reference_version == Some(1),
             speaker_tap_floor: 0,
             shared_clarity_enabled,
             shared_depth: None,
             diffuse_references: Default::default(),
+            diffuse_field_model: std::sync::Arc::new(std::sync::OnceLock::new()),
+            diffuse_field_model_started: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+                false,
+            )),
             front_ear_isolation: manifest.processing.front_ear_isolation,
             cinema: crate::cinema::Settings::default(),
             room_profile: None,
@@ -521,11 +631,15 @@ impl NativeHrtfSet {
         if self.has_exact_measurement(azimuth, elevation) {
             return self.nearest(azimuth, elevation);
         }
-        if let Some(companion) = self.speaker_set.as_deref()
-            .filter(|set| set.has_exact_measurement(azimuth, elevation)) {
+        if let Some(companion) = self
+            .speaker_set
+            .as_deref()
+            .filter(|set| set.has_exact_measurement(azimuth, elevation))
+        {
             return companion.nearest(azimuth, elevation);
         }
-        let measured_lower = self.uses_shared_measured_response() && elevation < 0.0
+        let measured_lower = self.uses_shared_measured_response()
+            && elevation < 0.0
             && self.positions.iter().any(|p| p.elevation <= elevation);
         if (self.historical_interpolation && self.spatial_cues_active) || measured_lower {
             // Neither bank contains this physical speaker direction. A horizontal
@@ -535,15 +649,26 @@ impl NativeHrtfSet {
             // their existing priority. No KU100 response is added to HRTFHQ.
             // Bundled cues add their own separate residual, so no legacy wet IR
             // is replaced or synthesized by this dry-response interpolation.
-            let (mut left, right) = self.directional_grid.interpolate(&self.cache, azimuth, elevation);
+            let (mut left, right) =
+                self.directional_grid
+                    .interpolate(&self.cache, azimuth, elevation);
             left.extend_from_slice(&right);
             // A measured-only response has zero *residual*, represented by
             // room == dry. Zero room samples would instead subtract `wet`
             // times the direct HRIR in cinema::mix when the shared fixed
             // reflection bank is enabled (0.96 * dry at wet=0.04).
             // Keep the historical KU100 room/cue recipe unchanged.
-            let wet = if measured_lower { left.clone() } else { vec![0.0; left.len()] };
-            return Ok(StereoIr { azimuth, elevation, dry: left, wet });
+            let wet = if measured_lower {
+                left.clone()
+            } else {
+                vec![0.0; left.len()]
+            };
+            return Ok(StereoIr {
+                azimuth,
+                elevation,
+                dry: left,
+                wet,
+            });
         }
         self.speaker_set
             .as_deref()
@@ -597,7 +722,9 @@ impl NativeHrtfSet {
         let direct = base + 127;
         let direct = if self.covariance_extent && self.uses_shared_measured_response() {
             direct.max(crate::object_extent::TAPS)
-        } else { direct };
+        } else {
+            direct
+        };
         direct + calibration + self.output_max_delay() + 480
     }
     fn diffuse_reference(
@@ -708,22 +835,37 @@ impl NativeHrtfSet {
         amounts: [f32; crate::vbap::MAX_BUS_COUNT],
         length: usize,
     ) -> Result<(Vec<f32>, Vec<f32>), String> {
-        let mut pair = if self.covariance_extent && self.uses_shared_measured_response()
-            && self.sample_rate == 48000 && direction.perceptual_width
+        let mut pair = if self.covariance_extent
+            && self.uses_shared_measured_response()
+            && self.sample_rate == 48000
+            && direction.perceptual_width
             && (direction.width > 0.0 || direction.height > 0.0)
-            && direction.diffuse == 0.0 && !direction.horizontal_only
+            && direction.diffuse == 0.0
+            && !direction.horizontal_only
         {
             let prepared = crate::object_extent::prepare(direction, |p| {
-                let relative=crate::spatial::adm_to_spherical(crate::spatial::head_relative_adm(p,direction.head));
-                let (l,r)=self.directional_grid.interpolate(&self.cache,relative.azimuth as f64,relative.elevation as f64);
-                [l,r]
+                let relative = crate::spatial::adm_to_spherical(crate::spatial::head_relative_adm(
+                    p,
+                    direction.head,
+                ));
+                let (l, r) = self.directional_grid.interpolate(
+                    &self.cache,
+                    relative.azimuth as f64,
+                    relative.elevation as f64,
+                );
+                [l, r]
             });
             // Keep the previous native footprint outside causal FIR support.
             // This guard observes coefficients only, never programme samples.
             if prepared.discarded_fraction.is_finite() && prepared.discarded_fraction <= 0.01 {
-                let [l,r]=prepared.pair;(l,r)
-            } else { self.directional_grid.footprint(&self.cache,direction) }
-        } else { self.directional_grid.footprint(&self.cache, direction) };
+                let [l, r] = prepared.pair;
+                (l, r)
+            } else {
+                self.directional_grid.footprint(&self.cache, direction)
+            }
+        } else {
+            self.directional_grid.footprint(&self.cache, direction)
+        };
         let mut output = (vec![0.0; length], vec![0.0; length]);
         let norm = gains.iter().map(|g| g * g).sum::<f32>().sqrt();
         if norm < 1e-8 {
@@ -733,7 +875,7 @@ impl NativeHrtfSet {
             // Interpolate the old calibration at measured directions instead
             // of changing its reference whenever the speaker triangulation
             // selects another diagonal. No source/PCM gain controller is used.
-            let old_energy=self.diffuse_reference(direction,layout)?;
+            let old_energy = self.diffuse_reference(direction, layout)?;
             let new_energy: f64 = pair
                 .0
                 .iter()
@@ -751,10 +893,21 @@ impl NativeHrtfSet {
         }
         if self.front_ear_isolation {
             let relative = crate::spatial::adm_to_spherical(crate::spatial::head_relative_adm(
-                direction.position, direction.head));
-            let extent = direction.width.max(direction.height).max(direction.depth).max(direction.diffuse);
-            crate::front_ear::apply(&mut pair.0, &mut pair.1,
-                relative.azimuth as f64, relative.elevation as f64, 1.0 - extent.clamp(0.0, 1.0));
+                direction.position,
+                direction.head,
+            ));
+            let extent = direction
+                .width
+                .max(direction.height)
+                .max(direction.depth)
+                .max(direction.diffuse);
+            crate::front_ear::apply(
+                &mut pair.0,
+                &mut pair.1,
+                relative.azimuth as f64,
+                relative.elevation as f64,
+                1.0 - extent.clamp(0.0, 1.0),
+            );
         }
         // With no per-speaker processing all routes use the same dry pair.
         // Sum their scalar weights once instead of allocating/filtering a copy
@@ -858,7 +1011,8 @@ impl NativeHrtfSet {
     /// Fixed, explicitly opted-in short spatial cues are separate from user room
     /// simulation. Raw mobile HRIR/wet files remain pure direct/zero respectively.
     pub fn configure_spatial_cues(&mut self, layout: crate::vbap::LayoutId) -> Result<(), String> {
-        let reference = crate::directional::Direction { perceptual_width: false,
+        let reference = crate::directional::Direction {
+            perceptual_width: false,
             position: [0., 1., 0.],
             head: None,
             width: 0.,
@@ -869,7 +1023,8 @@ impl NativeHrtfSet {
         };
         self.diffuse_reference(reference, layout)?;
         self.diffuse_reference(
-            crate::directional::Direction { perceptual_width: false,
+            crate::directional::Direction {
+                perceptual_width: false,
                 horizontal_only: true,
                 ..reference
             },
@@ -883,7 +1038,11 @@ impl NativeHrtfSet {
             && !self.cinema.monitor.enabled
             && self.room_profile.is_none()
         {
-            if self.shared_reference_enabled {crate::shared_depth::merged_bank(layout)?} else {crate::shared_depth::bank(layout)?}
+            if self.shared_reference_enabled {
+                crate::shared_depth::merged_bank(layout)?
+            } else {
+                crate::shared_depth::bank(layout)?
+            }
         } else {
             None
         };
@@ -914,7 +1073,9 @@ impl NativeHrtfSet {
     }
 
     pub fn set_spatial_cue_gain(&mut self, gain: f32) -> Result<(), String> {
-        if !gain.is_finite() || gain <= 0.0 || gain > 1.0 { return Err("invalid spatial cue gain".into()); }
+        if !gain.is_finite() || gain <= 0.0 || gain > 1.0 {
+            return Err("invalid spatial cue gain".into());
+        }
         self.spatial_cue_gain = gain;
         self.preparation_id = Self::next_preparation_id();
         self.speaker_prepared.clear();
@@ -922,7 +1083,9 @@ impl NativeHrtfSet {
         Ok(())
     }
 
-    pub fn spatial_cues_active(&self) -> bool { self.spatial_cues_active || self.shared_depth.is_some() }
+    pub fn spatial_cues_active(&self) -> bool {
+        self.spatial_cues_active || self.shared_depth.is_some()
+    }
 
     pub(crate) fn uses_shared_measured_response(&self) -> bool {
         self.subject_id.as_deref() == Some("apple-public-hrtfhq")
@@ -930,15 +1093,23 @@ impl NativeHrtfSet {
 
     #[cfg(test)]
     pub(crate) fn diagnostic_legacy_extent(&self) -> Self {
-        let mut set=self.clone();set.covariance_extent=false;
-        set.preparation_id=Self::next_preparation_id();set.speaker_prepared.clear();set.prepared.clear();set
+        let mut set = self.clone();
+        set.covariance_extent = false;
+        set.preparation_id = Self::next_preparation_id();
+        set.speaker_prepared.clear();
+        set.prepared.clear();
+        set
     }
-
 
     #[cfg(test)]
     pub(crate) fn diagnostic_without_shared_depth(&self) -> Self {
-        let mut set=self.clone();set.shared_depth_enabled=false;set.shared_depth=None;
-        set.preparation_id=Self::next_preparation_id();set.speaker_prepared.clear();set.prepared.clear();set
+        let mut set = self.clone();
+        set.shared_depth_enabled = false;
+        set.shared_depth = None;
+        set.preparation_id = Self::next_preparation_id();
+        set.speaker_prepared.clear();
+        set.prepared.clear();
+        set
     }
 
     #[cfg(test)]
@@ -961,20 +1132,26 @@ impl NativeHrtfSet {
         set.prepared.clear();
         set
     }
-    #[cfg(any(test,feature="pcm-diagnostic"))]
-    pub(crate) fn diagnostic_linear_triangle_search(&self)->Self {
-        let mut set=self.clone();set.directional_grid=set.directional_grid.with_linear_triangle_control();
-        set.preparation_id=Self::next_preparation_id();set.speaker_prepared.clear();set.prepared.clear();set
+    #[cfg(any(test, feature = "pcm-diagnostic"))]
+    pub(crate) fn diagnostic_linear_triangle_search(&self) -> Self {
+        let mut set = self.clone();
+        set.directional_grid = set.directional_grid.with_linear_triangle_control();
+        set.preparation_id = Self::next_preparation_id();
+        set.speaker_prepared.clear();
+        set.prepared.clear();
+        set
     }
-
 
     pub(crate) fn attenuate_moving_spatial_cues(&self) -> bool {
         self.spatial_cue_motion == SpatialCueMotion::Attenuated
     }
 
-
     pub(crate) fn effective_wet(&self, requested: f32) -> f32 {
-        if self.spatial_cues_active() { 0.04 } else { requested }
+        if self.spatial_cues_active() {
+            0.04
+        } else {
+            requested
+        }
     }
 
     fn room_alignment_active(&self, layout: &str) -> bool {
@@ -1010,7 +1187,9 @@ impl NativeHrtfSet {
         }
     }
 
-    pub(crate) fn reserve_speaker_taps(&mut self, taps: usize) { self.speaker_tap_floor = self.speaker_tap_floor.max(taps); }
+    pub(crate) fn reserve_speaker_taps(&mut self, taps: usize) {
+        self.speaker_tap_floor = self.speaker_tap_floor.max(taps);
+    }
     pub fn speaker_filter_len(&self) -> usize {
         if self.mobile_direct_only && !self.spatial_cues_active {
             return self
@@ -1034,7 +1213,9 @@ impl NativeHrtfSet {
             );
         let monitor_delay = self.output_max_delay();
         if !self.cinema.enabled {
-            return (base + monitor_delay).max(self.shared_depth.as_ref().map_or(0,|bank|bank.max_taps())).max(self.speaker_tap_floor);
+            return (base + monitor_delay)
+                .max(self.shared_depth.as_ref().map_or(0, |bank| bank.max_taps()))
+                .max(self.speaker_tap_floor);
         }
         let room = self.room_profile.as_ref().map_or(0, |p| {
             p.speakers
@@ -1070,7 +1251,8 @@ impl NativeHrtfSet {
                         .as_ref()
                         .and_then(|v| v.get("sourceModel"))
                         .and_then(|v| v.as_str())
-                        == Some("ideal-omnidirectional") || crate::reference_room::is_profile(p)
+                        == Some("ideal-omnidirectional")
+                    || crate::reference_room::is_profile(p)
             });
         let length = if preserve_direct {
             base + room
@@ -1120,7 +1302,8 @@ impl NativeHrtfSet {
                     .as_ref()
                     .and_then(|v| v.get("sourceModel"))
                     .and_then(|v| v.as_str())
-                    == Some("ideal-omnidirectional") || crate::reference_room::is_profile(profile);
+                    == Some("ideal-omnidirectional")
+                || crate::reference_room::is_profile(profile);
             if self.spatial_cues_active
                 || simulated_room
                 || self
@@ -1137,11 +1320,17 @@ impl NativeHrtfSet {
                     // direct response. Keep only their residual: bed channels
                     // must use the same current interpolator as direct objects,
                     // including later notch-guard fixes.
-                    let (left, right) = self.directional_grid
-                        .interpolate(&self.cache, azimuth, elevation);
+                    let (left, right) =
+                        self.directional_grid
+                            .interpolate(&self.cache, azimuth, elevation);
                     let mut dry = left;
                     dry.extend_from_slice(&right);
-                    StereoIr { azimuth, elevation, dry, wet: vec![] }
+                    StereoIr {
+                        azimuth,
+                        elevation,
+                        dry,
+                        wet: vec![],
+                    }
                 } else if simulated_room {
                     self.speaker_ir(azimuth, elevation)?
                 } else {
@@ -1155,7 +1344,11 @@ impl NativeHrtfSet {
                     v.iter()
                         .enumerate()
                         .fold((0, 0.0_f32), |best, (i, x)| {
-                            if x.abs() > best.1 { (i, x.abs()) } else { best }
+                            if x.abs() > best.1 {
+                                (i, x.abs())
+                            } else {
+                                best
+                            }
                         })
                         .0
                 };
@@ -1189,7 +1382,11 @@ impl NativeHrtfSet {
                         if target >= 0 && (target as usize) < length {
                             // One common scalar affects the separate spatial residual only.
                             // Direct HRIR, interaural ratio and arrival timing are unchanged.
-                            let cue_gain = if self.spatial_cues_active { self.spatial_cue_gain } else { 1.0 };
+                            let cue_gain = if self.spatial_cues_active {
+                                self.spatial_cue_gain
+                            } else {
+                                1.0
+                            };
                             out[target as usize] += (r - d) * residual_gain * cue_gain;
                         }
                     }
@@ -1234,8 +1431,12 @@ impl NativeHrtfSet {
             // must also suppress the integrated shared bank while retaining
             // that bank's shape, active route and preparation contract.
             #[cfg(any(test, feature = "pcm-diagnostic"))]
-            if self.spatial_cue_gain == 0.0 { return Ok((left, right)); }
-            if let Some(bank)=&self.shared_depth { bank.add(name,layout,&mut left,&mut right)?; }
+            if self.spatial_cue_gain == 0.0 {
+                return Ok((left, right));
+            }
+            if let Some(bank) = &self.shared_depth {
+                bank.add(name, layout, &mut left, &mut right)?;
+            }
         }
         Ok((left, right))
     }
@@ -1515,169 +1716,310 @@ fn read_packed_f32(path: &Path) -> Result<Vec<f32>, String> {
 #[cfg(test)]
 mod raw_tests {
     #[test]
+    fn direction_model_is_prepared_only_when_the_feature_requests_it() {
+        let set = NativeHrtfSet::synthetic(24, 96, 768).unwrap();
+        assert!(!set.diffuse_field_model_ready());
+        assert!(set.diffuse_field_model().is_none());
+        assert!(set.prepare_diffuse_field_model_for_test().is_some());
+        assert!(set.diffuse_field_model_ready());
+    }
+
+    #[test]
     fn missing_speaker_anchor_uses_selected_geometry_without_losing_exact_anchors() {
-        let make_ir=|azimuth,elevation,peak:usize| {
-            let mut dry=vec![0.0;128];dry[peak]=1.0;dry[64+peak+2]=0.7;
-            StereoIr {azimuth,elevation,dry,wet:vec![0.0;128]}
+        let make_ir = |azimuth, elevation, peak: usize| {
+            let mut dry = vec![0.0; 128];
+            dry[peak] = 1.0;
+            dry[64 + peak + 2] = 0.7;
+            StereoIr {
+                azimuth,
+                elevation,
+                dry,
+                wet: vec![0.0; 128],
+            }
         };
-        let make_set=|irs:Vec<StereoIr>| {
-            let mut set=NativeHrtfSet::synthetic(irs.len(),64,0).unwrap();
-            set.positions=std::sync::Arc::new(irs.iter().map(|ir|Position {
-                azimuth:ir.azimuth,elevation:ir.elevation,dry:String::new(),wet:String::new()}).collect());
-            set.directional_grid=crate::directional::Grid::new(&irs)
-                .with_historical_interpolation(&irs,true).with_aligned_waveform_interpolation();
-            set.cache=std::sync::Arc::new(irs);
-            set.historical_interpolation=true;set.spatial_cues_active=true;set
+        let make_set = |irs: Vec<StereoIr>| {
+            let mut set = NativeHrtfSet::synthetic(irs.len(), 64, 0).unwrap();
+            set.positions = std::sync::Arc::new(
+                irs.iter()
+                    .map(|ir| Position {
+                        azimuth: ir.azimuth,
+                        elevation: ir.elevation,
+                        dry: String::new(),
+                        wet: String::new(),
+                    })
+                    .collect(),
+            );
+            set.directional_grid = crate::directional::Grid::new(&irs)
+                .with_historical_interpolation(&irs, true)
+                .with_aligned_waveform_interpolation();
+            set.cache = std::sync::Arc::new(irs);
+            set.historical_interpolation = true;
+            set.spatial_cues_active = true;
+            set
         };
-        let mut selected=make_set(vec![make_ir(30.0,-30.0,12),make_ir(30.0,0.0,20),
-            make_ir(-30.0,-30.0,14),make_ir(-30.0,0.0,22)]);
-        let companion=make_set(vec![make_ir(30.0,0.0,25),make_ir(45.0,45.0,30)]);
-        let exact_primary=selected.cache[1].dry.clone();let exact_companion=companion.cache[1].dry.clone();
-        let old_horizontal=companion.cache[0].dry.clone();
-        selected.speaker_set=Some(Box::new(companion));
-        assert_eq!(selected.speaker_ir(30.0,0.0).unwrap().dry,exact_primary);
-        assert_eq!(selected.speaker_ir(45.0,45.0).unwrap().dry,exact_companion);
-        let lower=selected.speaker_ir(30.0,-20.0).unwrap();
-        assert_eq!(lower.elevation,-20.0,"a below-ear virtual speaker must not silently become horizontal");
-        let (left,right)=selected.directional_grid.interpolate(&selected.cache,30.0,-20.0);
-        assert_eq!(lower.dry,[left,right].concat());
-        assert_ne!(lower.dry,old_horizontal);
+        let mut selected = make_set(vec![
+            make_ir(30.0, -30.0, 12),
+            make_ir(30.0, 0.0, 20),
+            make_ir(-30.0, -30.0, 14),
+            make_ir(-30.0, 0.0, 22),
+        ]);
+        let companion = make_set(vec![make_ir(30.0, 0.0, 25), make_ir(45.0, 45.0, 30)]);
+        let exact_primary = selected.cache[1].dry.clone();
+        let exact_companion = companion.cache[1].dry.clone();
+        let old_horizontal = companion.cache[0].dry.clone();
+        selected.speaker_set = Some(Box::new(companion));
+        assert_eq!(selected.speaker_ir(30.0, 0.0).unwrap().dry, exact_primary);
+        assert_eq!(
+            selected.speaker_ir(45.0, 45.0).unwrap().dry,
+            exact_companion
+        );
+        let lower = selected.speaker_ir(30.0, -20.0).unwrap();
+        assert_eq!(
+            lower.elevation, -20.0,
+            "a below-ear virtual speaker must not silently become horizontal"
+        );
+        let (left, right) = selected
+            .directional_grid
+            .interpolate(&selected.cache, 30.0, -20.0);
+        assert_eq!(lower.dry, [left, right].concat());
+        assert_ne!(lower.dry, old_horizontal);
         // User room/legacy wet semantics are outside this bundled-cue correction.
-        selected.spatial_cues_active=false;
-        assert_eq!(selected.speaker_ir(30.0,-20.0).unwrap().dry,old_horizontal);
+        selected.spatial_cues_active = false;
+        assert_eq!(
+            selected.speaker_ir(30.0, -20.0).unwrap().dry,
+            old_horizontal
+        );
     }
     #[test]
     fn manifest_motion_policy_defaults_and_survives_layout_and_snapshot() {
-        let source=Path::new(env!("CARGO_MANIFEST_DIR")).join("../mobile/assets/hrtf-restored/hrtf-dense");
-        let mut manifest:serde_json::Value=serde_json::from_slice(&std::fs::read(source.join("hrtf-set.json")).unwrap()).unwrap();
+        let source =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../mobile/assets/hrtf-restored/hrtf-dense");
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(source.join("hrtf-set.json")).unwrap()).unwrap();
         for p in manifest["positions"].as_array_mut().unwrap() {
-            for key in ["dry","wet"] { p[key]=serde_json::json!(source.join(p[key].as_str().unwrap()).to_str().unwrap()); }
+            for key in ["dry", "wet"] {
+                p[key] = serde_json::json!(source.join(p[key].as_str().unwrap()).to_str().unwrap());
+            }
         }
-        let root=std::env::temp_dir().join(format!("sda-cue-motion-{}",std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();let path=root.join("hrtf-set.json");
-        manifest["processing"].as_object_mut().unwrap().remove("spatialCueMotion");
-        std::fs::write(&path,manifest.to_string()).unwrap();
-        let baseline=NativeHrtfSet::load_calibrated(&path).unwrap();
+        let root = std::env::temp_dir().join(format!("sda-cue-motion-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("hrtf-set.json");
+        manifest["processing"]
+            .as_object_mut()
+            .unwrap()
+            .remove("spatialCueMotion");
+        std::fs::write(&path, manifest.to_string()).unwrap();
+        let baseline = NativeHrtfSet::load_calibrated(&path).unwrap();
         assert!(baseline.attenuate_moving_spatial_cues());
-        manifest["processing"]["spatialCueMotion"]=serde_json::json!("continuous");
-        std::fs::write(&path,manifest.to_string()).unwrap();
-        let mut candidate=NativeHrtfSet::load_calibrated(&path).unwrap();
+        manifest["processing"]["spatialCueMotion"] = serde_json::json!("continuous");
+        std::fs::write(&path, manifest.to_string()).unwrap();
+        let mut candidate = NativeHrtfSet::load_calibrated(&path).unwrap();
         assert!(!candidate.attenuate_moving_spatial_cues());
-        for layout in [crate::vbap::LayoutId::Dolby7_1_4,crate::vbap::LayoutId::Sony360Ra13] {
+        for layout in [
+            crate::vbap::LayoutId::Dolby7_1_4,
+            crate::vbap::LayoutId::Sony360Ra13,
+        ] {
             candidate.configure_spatial_cues(layout).unwrap();
             assert!(candidate.spatial_cues_active());
             assert!(!candidate.clone().attenuate_moving_spatial_cues());
-            assert!(!candidate.preparation_snapshot().attenuate_moving_spatial_cues());
+            assert!(!candidate
+                .preparation_snapshot()
+                .attenuate_moving_spatial_cues());
             candidate.set_spatial_cue_gain(0.5).unwrap();
             assert!(!candidate.attenuate_moving_spatial_cues());
         }
-        for value in [serde_json::json!("automatic"),serde_json::json!(true),serde_json::Value::Null] {
-            manifest["processing"]["spatialCueMotion"]=value;
-            std::fs::write(&path,manifest.to_string()).unwrap();
+        for value in [
+            serde_json::json!("automatic"),
+            serde_json::json!(true),
+            serde_json::Value::Null,
+        ] {
+            manifest["processing"]["spatialCueMotion"] = value;
+            std::fs::write(&path, manifest.to_string()).unwrap();
             assert!(NativeHrtfSet::load_calibrated(&path).is_err());
         }
-        std::fs::remove_file(&path).unwrap();std::fs::remove_dir(root).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(root).unwrap();
     }
     #[test]
     fn manifest_cue_window_survives_snapshot_layout_and_gain_updates() {
         use crate::spatial_cues::CueWindow;
-        let source=Path::new(env!("CARGO_MANIFEST_DIR")).join("../mobile/assets/hrtf-restored/hrtf-dense");
-        let mut manifest:serde_json::Value=serde_json::from_slice(&std::fs::read(source.join("hrtf-set.json")).unwrap()).unwrap();
+        let source =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../mobile/assets/hrtf-restored/hrtf-dense");
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(source.join("hrtf-set.json")).unwrap()).unwrap();
         for p in manifest["positions"].as_array_mut().unwrap() {
-            for key in ["dry","wet"] {p[key]=serde_json::json!(source.join(p[key].as_str().unwrap()).to_str().unwrap());}
+            for key in ["dry", "wet"] {
+                p[key] = serde_json::json!(source.join(p[key].as_str().unwrap()).to_str().unwrap());
+            }
         }
-        let root=std::env::temp_dir().join(format!("sda-cue-window-{}",std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();let path=root.join("hrtf-set.json");
-        std::fs::write(&path,manifest.to_string()).unwrap();
-        let mut short=NativeHrtfSet::load_calibrated(&path).unwrap();
-        assert_eq!(short.spatial_cue_window,CueWindow::Short35);
-        manifest["processing"]["spatialCueWindow"]=serde_json::json!("extended80");
-        std::fs::write(&path,manifest.to_string()).unwrap();
-        let mut long=NativeHrtfSet::load_calibrated(&path).unwrap();
-        assert_eq!(long.spatial_cue_window,CueWindow::Extended80);
-        for layout in [crate::vbap::LayoutId::Dolby7_1_4,crate::vbap::LayoutId::Sony360Ra13,crate::vbap::LayoutId::Dolby7_1_4] {
-            short.configure_spatial_cues(layout).unwrap();long.configure_spatial_cues(layout).unwrap();
-            assert_eq!(long.mixed_speaker("Center",layout.as_str(),0.0,0.0,0.0).unwrap(),
-                short.mixed_speaker("Center",layout.as_str(),0.0,0.0,0.0).unwrap());
-            assert_ne!(long.mixed_speaker("Center",layout.as_str(),0.0,0.0,0.04).unwrap(),
-                short.mixed_speaker("Center",layout.as_str(),0.0,0.0,0.04).unwrap());
-            let snap=long.preparation_snapshot();assert_eq!(snap.spatial_cue_window,CueWindow::Extended80);
-            assert!(std::sync::Arc::ptr_eq(long.room_profile.as_ref().unwrap(),snap.room_profile.as_ref().unwrap()));
-            long.set_spatial_cue_gain(0.4).unwrap();short.set_spatial_cue_gain(0.4).unwrap();
-            assert_eq!(long.spatial_cue_window,CueWindow::Extended80);
+        let root = std::env::temp_dir().join(format!("sda-cue-window-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("hrtf-set.json");
+        std::fs::write(&path, manifest.to_string()).unwrap();
+        let mut short = NativeHrtfSet::load_calibrated(&path).unwrap();
+        assert_eq!(short.spatial_cue_window, CueWindow::Short35);
+        manifest["processing"]["spatialCueWindow"] = serde_json::json!("extended80");
+        std::fs::write(&path, manifest.to_string()).unwrap();
+        let mut long = NativeHrtfSet::load_calibrated(&path).unwrap();
+        assert_eq!(long.spatial_cue_window, CueWindow::Extended80);
+        for layout in [
+            crate::vbap::LayoutId::Dolby7_1_4,
+            crate::vbap::LayoutId::Sony360Ra13,
+            crate::vbap::LayoutId::Dolby7_1_4,
+        ] {
+            short.configure_spatial_cues(layout).unwrap();
+            long.configure_spatial_cues(layout).unwrap();
+            assert_eq!(
+                long.mixed_speaker("Center", layout.as_str(), 0.0, 0.0, 0.0)
+                    .unwrap(),
+                short
+                    .mixed_speaker("Center", layout.as_str(), 0.0, 0.0, 0.0)
+                    .unwrap()
+            );
+            assert_ne!(
+                long.mixed_speaker("Center", layout.as_str(), 0.0, 0.0, 0.04)
+                    .unwrap(),
+                short
+                    .mixed_speaker("Center", layout.as_str(), 0.0, 0.0, 0.04)
+                    .unwrap()
+            );
+            let snap = long.preparation_snapshot();
+            assert_eq!(snap.spatial_cue_window, CueWindow::Extended80);
+            assert!(std::sync::Arc::ptr_eq(
+                long.room_profile.as_ref().unwrap(),
+                snap.room_profile.as_ref().unwrap()
+            ));
+            long.set_spatial_cue_gain(0.4).unwrap();
+            short.set_spatial_cue_gain(0.4).unwrap();
+            assert_eq!(long.spatial_cue_window, CueWindow::Extended80);
         }
-        manifest["processing"]["spatialCueWindow"]=serde_json::json!("unknown");
-        std::fs::write(&path,manifest.to_string()).unwrap();
+        manifest["processing"]["spatialCueWindow"] = serde_json::json!("unknown");
+        std::fs::write(&path, manifest.to_string()).unwrap();
         assert!(NativeHrtfSet::load_calibrated(&path).is_err());
-        std::fs::remove_file(path).unwrap();std::fs::remove_dir(root).unwrap();
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(root).unwrap();
     }
     #[test]
     fn manifest_interpolation_mode_matches_waveform_and_survives_snapshot() {
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../mobile/ios-experiments/fullheight-combined/hrtf-dense");
-        let mut manifest: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(source.join("hrtf-set.json")).unwrap()).unwrap();
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(source.join("hrtf-set.json")).unwrap()).unwrap();
         // Only fixture transport changes; waveform and triangle assets unchanged.
         for p in manifest["positions"].as_array_mut().unwrap() {
             for key in ["dry", "wet"] {
                 p[key] = serde_json::json!(source.join(p[key].as_str().unwrap()).to_str().unwrap());
             }
         }
-        let root = std::env::temp_dir().join(format!("sda-interpolator-{}",std::process::id()));
+        let root = std::env::temp_dir().join(format!("sda-interpolator-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
-        std::fs::copy(source.join("triangle-grid.json"),root.join("triangle-grid.json")).unwrap();
+        std::fs::copy(
+            source.join("triangle-grid.json"),
+            root.join("triangle-grid.json"),
+        )
+        .unwrap();
         let path = root.join("hrtf-set.json");
-        manifest["processing"]["historicalInterpolationMode"] = serde_json::json!("aligned-waveform");
-        std::fs::write(&path,manifest.to_string()).unwrap();
+        manifest["processing"]["historicalInterpolationMode"] =
+            serde_json::json!("aligned-waveform");
+        std::fs::write(&path, manifest.to_string()).unwrap();
         let set = NativeHrtfSet::load_calibrated(&path).unwrap();
-        let expected = crate::directional::Grid::new_with_notch_guard(&set.cache,true)
-            .with_historical_interpolation(&set.cache,true)
+        let expected = crate::directional::Grid::new_with_notch_guard(&set.cache, true)
+            .with_historical_interpolation(&set.cache, true)
             .with_aligned_waveform_interpolation()
-            .with_triangle_support(&root.join("triangle-grid.json"), &set.cache).unwrap();
+            .with_triangle_support(&root.join("triangle-grid.json"), &set.cache)
+            .unwrap();
         let snapshot = set.preparation_snapshot();
-        for (az,el) in [(0.0,0.0),(17.0,11.0),(-17.0,11.0),(135.0,-45.0),(0.0,90.0)] {
-            let pair = set.directional_grid.interpolate(&set.cache,az,el);
-            assert_eq!(pair,expected.interpolate(&set.cache,az,el));
-            assert_eq!(pair,snapshot.directional_grid.interpolate(&snapshot.cache,az,el));
-            assert!(pair.0.iter().chain(&pair.1).all(|v|v.is_finite()));
+        for (az, el) in [
+            (0.0, 0.0),
+            (17.0, 11.0),
+            (-17.0, 11.0),
+            (135.0, -45.0),
+            (0.0, 90.0),
+        ] {
+            let pair = set.directional_grid.interpolate(&set.cache, az, el);
+            assert_eq!(pair, expected.interpolate(&set.cache, az, el));
+            assert_eq!(
+                pair,
+                snapshot
+                    .directional_grid
+                    .interpolate(&snapshot.cache, az, el)
+            );
+            assert!(pair.0.iter().chain(&pair.1).all(|v| v.is_finite()));
         }
-        manifest["processing"]["historicalInterpolationMode"]=serde_json::json!("aligned-pairwise");
-        std::fs::write(&path,manifest.to_string()).unwrap();
-        let mut consistent=NativeHrtfSet::load_calibrated(&path).unwrap();
-        let expected=crate::directional::Grid::new_with_notch_guard(&consistent.cache,true)
-            .with_historical_interpolation(&consistent.cache,true)
+        manifest["processing"]["historicalInterpolationMode"] =
+            serde_json::json!("aligned-pairwise");
+        std::fs::write(&path, manifest.to_string()).unwrap();
+        let mut consistent = NativeHrtfSet::load_calibrated(&path).unwrap();
+        let expected = crate::directional::Grid::new_with_notch_guard(&consistent.cache, true)
+            .with_historical_interpolation(&consistent.cache, true)
             .with_consistent_waveform_interpolation()
-            .with_triangle_support(&root.join("triangle-grid.json"),&consistent.cache).unwrap();
-        for layout in [crate::vbap::LayoutId::Dolby7_1_4,crate::vbap::LayoutId::Sony360Ra13] {
+            .with_triangle_support(&root.join("triangle-grid.json"), &consistent.cache)
+            .unwrap();
+        for layout in [
+            crate::vbap::LayoutId::Dolby7_1_4,
+            crate::vbap::LayoutId::Sony360Ra13,
+        ] {
             consistent.configure_spatial_cues(layout).unwrap();
             consistent.set_spatial_cue_gain(0.4).unwrap();
-            let snapshot=consistent.preparation_snapshot();
-            for (az,el) in [(0.0,0.0),(17.0,11.0),(-17.0,11.0),(-125.0,8.0),(135.0,-45.0),(0.0,90.0)] {
-                let pair=consistent.directional_grid.interpolate(&consistent.cache,az,el);
-                assert_eq!(pair,expected.interpolate(&consistent.cache,az,el));
-                assert_eq!(pair,snapshot.directional_grid.interpolate(&snapshot.cache,az,el));
-                assert!(pair.0.iter().chain(&pair.1).all(|v|v.is_finite()));
+            let snapshot = consistent.preparation_snapshot();
+            for (az, el) in [
+                (0.0, 0.0),
+                (17.0, 11.0),
+                (-17.0, 11.0),
+                (-125.0, 8.0),
+                (135.0, -45.0),
+                (0.0, 90.0),
+            ] {
+                let pair = consistent
+                    .directional_grid
+                    .interpolate(&consistent.cache, az, el);
+                assert_eq!(pair, expected.interpolate(&consistent.cache, az, el));
+                assert_eq!(
+                    pair,
+                    snapshot
+                        .directional_grid
+                        .interpolate(&snapshot.cache, az, el)
+                );
+                assert!(pair.0.iter().chain(&pair.1).all(|v| v.is_finite()));
             }
         }
-        assert_ne!(consistent.directional_grid.interpolate(&consistent.cache,17.0,11.0),
-            set.directional_grid.interpolate(&set.cache,17.0,11.0));
-        manifest["processing"]["historicalInterpolation"]=serde_json::json!(false);
-        std::fs::write(&path,manifest.to_string()).unwrap();
-        assert!(NativeHrtfSet::load_calibrated(&path).unwrap_err().contains("historicalInterpolationMode"));
-        manifest["processing"]["historicalInterpolation"]=serde_json::json!(true);
+        assert_ne!(
+            consistent
+                .directional_grid
+                .interpolate(&consistent.cache, 17.0, 11.0),
+            set.directional_grid.interpolate(&set.cache, 17.0, 11.0)
+        );
+        manifest["processing"]["historicalInterpolation"] = serde_json::json!(false);
+        std::fs::write(&path, manifest.to_string()).unwrap();
+        assert!(NativeHrtfSet::load_calibrated(&path)
+            .unwrap_err()
+            .contains("historicalInterpolationMode"));
+        manifest["processing"]["historicalInterpolation"] = serde_json::json!(true);
         manifest["processing"]["historicalInterpolationMode"] = serde_json::json!("typo");
-        std::fs::write(&path,manifest.to_string()).unwrap();
-        assert!(NativeHrtfSet::load_calibrated(&path).unwrap_err().contains("historicalInterpolationMode"));
+        std::fs::write(&path, manifest.to_string()).unwrap();
+        assert!(NativeHrtfSet::load_calibrated(&path)
+            .unwrap_err()
+            .contains("historicalInterpolationMode"));
         // Missing mode remains the released spectral default, not this candidate.
-        manifest["processing"].as_object_mut().unwrap().remove("historicalInterpolationMode");
-        std::fs::write(&path,manifest.to_string()).unwrap();
+        manifest["processing"]
+            .as_object_mut()
+            .unwrap()
+            .remove("historicalInterpolationMode");
+        std::fs::write(&path, manifest.to_string()).unwrap();
         let baseline = NativeHrtfSet::load_calibrated(&path).unwrap();
         manifest["processing"]["historicalInterpolationMode"] = serde_json::json!("spectral");
-        std::fs::write(&path,manifest.to_string()).unwrap();
+        std::fs::write(&path, manifest.to_string()).unwrap();
         let explicit = NativeHrtfSet::load_calibrated(&path).unwrap();
-        let a = baseline.directional_grid.interpolate(&baseline.cache,17.0,11.0);
-        assert_eq!(a,explicit.directional_grid.interpolate(&explicit.cache,17.0,11.0));
-        assert_ne!(a,set.directional_grid.interpolate(&set.cache,17.0,11.0));
+        let a = baseline
+            .directional_grid
+            .interpolate(&baseline.cache, 17.0, 11.0);
+        assert_eq!(
+            a,
+            explicit
+                .directional_grid
+                .interpolate(&explicit.cache, 17.0, 11.0)
+        );
+        assert_ne!(a, set.directional_grid.interpolate(&set.cache, 17.0, 11.0));
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_file(root.join("triangle-grid.json")).unwrap();
         std::fs::remove_dir(&root).unwrap();
@@ -1688,25 +2030,50 @@ mod raw_tests {
             .join("../web/public/hrtf-dense/hrtf-set.json");
         let mut set = NativeHrtfSet::load_calibrated(&path).unwrap();
         let solver = crate::vbap::VbapSolver::with_layout(crate::vbap::LayoutId::Dolby7_1_4);
-        let mut settings = crate::cinema::Settings { enabled: true, direct_db: -1.5, ..Default::default() };
-        settings.speakers.insert("FrontLeft".into(), crate::cinema::SpeakerCalibration {
-            gain_db: -2.0, delay_ms: 0.2, low_db: 1.0, high_db: -1.0,
-        });
+        let mut settings = crate::cinema::Settings {
+            enabled: true,
+            direct_db: -1.5,
+            ..Default::default()
+        };
+        settings.speakers.insert(
+            "FrontLeft".into(),
+            crate::cinema::SpeakerCalibration {
+                gain_db: -2.0,
+                delay_ms: 0.2,
+                low_db: 1.0,
+                high_db: -1.0,
+            },
+        );
         set.configure_cinema(settings, None);
         let snapshot = set.preparation_snapshot();
         assert!(std::sync::Arc::ptr_eq(&set.cache, &snapshot.cache));
         assert!(std::sync::Arc::ptr_eq(&set.positions, &snapshot.positions));
-        assert!(std::sync::Arc::ptr_eq(&snapshot, &set.preparation_snapshot()));
+        assert!(std::sync::Arc::ptr_eq(
+            &snapshot,
+            &set.preparation_snapshot()
+        ));
         assert!(snapshot.prepared.is_empty() && snapshot.speaker_prepared.is_empty());
         for diffuse in [0.0, 0.35] {
-            let direction = crate::directional::Direction { perceptual_width: false, position: [-0.6,0.8,0.2],
-                head:Some([0.0,0.0,0.1,0.9949874]),diffuse,horizontal_only:false,
-                width:12.0,height:3.0,depth:0.2 };
+            let direction = crate::directional::Direction {
+                perceptual_width: false,
+                position: [-0.6, 0.8, 0.2],
+                head: Some([0.0, 0.0, 0.1, 0.9949874]),
+                diffuse,
+                horizontal_only: false,
+                width: 12.0,
+                height: 3.0,
+                depth: 0.2,
+            };
             let gains = solver.pan(direction.position, 0.0);
             for amount in [0.0, 0.2] {
                 let amounts = [amount; crate::vbap::MAX_BUS_COUNT];
-                assert_eq!(set.directional_dry_compact(direction,solver.layout(),gains,amounts).unwrap(),
-                    snapshot.directional_dry_compact(direction,solver.layout(),gains,amounts).unwrap());
+                assert_eq!(
+                    set.directional_dry_compact(direction, solver.layout(), gains, amounts)
+                        .unwrap(),
+                    snapshot
+                        .directional_dry_compact(direction, solver.layout(), gains, amounts)
+                        .unwrap()
+                );
             }
         }
     }
@@ -1987,12 +2354,10 @@ mod raw_tests {
                 assert!(channels[0][dry_len..].iter().all(|v| *v == 0.0));
                 assert!(channels[1][2768..].iter().all(|v| *v == 0.0));
                 assert!(channels[2][2768..].iter().any(|v| v.abs() > 1e-8));
-                assert!(
-                    channels[1]
-                        .iter()
-                        .zip(channels[0])
-                        .any(|(a, b)| (a - b).abs() > 1e-8)
-                );
+                assert!(channels[1]
+                    .iter()
+                    .zip(channels[0])
+                    .any(|(a, b)| (a - b).abs() > 1e-8));
             }
             assert_eq!(
                 outputs[2], baseline,
@@ -2191,12 +2556,11 @@ mod subject_dense_tests {
             let standard = dense.speaker_set.as_ref().unwrap();
             assert_eq!(standard.subject_id, dense.subject_id);
             assert_eq!(standard.positions.len(), 17);
-            assert!(
-                dense
-                    .cache
-                    .iter()
-                    .all(|ir| ir.dry.iter().chain(&ir.wet).all(|x| x.is_finite()))
-            );
+            assert!(dense.cache.iter().all(|ir| ir
+                .dry
+                .iter()
+                .chain(&ir.wet)
+                .all(|x| x.is_finite())));
             // 70 degrees is present only in the dense 61-point subject set;
             // the standard 17-point speaker anchors must fall back to a neighbor.
             assert_eq!(dense.nearest(70.0, 0.0).unwrap().azimuth, 70.0);
@@ -2243,10 +2607,15 @@ mod subject_dense_tests {
     }
     #[test]
     fn rear_measured_directions_and_azimuth_wrap_preserve_direct_responses() {
-        let set = NativeHrtfSet::load_calibrated(&Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../mobile/assets/hrtf-mobile-direct/hrtf-set.json")).unwrap();
+        let set = NativeHrtfSet::load_calibrated(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../mobile/assets/hrtf-mobile-direct/hrtf-set.json"),
+        )
+        .unwrap();
         for ir in set.cache.iter().filter(|ir| ir.azimuth.abs() >= 120.0) {
-            let (l, r) = set.directional_grid.interpolate(&set.cache, ir.azimuth, ir.elevation);
+            let (l, r) = set
+                .directional_grid
+                .interpolate(&set.cache, ir.azimuth, ir.elevation);
             let n = ir.dry.len() / 2;
             assert_eq!(&l[..n], &ir.dry[..n]);
             assert_eq!(&r[..n], &ir.dry[n..]);
@@ -2256,9 +2625,16 @@ mod subject_dense_tests {
             for az in [120.0, 150.0, 179.999, 180.0, 180.001, 210.0, 240.0] {
                 let a = set.directional_grid.interpolate(&set.cache, az, el);
                 let b = set.directional_grid.interpolate(&set.cache, az - 360.0, el);
-                let error = a.0.iter().chain(&a.1).zip(b.0.iter().chain(&b.1))
-                    .map(|(a,b)| (a-b).abs()).fold(0.0_f32, f32::max);
-                assert!(error < 1e-6, "rear azimuth wrap changed filter: {az}, {el}, {error}");
+                let error =
+                    a.0.iter()
+                        .chain(&a.1)
+                        .zip(b.0.iter().chain(&b.1))
+                        .map(|(a, b)| (a - b).abs())
+                        .fold(0.0_f32, f32::max);
+                assert!(
+                    error < 1e-6,
+                    "rear azimuth wrap changed filter: {az}, {el}, {error}"
+                );
             }
         }
     }
@@ -2269,7 +2645,10 @@ mod subject_dense_tests {
             .join("../mobile/assets/hrtf-mobile-direct/hrtf-set.json");
         let mut set = NativeHrtfSet::load_calibrated(&path).unwrap();
         assert_eq!(set.simulation_shape(), (128, 256, 1));
-        assert_eq!(set.speaker_filter_len(), 256 + crate::directional::INTERPOLATION_TAIL);
+        assert_eq!(
+            set.speaker_filter_len(),
+            256 + crate::directional::INTERPOLATION_TAIL
+        );
         assert!(set.speaker_set.is_none());
         for ir in set.cache.iter() {
             let (l, r) = set.mixed_direction(ir.azimuth, ir.elevation, 1.0).unwrap();
@@ -2286,7 +2665,13 @@ mod subject_dense_tests {
             before,
             set.mixed_speaker("Center", "7.1.4", 0.0, 0.0, 1.0).unwrap()
         );
-        for (az, el) in [(0.0, 0.0), (30.0, 0.0), (-110.0, 0.0), (45.0, 45.0), (-30.0, 30.0)] {
+        for (az, el) in [
+            (0.0, 0.0),
+            (30.0, 0.0),
+            (-110.0, 0.0),
+            (45.0, 45.0),
+            (-30.0, 30.0),
+        ] {
             let actual = set.mixed_speaker("channel", "7.1.4", az, el, 1.0).unwrap();
             // Compare the complete interpolation, not a truncated copy: the
             // fractional-delay tail is direct sound, not room reverberation.
@@ -2299,7 +2684,10 @@ mod subject_dense_tests {
     fn spatial_cue_gain_scales_only_residual_for_both_layouts() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../mobile/assets/hrtf-restored/hrtf-dense/hrtf-set.json");
-        for layout in [crate::vbap::LayoutId::Dolby7_1_4, crate::vbap::LayoutId::Sony360Ra13] {
+        for layout in [
+            crate::vbap::LayoutId::Dolby7_1_4,
+            crate::vbap::LayoutId::Sony360Ra13,
+        ] {
             let mut full = NativeHrtfSet::load_calibrated(&path).unwrap();
             full.spatial_cue_gain = 1.0;
             let mut reduced = full.clone();
@@ -2308,20 +2696,33 @@ mod subject_dense_tests {
             reduced.configure_spatial_cues(layout).unwrap();
             let profile = full.room_profile.as_ref().unwrap();
             for speaker in &profile.speakers {
-                let render = |set: &NativeHrtfSet, wet| set.mixed_speaker(&speaker.name,
-                    &profile.layout, speaker.azimuth as f64, speaker.elevation as f64, wet).unwrap();
+                let render = |set: &NativeHrtfSet, wet| {
+                    set.mixed_speaker(
+                        &speaker.name,
+                        &profile.layout,
+                        speaker.azimuth as f64,
+                        speaker.elevation as f64,
+                        wet,
+                    )
+                    .unwrap()
+                };
                 let dry = render(&full, 0.0);
                 assert_eq!(dry, render(&reduced, 0.0));
                 let a = render(&full, 0.04);
                 let b = render(&reduced, 0.04);
-                for ((d,a),b) in dry.0.iter().chain(&dry.1).zip(a.0.iter().chain(&a.1)).zip(b.0.iter().chain(&b.1)) {
-                    assert!((b - (d + (a-d)*0.5)).abs() < 1e-6);
+                for ((d, a), b) in dry
+                    .0
+                    .iter()
+                    .chain(&dry.1)
+                    .zip(a.0.iter().chain(&a.1))
+                    .zip(b.0.iter().chain(&b.1))
+                {
+                    assert!((b - (d + (a - d) * 0.5)).abs() < 1e-6);
                 }
-                assert!(b.0.iter().zip(&dry.0).any(|(b,d)| b != d));
+                assert!(b.0.iter().zip(&dry.0).any(|(b, d)| b != d));
             }
         }
     }
-
 }
 
 #[cfg(test)]
@@ -2329,19 +2730,40 @@ mod front_ear_integration_tests {
     use super::*;
     #[test]
     fn policy_survives_snapshot_and_covers_bed_and_object_kernels() {
-        let mut set=NativeHrtfSet::synthetic(12,256,512).unwrap();
-        let solver=crate::vbap::VbapSolver::new();
-        let direction=crate::directional::Direction { perceptual_width: false,position:[-1.,1.,0.], head:None,
-            diffuse:0.,horizontal_only:false,width:0.,height:0.,depth:0.};
-        let mut gains=[0.;crate::vbap::MAX_BUS_COUNT];gains[0]=1.;let amounts=[0.;crate::vbap::MAX_BUS_COUNT];
-        let dry=set.directional_dry_compact(direction,solver.layout(),gains,amounts).unwrap();
-        let bed=set.mixed_speaker("FrontLeft",solver.layout().as_str(),45.,0.,0.).unwrap();
-        set.front_ear_isolation=true;
-        let snapshot=set.preparation_snapshot();assert!(snapshot.front_ear_isolation);
-        let changed=snapshot.directional_dry_compact(direction,solver.layout(),gains,amounts).unwrap();
-        assert_eq!(changed.0,dry.0);assert!(changed.1.iter().all(|v|*v==0.));
-        let changed=set.mixed_speaker("FrontLeft",solver.layout().as_str(),45.,0.,0.).unwrap();
-        assert_eq!(changed.0,bed.0);assert!(changed.1.iter().all(|v|*v==0.));
+        let mut set = NativeHrtfSet::synthetic(12, 256, 512).unwrap();
+        let solver = crate::vbap::VbapSolver::new();
+        let direction = crate::directional::Direction {
+            perceptual_width: false,
+            position: [-1., 1., 0.],
+            head: None,
+            diffuse: 0.,
+            horizontal_only: false,
+            width: 0.,
+            height: 0.,
+            depth: 0.,
+        };
+        let mut gains = [0.; crate::vbap::MAX_BUS_COUNT];
+        gains[0] = 1.;
+        let amounts = [0.; crate::vbap::MAX_BUS_COUNT];
+        let dry = set
+            .directional_dry_compact(direction, solver.layout(), gains, amounts)
+            .unwrap();
+        let bed = set
+            .mixed_speaker("FrontLeft", solver.layout().as_str(), 45., 0., 0.)
+            .unwrap();
+        set.front_ear_isolation = true;
+        let snapshot = set.preparation_snapshot();
+        assert!(snapshot.front_ear_isolation);
+        let changed = snapshot
+            .directional_dry_compact(direction, solver.layout(), gains, amounts)
+            .unwrap();
+        assert_eq!(changed.0, dry.0);
+        assert!(changed.1.iter().all(|v| *v == 0.));
+        let changed = set
+            .mixed_speaker("FrontLeft", solver.layout().as_str(), 45., 0., 0.)
+            .unwrap();
+        assert_eq!(changed.0, bed.0);
+        assert!(changed.1.iter().all(|v| *v == 0.));
     }
 }
 
@@ -2349,113 +2771,206 @@ mod front_ear_integration_tests {
 mod measured_response_tests {
     use super::*;
     fn manifest() -> std::path::PathBuf {
-        std::env::var_os("SDA_SHARED_PROFILE_MANIFEST").map(std::path::PathBuf::from)
-            .unwrap_or_else(||Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/hrtf/apple-hrtfhq-v1/hrtf-dense/hrtf-set.json"))
+        std::env::var_os("SDA_SHARED_PROFILE_MANIFEST")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../assets/hrtf/apple-hrtfhq-v1/hrtf-dense/hrtf-set.json")
+            })
     }
     #[test]
     fn shared_hrtfhq_lower_speaker_fallback_retains_the_selected_lower_field() {
         let set = NativeHrtfSet::load_calibrated(&manifest()).unwrap();
         let companion = set.speaker_set.as_ref().unwrap();
         let mut checked = 0;
-        for layout in [crate::vbap::LayoutId::Sony360Ra13, crate::vbap::LayoutId::Itu22_2] {
-            for speaker in crate::vbap::speakers(layout).iter().filter(|s| s.elevation < 0.0) {
+        for layout in [
+            crate::vbap::LayoutId::Sony360Ra13,
+            crate::vbap::LayoutId::Itu22_2,
+        ] {
+            for speaker in crate::vbap::speakers(layout)
+                .iter()
+                .filter(|s| s.elevation < 0.0)
+            {
                 let azimuth = f64::from(speaker.azimuth);
                 let elevation = f64::from(speaker.elevation);
                 if set.has_exact_measurement(azimuth, elevation)
-                    || companion.has_exact_measurement(azimuth, elevation) { continue; }
+                    || companion.has_exact_measurement(azimuth, elevation)
+                {
+                    continue;
+                }
                 let actual = set.speaker_ir(azimuth, elevation).unwrap();
-                assert_eq!(actual.elevation, elevation, "{} lost its lower elevation", speaker.name);
-                let (left, right) = set.directional_grid.interpolate(&set.cache, azimuth, elevation);
+                assert_eq!(
+                    actual.elevation, elevation,
+                    "{} lost its lower elevation",
+                    speaker.name
+                );
+                let (left, right) = set
+                    .directional_grid
+                    .interpolate(&set.cache, azimuth, elevation);
                 assert_eq!(actual.dry, [left, right].concat());
                 assert!(actual.dry.iter().all(|v| v.is_finite()));
                 assert!(actual.dry.iter().any(|v| v.abs() > 1e-6));
-                assert_ne!(actual.dry, companion.nearest(azimuth, elevation).unwrap().dry);
-                let mut expected = set.directional_grid.interpolate(&set.cache, azimuth, elevation);
+                assert_ne!(
+                    actual.dry,
+                    companion.nearest(azimuth, elevation).unwrap().dry
+                );
+                let mut expected = set
+                    .directional_grid
+                    .interpolate(&set.cache, azimuth, elevation);
                 expected.0.resize(set.speaker_filter_len(), 0.0);
                 expected.1.resize(set.speaker_filter_len(), 0.0);
-                assert_eq!(set.mixed_speaker(speaker.name, layout.as_str(), azimuth, elevation, 0.0).unwrap(), expected);
+                assert_eq!(
+                    set.mixed_speaker(speaker.name, layout.as_str(), azimuth, elevation, 0.0)
+                        .unwrap(),
+                    expected
+                );
                 checked += 1;
             }
         }
-        assert!(checked >= 4, "both layouts must exercise missing lower speaker anchors");
+        assert!(
+            checked >= 4,
+            "both layouts must exercise missing lower speaker anchors"
+        );
         // The accepted upper-speaker response remains on its existing fallback.
-        assert_eq!(set.speaker_ir(135.0, 35.0).unwrap().dry,
-            companion.nearest(135.0, 35.0).unwrap().dry);
+        assert_eq!(
+            set.speaker_ir(135.0, 35.0).unwrap().dry,
+            companion.nearest(135.0, 35.0).unwrap().dry
+        );
     }
 
     #[test]
     fn shared_hrtfhq_preserves_every_measured_anchor_and_its_matching_fallback() {
-        let mut set=NativeHrtfSet::load_without_shared_clarity(&manifest()).unwrap();
-        assert_eq!(set.positions.len(),542);
-        assert_eq!(set.subject_id.as_deref(),Some("apple-public-hrtfhq"));
-        let fallback=set.speaker_set.as_ref().unwrap();
-        assert_eq!(fallback.positions.len(),17);assert_eq!(fallback.subject_id,set.subject_id);
-        for (position,ir) in set.positions.iter().zip(set.cache.iter()) {
-            let pair=set.directional_grid.interpolate(&set.cache,position.azimuth,position.elevation);
-            let n=ir.dry.len()/2;
-            for (ear,actual) in [&pair.0,&pair.1].into_iter().enumerate() {
-                for (i,&sample) in actual.iter().enumerate() {
-                    let expected=if i<n {ir.dry[ear*n+i]} else {0.0};
-                    assert!((sample-expected).abs()<1e-6,"changed measured response at {}/{}, ear{ear}",position.azimuth,position.elevation);
+        let mut set = NativeHrtfSet::load_without_shared_clarity(&manifest()).unwrap();
+        assert_eq!(set.positions.len(), 542);
+        assert_eq!(set.subject_id.as_deref(), Some("apple-public-hrtfhq"));
+        let fallback = set.speaker_set.as_ref().unwrap();
+        assert_eq!(fallback.positions.len(), 17);
+        assert_eq!(fallback.subject_id, set.subject_id);
+        for (position, ir) in set.positions.iter().zip(set.cache.iter()) {
+            let pair =
+                set.directional_grid
+                    .interpolate(&set.cache, position.azimuth, position.elevation);
+            let n = ir.dry.len() / 2;
+            for (ear, actual) in [&pair.0, &pair.1].into_iter().enumerate() {
+                for (i, &sample) in actual.iter().enumerate() {
+                    let expected = if i < n { ir.dry[ear * n + i] } else { 0.0 };
+                    assert!(
+                        (sample - expected).abs() < 1e-6,
+                        "changed measured response at {}/{}, ear{ear}",
+                        position.azimuth,
+                        position.elevation
+                    );
                 }
             }
         }
-        for layout in [crate::vbap::LayoutId::Dolby7_1_4,crate::vbap::LayoutId::Sony360Ra13] {
-            set.configure_spatial_cues(layout).unwrap();assert!(set.spatial_cues_active());
+        for layout in [
+            crate::vbap::LayoutId::Dolby7_1_4,
+            crate::vbap::LayoutId::Sony360Ra13,
+        ] {
+            set.configure_spatial_cues(layout).unwrap();
+            assert!(set.spatial_cues_active());
         }
     }
     #[test]
     fn shared_hrtfhq_rejects_old_processing_on_the_new_measurements() {
-        let original:serde_json::Value=serde_json::from_slice(&read(manifest()).unwrap()).unwrap();
-        let root=std::env::temp_dir().join(format!("sda-measured-policy-{}",std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();let path=root.join("hrtf-set.json");
-        for flag in ["historicalInterpolation","frontEarIsolation","spatialCues","mobileDirectOnly"] {
-            let mut bad=original.clone();bad["processing"][flag]=true.into();
-            std::fs::write(&path,serde_json::to_vec(&bad).unwrap()).unwrap();
-            let error=NativeHrtfSet::load_calibrated(&path).err().unwrap();
-            assert!(error.contains("Measured response profile"),"{flag}: {error}");
+        let original: serde_json::Value =
+            serde_json::from_slice(&read(manifest()).unwrap()).unwrap();
+        let root = std::env::temp_dir().join(format!("sda-measured-policy-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("hrtf-set.json");
+        for flag in [
+            "historicalInterpolation",
+            "frontEarIsolation",
+            "spatialCues",
+            "mobileDirectOnly",
+        ] {
+            let mut bad = original.clone();
+            bad["processing"][flag] = true.into();
+            std::fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
+            let error = NativeHrtfSet::load_calibrated(&path).err().unwrap();
+            assert!(
+                error.contains("Measured response profile"),
+                "{flag}: {error}"
+            );
         }
-        let mut bad=original;bad["measuredResponseVersion"]=99.into();
-        std::fs::write(&path,serde_json::to_vec(&bad).unwrap()).unwrap();
+        let mut bad = original;
+        bad["measuredResponseVersion"] = 99.into();
+        std::fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
         assert!(NativeHrtfSet::load_calibrated(&path).is_err());
-        std::fs::remove_file(path).unwrap();std::fs::remove_dir(root).unwrap();
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(root).unwrap();
     }
     #[test]
     fn shared_hrtfhq_interpolation_does_not_jump_at_equal_weight_directions() {
-        let set=NativeHrtfSet::load_calibrated(&manifest()).unwrap();
-        let q=std::f32::consts::FRAC_1_SQRT_2;
-        let position=crate::spatial::head_relative_adm([-0.8,-0.5,0.8],Some([q,0.0,0.0,q]));
-        let direction=crate::spatial::adm_to_spherical(position);
-        let el=f64::from(direction.elevation);
-        for az in [45.0,-45.0,135.0,-135.0] {
-            let a=set.directional_grid.interpolate(&set.cache,az-0.000001,el);
-            let b=set.directional_grid.interpolate(&set.cache,az+0.000001,el);
-            let energy:f64=a.0.iter().chain(&a.1).map(|&x|f64::from(x).powi(2)).sum();
-            let error:f64=a.0.iter().chain(&a.1).zip(b.0.iter().chain(&b.1)).map(|(&a,&b)|f64::from(a-b).powi(2)).sum();
-            assert!((error/energy).sqrt()<0.0001,"waveform jumps across equal weights {az}/{el}: {}",(error/energy).sqrt());
+        let set = NativeHrtfSet::load_calibrated(&manifest()).unwrap();
+        let q = std::f32::consts::FRAC_1_SQRT_2;
+        let position = crate::spatial::head_relative_adm([-0.8, -0.5, 0.8], Some([q, 0.0, 0.0, q]));
+        let direction = crate::spatial::adm_to_spherical(position);
+        let el = f64::from(direction.elevation);
+        for az in [45.0, -45.0, 135.0, -135.0] {
+            let a = set
+                .directional_grid
+                .interpolate(&set.cache, az - 0.000001, el);
+            let b = set
+                .directional_grid
+                .interpolate(&set.cache, az + 0.000001, el);
+            let energy: f64 = a.0.iter().chain(&a.1).map(|&x| f64::from(x).powi(2)).sum();
+            let error: f64 =
+                a.0.iter()
+                    .chain(&a.1)
+                    .zip(b.0.iter().chain(&b.1))
+                    .map(|(&a, &b)| f64::from(a - b).powi(2))
+                    .sum();
+            assert!(
+                (error / energy).sqrt() < 0.0001,
+                "waveform jumps across equal weights {az}/{el}: {}",
+                (error / energy).sqrt()
+            );
         }
     }
     #[test]
     fn shared_hrtfhq_head_pose_retains_measured_ear_timing() {
-        let set=NativeHrtfSet::load_calibrated(&manifest()).unwrap();
-        let q=std::f32::consts::FRAC_1_SQRT_2;
-        let direction=crate::directional::Direction { perceptual_width: false,position:[0.0,1.0,0.0],head:Some([0.0,0.0,q,q]),
-            width:0.0,height:0.0,depth:0.0,diffuse:0.0,horizontal_only:false};
-        let actual=set.directional_grid.footprint(&set.cache,direction);
-        let expected=set.directional_grid.interpolate(&set.cache,-90.0,0.0);
-        let front=set.directional_grid.interpolate(&set.cache,0.0,0.0);
-        let error=actual.0.iter().chain(&actual.1).zip(expected.0.iter().chain(&expected.1))
-            .map(|(a,b)|(*a-*b).abs()).fold(0.0f32,f32::max);
-        assert!(error<1e-5);
-        assert!(actual.0.iter().zip(&front.0).any(|(a,b)|(*a-*b).abs()>0.01));
+        let set = NativeHrtfSet::load_calibrated(&manifest()).unwrap();
+        let q = std::f32::consts::FRAC_1_SQRT_2;
+        let direction = crate::directional::Direction {
+            perceptual_width: false,
+            position: [0.0, 1.0, 0.0],
+            head: Some([0.0, 0.0, q, q]),
+            width: 0.0,
+            height: 0.0,
+            depth: 0.0,
+            diffuse: 0.0,
+            horizontal_only: false,
+        };
+        let actual = set.directional_grid.footprint(&set.cache, direction);
+        let expected = set.directional_grid.interpolate(&set.cache, -90.0, 0.0);
+        let front = set.directional_grid.interpolate(&set.cache, 0.0, 0.0);
+        let error = actual
+            .0
+            .iter()
+            .chain(&actual.1)
+            .zip(expected.0.iter().chain(&expected.1))
+            .map(|(a, b)| (*a - *b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(error < 1e-5);
+        assert!(actual
+            .0
+            .iter()
+            .zip(&front.0)
+            .any(|(a, b)| (*a - *b).abs() > 0.01));
     }
 }
-
 
 #[cfg(test)]
 mod continuous_diffuse_reference_tests {
     use super::*;
-    fn set()->NativeHrtfSet {NativeHrtfSet::load_calibrated(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/hrtf/apple-hrtfhq-v1/hrtf-dense/hrtf-set.json")).unwrap()}
+    fn set() -> NativeHrtfSet {
+        NativeHrtfSet::load_calibrated(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../assets/hrtf/apple-hrtfhq-v1/hrtf-dense/hrtf-set.json"),
+        )
+        .unwrap()
+    }
     #[test]
     fn diffuse_reference_preserves_measured_anchor_levels() {
         let set = set();
@@ -2489,7 +3004,8 @@ mod continuous_diffuse_reference_tests {
                     if norm < 1e-8 {
                         let pair = set
                             .directional_dry_compact(
-                                crate::directional::Direction { perceptual_width: false,
+                                crate::directional::Direction {
+                                    perceptual_width: false,
                                     position: p,
                                     head: None,
                                     width: 0.,
@@ -2516,7 +3032,8 @@ mod continuous_diffuse_reference_tests {
                     let expected = legacy.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>();
                     let got = set
                         .diffuse_reference(
-                            crate::directional::Direction { perceptual_width: false,
+                            crate::directional::Direction {
+                                perceptual_width: false,
                                 position: p,
                                 head: None,
                                 width: 0.,
@@ -2550,7 +3067,8 @@ mod continuous_diffuse_reference_tests {
                 let a = azimuth.to_radians();
                 let make = |elevation: f64| {
                     let e = elevation.to_radians();
-                    crate::directional::Direction { perceptual_width: false,
+                    crate::directional::Direction {
+                        perceptual_width: false,
                         position: [
                             (-a.sin() * e.cos()) as f32,
                             (a.cos() * e.cos()) as f32,
@@ -2580,7 +3098,8 @@ mod continuous_diffuse_reference_tests {
         let solver = crate::vbap::VbapSolver::with_layout(layout);
         let p = [0.3, 0.7, 0.6];
         let gains = solver.pan(p, 0.);
-        let d = crate::directional::Direction { perceptual_width: false,
+        let d = crate::directional::Direction {
+            perceptual_width: false,
             position: p,
             head: None,
             width: 20.,
@@ -2609,7 +3128,8 @@ mod continuous_diffuse_reference_tests {
             let set = set.clone();
             workers.push(std::thread::spawn(move || {
                 set.diffuse_reference(
-                    crate::directional::Direction { perceptual_width: false,
+                    crate::directional::Direction {
+                        perceptual_width: false,
                         position: [0., 0., 1.],
                         head: None,
                         width: 0.,

@@ -2476,7 +2476,7 @@ impl Engine {
         self.cinema_sub_cursor = 0;
         self.cinema_bass_delay.fill(0.0);
         self.room_profile = room;
-        self.active_hrtf_set = Some(candidate);
+        self.publish_hrtf_set(candidate);
         self.bus_renderer = Some(bus);
         self.stereo_dry_bus = None;
         for source in self.sources.values_mut() {
@@ -2625,6 +2625,96 @@ mod monitor_master_gate_tests {
         let mut e=configured(true,true);assert!(e.cinema.monitor.hardware.enabled);
         let mut last=0.;for _ in 0..4096 {last=e.hardware_stereo[0].process(0.1);}
         assert!(last>0.13&&last<0.16,"explicit +3 dB should remain active: {last}");
+    }
+}
+
+#[cfg(test)]
+mod diffuse_field_hrtf_publish_tests {
+    use super::*;
+
+    fn seed_direction(engine: &mut Engine) {
+        let model = engine
+            .active_hrtf_set
+            .as_ref()
+            .unwrap()
+            .diffuse_field_model()
+            .unwrap()
+            .clone();
+        Engine::set_source_diffuse_field_curve(
+            engine.sources.get_mut("bed:left").unwrap(),
+            Some(model.as_ref()),
+            &engine.vbap,
+            None,
+        );
+        assert!(engine.sources["bed:left"].diffuse_field_direction.is_some());
+    }
+
+    #[test]
+    fn preset_and_room_publication_restart_direction_model_and_clear_old_curves() {
+        let mut engine = Engine::new(48_000, 2);
+        engine.set_layout(vbap::LayoutId::Dolby7_1_4).unwrap();
+        engine
+            .replace_hrtf(
+                crate::hrtf::NativeHrtfSet::synthetic(24, 96, 768).unwrap(),
+                0.0,
+            )
+            .unwrap();
+        engine
+            .set_listening_profile(crate::listening_profile::Settings {
+                diffuse_field_tuning: true,
+                per_source_diffuse_field: true,
+                ..Default::default()
+            })
+            .unwrap();
+        let mut source = Source {
+            kind: SourceKind::Bed,
+            bed_label: Some("FrontLeft".into()),
+            ..Default::default()
+        };
+        source.diffuse_field.prepare(48_000, true).unwrap();
+        engine.sources.insert("bed:left".into(), source);
+        engine.route_source_now("bed:left", 0).unwrap();
+        seed_direction(&mut engine);
+
+        engine
+            .configure_hrtf_preset(
+                crate::hrtf::NativeHrtfSet::synthetic(24, 96, 768).unwrap(),
+                0.0,
+                true,
+                false,
+            )
+            .unwrap();
+        assert!(engine.sources["bed:left"].diffuse_field_direction.is_none());
+        assert!(
+            engine
+                .active_hrtf_set
+                .as_ref()
+                .unwrap()
+                .diffuse_field_model()
+                .is_some(),
+            "preset publication did not request the replacement HRTF model"
+        );
+        seed_direction(&mut engine);
+
+        engine
+            .configure_room_with_hrtf(
+                cinema::Settings::default(),
+                None,
+                crate::hrtf::NativeHrtfSet::synthetic(24, 96, 768).unwrap(),
+                0.0,
+            )
+            .unwrap();
+        assert!(engine.sources["bed:left"].diffuse_field_direction.is_none());
+        assert!(
+            engine
+                .active_hrtf_set
+                .as_ref()
+                .unwrap()
+                .diffuse_field_model()
+                .is_some(),
+            "room publication did not request the replacement HRTF model"
+        );
+        seed_direction(&mut engine);
     }
 }
 

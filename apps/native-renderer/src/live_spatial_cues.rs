@@ -73,7 +73,7 @@ impl Engine {
             self.direct_objects = true;
             self.set_directional_hrtf(true);
         }
-        self.active_hrtf_set = Some(update.set);
+        self.publish_hrtf_set(update.set);
         self.hrtf_wet_weight = update.wet;
         Ok(())
     }
@@ -213,5 +213,50 @@ mod tests {
     #[test]
     fn live_cues_reject_invalid_gain() {
         for gain in [0.0,-1.0,2.0,f32::NAN,f32::INFINITY] { assert!(PreparedCueUpdate::load(&path(),"7.1.4",gain).is_err()); }
+    }
+    fn synthetic_update(layout: vbap::LayoutId, gain: f32) -> PreparedCueUpdate {
+        let mut set=NativeHrtfSet::synthetic(24,96,768).unwrap();
+        set.set_spatial_cue_gain(gain).unwrap();
+        set.configure_spatial_cues(layout).unwrap();
+        let wet=set.effective_wet(0.0);
+        let solver=vbap::VbapSolver::with_layout(layout);
+        let bus=BusRenderer::new(&set,&solver,wet).unwrap();
+        PreparedCueUpdate { set,bus,layout,wet,reference_update:false }
+    }
+    #[test]
+    fn spatial_cue_publication_restarts_direction_model_and_clears_old_curves() {
+        let layout=vbap::LayoutId::Dolby7_1_4;
+        let solver=vbap::VbapSolver::with_layout(layout);
+        let mut initial=NativeHrtfSet::synthetic(24,96,768).unwrap();
+        initial.configure_spatial_cues(layout).unwrap();
+        let wet=initial.effective_wet(0.0);
+        let bus=BusRenderer::new(&initial,&solver,wet).unwrap();
+        let mut engine=Engine::new(48_000,2);
+        engine.layout=layout;engine.vbap=solver.clone();
+        engine.publish_hrtf_set(initial);engine.bus_renderer=Some(bus);engine.hrtf_wet_weight=wet;
+        engine.set_listening_profile(crate::listening_profile::Settings {
+            diffuse_field_tuning:true,per_source_diffuse_field:true,..Default::default()
+        }).unwrap();
+        let mut source=Source {
+            kind:crate::SourceKind::Bed,bed_label:Some("FrontLeft".into()),..Default::default()
+        };
+        source.diffuse_field.prepare(48_000,true).unwrap();
+        engine.sources.insert("bed:left".into(),source);
+        engine.route_source_now("bed:left",0).unwrap();
+        let model=engine.active_hrtf_set.as_ref().unwrap().diffuse_field_model().unwrap().clone();
+        Engine::set_source_diffuse_field_curve(
+            engine.sources.get_mut("bed:left").unwrap(),Some(model.as_ref()),&solver,None
+        );
+        assert!(engine.sources["bed:left"].diffuse_field_direction.is_some());
+
+        engine.apply_spatial_cue_update(synthetic_update(layout,1.0)).unwrap();
+        assert!(engine.sources["bed:left"].diffuse_field_direction.is_none());
+        assert!(engine.active_hrtf_set.as_ref().unwrap().diffuse_field_model().is_some(),
+            "spatial cue publication did not request the replacement HRTF model");
+        let model=engine.active_hrtf_set.as_ref().unwrap().diffuse_field_model().unwrap().clone();
+        Engine::set_source_diffuse_field_curve(
+            engine.sources.get_mut("bed:left").unwrap(),Some(model.as_ref()),&solver,None
+        );
+        assert!(engine.sources["bed:left"].diffuse_field_direction.is_some());
     }
 }

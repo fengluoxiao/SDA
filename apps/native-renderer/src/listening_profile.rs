@@ -180,10 +180,8 @@ mod tests {
                 .validate()
                 .is_err());
         }
-        let old: Settings = serde_json::from_str(
-            r#"{"rear":1,"height":1,"bassDb":0,"trebleDb":0}"#,
-        )
-        .unwrap();
+        let old: Settings =
+            serde_json::from_str(r#"{"rear":1,"height":1,"bassDb":0,"trebleDb":0}"#).unwrap();
         assert!(!old.diffuse_field_tuning);
         assert!(!old.per_source_diffuse_field);
         let enabled: Settings = serde_json::from_str(
@@ -402,10 +400,7 @@ mod renderer_tests {
         assert_eq!(e.peak_guard.diagnostic_gain(), 1.);
         (pcm, e.fast_object_blocks)
     }
-    fn render_plain_fast_scene(
-        fast: bool,
-        compatible: bool,
-    ) -> (Vec<f32>, u64, bool) {
+    fn render_plain_fast_scene(fast: bool, compatible: bool) -> (Vec<f32>, u64, bool) {
         let mut e = Engine::new(48_000, 2);
         e.set_layout(vbap::LayoutId::Dolby7_1_4).unwrap();
         e.replace_hrtf(hrtf::NativeHrtfSet::synthetic(24, 96, 768).unwrap(), 0.)
@@ -504,10 +499,7 @@ mod renderer_tests {
         assert!(e.listening.settings.diffuse_field_tuning);
 
         e.set_listening_profile(Default::default()).unwrap();
-        assert_eq!(
-            e.diffuse_field.current(),
-            output_device::Profile::Reference
-        );
+        assert_eq!(e.diffuse_field.current(), output_device::Profile::Reference);
         assert_eq!(e.output_device.revisions(), (41, 41));
     }
     #[test]
@@ -529,17 +521,11 @@ mod renderer_tests {
             output_device::Profile::DiffuseFieldReference
         );
         e.set_listening_profile(Default::default()).unwrap();
-        assert_eq!(
-            e.diffuse_field.target(),
-            output_device::Profile::Reference
-        );
+        assert_eq!(e.diffuse_field.target(), output_device::Profile::Reference);
         for _ in 0..3000 {
             e.diffuse_field.process([0.01, 0.01]);
         }
-        assert_eq!(
-            e.diffuse_field.current(),
-            output_device::Profile::Reference
-        );
+        assert_eq!(e.diffuse_field.current(), output_device::Profile::Reference);
 
         e.set_output_profile_bank(output_device::Bank::identity(18))
             .unwrap();
@@ -560,11 +546,8 @@ mod renderer_tests {
             ..Default::default()
         })
         .unwrap();
-        e.replace_hrtf(
-            hrtf::NativeHrtfSet::load_calibrated(&path).unwrap(),
-            0.04,
-        )
-        .unwrap();
+        e.replace_hrtf(hrtf::NativeHrtfSet::load_calibrated(&path).unwrap(), 0.04)
+            .unwrap();
         assert_eq!(
             e.diffuse_field.current(),
             output_device::Profile::DiffuseFieldReference
@@ -632,8 +615,7 @@ mod renderer_tests {
             );
             for (hz, expected_db) in [(40., -2.683), (1000., 0.073), (8000., 1.363)] {
                 for ear in 0..2 {
-                    let db = 20.
-                        * (tone(&tuned, hz, ear) / tone(&baseline, hz, ear)).log10();
+                    let db = 20. * (tone(&tuned, hz, ear) / tone(&baseline, hz, ear)).log10();
                     assert!(
                         (db - expected_db).abs() < 0.15,
                         "fast={fast} hz={hz} ear={ear} expected={expected_db} actual={db}"
@@ -643,7 +625,7 @@ mod renderer_tests {
         }
     }
     #[test]
-    fn per_source_diffuse_field_applies_once_and_matches_the_fixed_static_transfer() {
+    fn per_source_diffuse_field_keeps_reference_transfer_and_adds_bounded_direction_contrast() {
         for fast in [false, true] {
             let baseline = render_settings(Default::default(), fast);
             let global = render_settings(
@@ -661,20 +643,33 @@ mod renderer_tests {
                 },
                 fast,
             );
+            let mut saw_direction_contrast = false;
             for (hz, expected_db) in [(40., -2.683), (1000., 0.073), (8000., 1.363)] {
                 for ear in 0..2 {
                     let local_db = 20. * (tone(&local, hz, ear) / tone(&baseline, hz, ear)).log10();
-                    let global_db = 20. * (tone(&global, hz, ear) / tone(&baseline, hz, ear)).log10();
+                    let global_db =
+                        20. * (tone(&global, hz, ear) / tone(&baseline, hz, ear)).log10();
+                    let allowance = if hz >= 8000. { 2.2 } else { 0.15 };
                     assert!(
-                        (local_db - expected_db).abs() < 0.15,
+                        (local_db - expected_db).abs() < allowance,
                         "fast={fast} hz={hz} ear={ear} expected={expected_db} actual={local_db}"
                     );
                     assert!(
-                        (local_db - global_db).abs() < 0.03,
-                        "per-source layer double-filtered or diverged from the global layer: fast={fast} hz={hz} ear={ear} local={local_db} global={global_db}"
+                        (global_db - expected_db).abs() < 0.15,
+                        "global reference transfer changed: fast={fast} hz={hz} ear={ear} expected={expected_db} global={global_db}"
                     );
+                    if hz >= 8000. {
+                        assert!((local_db - global_db).abs() <= 2.2);
+                        saw_direction_contrast |= (local_db - global_db).abs() > 0.005;
+                    } else {
+                        assert!((local_db - global_db).abs() < 0.03);
+                    }
                 }
             }
+            assert!(
+                saw_direction_contrast,
+                "per-source mode did not add direction-dependent DTF contrast: fast={fast}"
+            );
         }
     }
     #[test]
@@ -696,8 +691,15 @@ mod renderer_tests {
             },
             true,
         );
-        assert!(fast_blocks > 0, "eight-object scene did not enter the fast path");
-        for (name, pcm) in [("baseline", &baseline.0), ("general", &general.0), ("fast", &fast)] {
+        assert!(
+            fast_blocks > 0,
+            "eight-object scene did not enter the fast path"
+        );
+        for (name, pcm) in [
+            ("baseline", &baseline.0),
+            ("general", &general.0),
+            ("fast", &fast),
+        ] {
             let peak = pcm.iter().map(|v| v.abs()).fold(0.0_f32, f32::max);
             assert!(peak > 1e-6, "{name} scene was silent: peak={peak}");
         }
@@ -705,10 +707,10 @@ mod renderer_tests {
             for ear in 0..2 {
                 let general_db =
                     20. * (tone(&general.0, hz, ear) / tone(&baseline.0, hz, ear)).log10();
-                let fast_db =
-                    20. * (tone(&fast, hz, ear) / tone(&baseline.0, hz, ear)).log10();
+                let fast_db = 20. * (tone(&fast, hz, ear) / tone(&baseline.0, hz, ear)).log10();
+                let allowance = if hz >= 8000. { 2.2 } else { 0.15 };
                 assert!(
-                    (general_db - expected_db).abs() < 0.15,
+                    (general_db - expected_db).abs() < allowance,
                     "hz={hz} ear={ear} expected={expected_db} actual={general_db}"
                 );
                 assert!(
@@ -720,8 +722,7 @@ mod renderer_tests {
     }
     #[test]
     fn per_source_plain_mode_keeps_fast_objects_and_consumes_carried_pcm() {
-        let (general, general_blocks, general_consumed) =
-            render_plain_fast_scene(false, true);
+        let (general, general_blocks, general_consumed) = render_plain_fast_scene(false, true);
         let (fast, fast_blocks, fast_consumed) = render_plain_fast_scene(true, true);
         assert_eq!(general_blocks, 0);
         assert_eq!(
@@ -794,7 +795,10 @@ mod renderer_tests {
         let mut output = vec![0.; frames * 2];
         e.render_into(&mut output, 2);
         let peak = output.iter().map(|v| v.abs()).fold(0.0_f32, f32::max);
-        assert!(peak > 1e-6, "plain moving-object scene was silent: peak={peak}");
+        assert!(
+            peak > 1e-6,
+            "plain moving-object scene was silent: peak={peak}"
+        );
         let energy = |range: std::ops::Range<usize>, ear: usize| {
             output[range.start * 2..range.end * 2]
                 .chunks_exact(2)
@@ -898,7 +902,10 @@ mod renderer_tests {
             e.render_into(block, 2);
         }
         let peak = output.iter().map(|v| v.abs()).fold(0.0_f32, f32::max);
-        assert!(peak > 0.01, "authored bypass replaced compatible PCM with empty plain sum");
+        assert!(
+            peak > 0.01,
+            "authored bypass replaced compatible PCM with empty plain sum"
+        );
         assert!(
             e.compatible_pcm
                 .as_ref()
@@ -957,28 +964,44 @@ mod renderer_tests {
             re.hypot(im)
         };
         let baseline = render_plain(&set, Default::default());
-        let global = render_plain(&set, super::Settings {
-            diffuse_field_tuning: true,
-            ..Default::default()
-        });
-        let local = render_plain(&set, super::Settings {
-            diffuse_field_tuning: true,
-            per_source_diffuse_field: true,
-            ..Default::default()
-        });
+        let global = render_plain(
+            &set,
+            super::Settings {
+                diffuse_field_tuning: true,
+                ..Default::default()
+            },
+        );
+        let local = render_plain(
+            &set,
+            super::Settings {
+                diffuse_field_tuning: true,
+                per_source_diffuse_field: true,
+                ..Default::default()
+            },
+        );
+        let mut saw_direction_contrast = false;
         for (hz, expected_db) in [(40., -2.683), (1000., 0.073), (8000., 1.363)] {
-            let db = |pcm: &[f32]| 20. * (plain_tone(pcm, hz, 0) / plain_tone(&baseline, hz, 0)).log10();
+            let db =
+                |pcm: &[f32]| 20. * (plain_tone(pcm, hz, 0) / plain_tone(&baseline, hz, 0)).log10();
             let local_db = db(&local);
             let global_db = db(&global);
+            let allowance = if hz >= 8000. { 2.2 } else { 0.15 };
             assert!(
-                (local_db - expected_db).abs() < 0.15,
+                (local_db - expected_db).abs() < allowance,
                 "hz={hz} expected={expected_db} local={local_db} global={global_db}"
             );
             assert!(
-                (local_db - global_db).abs() < 0.03,
-                "hz={hz} local={local_db} global={global_db}"
+                (global_db - expected_db).abs() < 0.15,
+                "hz={hz} expected={expected_db} global={global_db}"
             );
+            if hz >= 8000. {
+                assert!((local_db - global_db).abs() <= 2.2);
+                saw_direction_contrast |= (local_db - global_db).abs() > 0.005;
+            } else {
+                assert!((local_db - global_db).abs() < 0.03);
+            }
         }
+        assert!(saw_direction_contrast, "plain bed gained no DTF contrast");
     }
     #[test]
     fn per_source_mode_hands_off_without_stacking_final_and_source_filters() {
@@ -1013,10 +1036,7 @@ mod renderer_tests {
         for _ in 0..3000 {
             e.diffuse_field.process([0.01, 0.01]);
         }
-        assert_eq!(
-            e.diffuse_field.current(),
-            output_device::Profile::Reference
-        );
+        assert_eq!(e.diffuse_field.current(), output_device::Profile::Reference);
         e.reconcile_diffuse_field_mode(false).unwrap();
         assert!(e.per_source_diffuse_field_target);
         assert!(
@@ -1029,6 +1049,9 @@ mod renderer_tests {
             ..Default::default()
         };
         source.diffuse_field.prepare(48000, true).unwrap();
+        source
+            .diffuse_field
+            .set_direction_curve(Some([1.5, -1.0, 1.0, -1.5]));
         assert_eq!(source.diffuse_field.mix(), 1.0);
         e.sources.insert("bed:0".into(), source);
 
@@ -1088,10 +1111,7 @@ mod renderer_tests {
         for i in 0..100 {
             e.diffuse_field.process([(i as f32 * 0.03).sin() * 0.01; 2]);
         }
-        assert_eq!(
-            e.diffuse_field.target(),
-            output_device::Profile::Reference
-        );
+        assert_eq!(e.diffuse_field.target(), output_device::Profile::Reference);
         e.set_listening_profile(super::Settings {
             diffuse_field_tuning: true,
             ..Default::default()
@@ -1142,18 +1162,12 @@ mod renderer_tests {
             output_device::Profile::Reference,
             "disabling the parent must not activate the final filter while sources are wet"
         );
-        assert_eq!(
-            e.diffuse_field.target(),
-            output_device::Profile::Reference
-        );
+        assert_eq!(e.diffuse_field.target(), output_device::Profile::Reference);
 
         let mut output = vec![0.; 2_400 * 2];
         e.render_into(&mut output, 2);
         assert_eq!(e.sources["bed:left"].diffuse_field.mix(), 0.0);
-        assert_eq!(
-            e.diffuse_field.current(),
-            output_device::Profile::Reference
-        );
+        assert_eq!(e.diffuse_field.current(), output_device::Profile::Reference);
     }
     #[test]
     fn live_per_source_handoff_fades_existing_sources_in_from_dry() {
@@ -1196,10 +1210,7 @@ mod renderer_tests {
         .unwrap();
         let mut fade_out = vec![0.; 2_400 * 2];
         e.render_into(&mut fade_out, 2);
-        assert_eq!(
-            e.diffuse_field.current(),
-            output_device::Profile::Reference
-        );
+        assert_eq!(e.diffuse_field.current(), output_device::Profile::Reference);
         assert_eq!(e.sources["bed:left"].diffuse_field.mix(), 0.0);
         let mut fade_in = vec![0.; convolution::DEFAULT_PARTITION * 2];
         e.render_into(&mut fade_in, 2);

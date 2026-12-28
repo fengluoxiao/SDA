@@ -143,6 +143,7 @@ pub(crate) fn supports_diffuse_field(rate: u32) -> bool {
 /// callers only supply the source-rate PCM and a boolean target.
 pub(crate) struct MonoProcessor {
     filters: Option<[FixedBiquad; DIFFUSE_FIELD_REFERENCE_STAGE_COUNT]>,
+    direction: crate::diffuse_field_direction::Processor,
     rate: u32,
     mix: f32,
     target: bool,
@@ -152,6 +153,7 @@ impl Default for MonoProcessor {
     fn default() -> Self {
         Self {
             filters: None,
+            direction: Default::default(),
             rate: 0,
             mix: 0.0,
             target: false,
@@ -161,10 +163,14 @@ impl Default for MonoProcessor {
 
 impl MonoProcessor {
     pub(crate) fn prepare(&mut self, rate: u32, target: bool) -> Result<(), String> {
+        if !target {
+            self.direction.set_curve(None);
+        }
         // The default off state is allocation-free. A source that has never
         // been enabled does not need coefficient setup just because a render
         // block is prepared.
         if !target && self.filters.is_none() {
+            self.direction.disable_immediately();
             self.rate = rate;
             self.mix = 0.0;
             self.target = false;
@@ -175,40 +181,65 @@ impl MonoProcessor {
             self.rate = rate;
             self.mix = if target { 1.0 } else { 0.0 };
         }
+        self.direction.prepare(rate)?;
         self.target = target;
         Ok(())
     }
 
     pub(crate) fn mix(&self) -> f32 {
-        self.mix
+        self.mix.max(self.direction.mix())
+    }
+
+    pub(crate) fn is_idle(&self) -> bool {
+        self.mix == 0.0 && !self.target && self.direction.is_idle()
+    }
+
+    pub(crate) fn set_direction_curve(&mut self, curve: Option<[f32; 4]>) {
+        self.direction.set_curve(curve);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn direction_target_db(&self) -> Option<[f32; 4]> {
+        self.direction.target_db()
     }
 
     pub(crate) fn process(&mut self, input: f32) -> f32 {
         let target = if self.target { 1.0 } else { 0.0 };
-        if self.mix == 0.0 && target == 0.0 {
+        if self.mix == 0.0 && target == 0.0 && self.direction.is_idle() {
             return input;
         }
-        let Some(filters) = &mut self.filters else {
-            return input;
-        };
-        let mut wet = f64::from(input);
-        for stage in filters {
-            wet = stage.process(wet);
-        }
-        let current = self.mix;
-        if current != target {
-            let step = 1.0 / (self.rate.max(1) as f32 * 0.05);
-            self.mix = (current + (target - current).clamp(-step, step)).clamp(0.0, 1.0);
-            if self.mix == 0.0 {
-                self.reset_history();
+        let mixed = if self.mix == 0.0 && target == 0.0 {
+            input
+        } else {
+            let Some(filters) = &mut self.filters else {
+                return self.direction.process(input);
+            };
+            let mut wet = f64::from(input);
+            for stage in filters {
+                wet = stage.process(wet);
             }
-        }
-        input * (1.0 - current) + wet as f32 * current
+            let current = self.mix;
+            if current != target {
+                let step = 1.0 / (self.rate.max(1) as f32 * 0.05);
+                self.mix = (current + (target - current).clamp(-step, step)).clamp(0.0, 1.0);
+                if self.mix == 0.0 {
+                    if let Some(filters) = &mut self.filters {
+                        for stage in filters {
+                            stage.z1 = 0.0;
+                            stage.z2 = 0.0;
+                        }
+                    }
+                }
+            }
+            input * (1.0 - current) + wet as f32 * current
+        };
+        self.direction.process(mixed)
     }
 
     pub(crate) fn disable_immediately(&mut self) {
         self.target = false;
         self.mix = 0.0;
+        self.direction.disable_immediately();
         self.reset_history();
     }
 
@@ -225,6 +256,7 @@ impl MonoProcessor {
                 stage.z2 = 0.0;
             }
         }
+        self.direction.reset_history();
     }
 }
 
@@ -315,15 +347,45 @@ impl Bank {
         })
     }
     /// Called on the native control/preparation thread, never per sample.
-    pub fn prepared(p:&sda_headphone::Prepared,revision:u64)->Self {
-        let stages=p.coefficients.iter().map(|&c|FixedBiquad{c,z1:0.0,z2:0.0}).collect::<Vec<_>>();
-        Self{profile:Profile::Reference,id:p.file_sha256.clone(),revision,monitor:p.monitor.clone(),
-            filters:if stages.is_empty() && p.gain==1.0{None}else{Some([stages.clone(),stages])},gain:p.gain}
+    pub fn prepared(p: &sda_headphone::Prepared, revision: u64) -> Self {
+        let stages = p
+            .coefficients
+            .iter()
+            .map(|&c| FixedBiquad {
+                c,
+                z1: 0.0,
+                z2: 0.0,
+            })
+            .collect::<Vec<_>>();
+        Self {
+            profile: Profile::Reference,
+            id: p.file_sha256.clone(),
+            revision,
+            monitor: p.monitor.clone(),
+            filters: if stages.is_empty() && p.gain == 1.0 {
+                None
+            } else {
+                Some([stages.clone(), stages])
+            },
+            gain: p.gain,
+        }
     }
-    pub fn identity(revision:u64)->Self {let mut bank=Self::new(Profile::Reference,48000).unwrap();bank.revision=revision;bank}
-    pub fn monitor(&self)->Option<&crate::monitor::Settings>{self.monitor.as_ref()}
-    pub fn revision(&self)->u64{self.revision}
-    pub fn active(&self)->bool{self.monitor.as_ref().is_some_and(|m|m.enabled) || self.filters.as_ref().is_some_and(|f|!f[0].is_empty()) || self.gain!=1.0}
+    pub fn identity(revision: u64) -> Self {
+        let mut bank = Self::new(Profile::Reference, 48000).unwrap();
+        bank.revision = revision;
+        bank
+    }
+    pub fn monitor(&self) -> Option<&crate::monitor::Settings> {
+        self.monitor.as_ref()
+    }
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+    pub fn active(&self) -> bool {
+        self.monitor.as_ref().is_some_and(|m| m.enabled)
+            || self.filters.as_ref().is_some_and(|f| !f[0].is_empty())
+            || self.gain != 1.0
+    }
     fn process(&mut self, input: [f32; 2]) -> [f32; 2] {
         let Some(filters) = &mut self.filters else {
             return input;
@@ -367,16 +429,37 @@ impl Processor {
             .unwrap_or(&self.current)
             .profile
     }
-    fn target_bank(&self)->&Bank{self.queued.as_ref().or(self.next.as_ref()).unwrap_or(&self.current)}
-    pub(crate) fn codes(&self)->(u8,u8){let code=|b:&Bank|if b.profile==Profile::Reference && b.id!=Profile::Reference.id(){2}else{b.profile as u8};(code(&self.current),code(self.target_bank()))}
-    pub(crate) fn revisions(&self)->(u64,u64){(self.current.revision,self.target_bank().revision)}
-    pub(crate) fn active(&self)->bool{self.current.active() || self.next.as_ref().is_some_and(Bank::active) || self.queued.as_ref().is_some_and(Bank::active)}
+    fn target_bank(&self) -> &Bank {
+        self.queued
+            .as_ref()
+            .or(self.next.as_ref())
+            .unwrap_or(&self.current)
+    }
+    pub(crate) fn codes(&self) -> (u8, u8) {
+        let code = |b: &Bank| {
+            if b.profile == Profile::Reference && b.id != Profile::Reference.id() {
+                2
+            } else {
+                b.profile as u8
+            }
+        };
+        (code(&self.current), code(self.target_bank()))
+    }
+    pub(crate) fn revisions(&self) -> (u64, u64) {
+        (self.current.revision, self.target_bank().revision)
+    }
+    pub(crate) fn active(&self) -> bool {
+        self.current.active()
+            || self.next.as_ref().is_some_and(Bank::active)
+            || self.queued.as_ref().is_some_and(Bank::active)
+    }
     pub(crate) fn set(&mut self, profile: Profile, immediate: bool) -> Result<(), String> {
         if self.target_bank().id == profile.id() {
             return Ok(());
         }
         let bank = Bank::new(profile, self.rate)?;
-        self.install(bank,immediate);Ok(())
+        self.install(bank, immediate);
+        Ok(())
     }
     /// Reverse an in-progress crossfade without moving backwards through the
     /// already-applied weights. Swapping the two banks and reflecting the
@@ -398,11 +481,15 @@ impl Processor {
         self.frame = self.fade.saturating_sub(self.frame);
         true
     }
-    pub(crate) fn install(&mut self, bank:Bank, immediate:bool) {
-        if self.target_bank().id==bank.id {
-            if let Some(queued)=&mut self.queued{queued.revision=bank.revision;}
-            else if let Some(next)=&mut self.next{next.revision=bank.revision;}
-            else {self.current.revision=bank.revision;}
+    pub(crate) fn install(&mut self, bank: Bank, immediate: bool) {
+        if self.target_bank().id == bank.id {
+            if let Some(queued) = &mut self.queued {
+                queued.revision = bank.revision;
+            } else if let Some(next) = &mut self.next {
+                next.revision = bank.revision;
+            } else {
+                self.current.revision = bank.revision;
+            }
             return;
         }
         if immediate {
@@ -428,16 +515,22 @@ impl Processor {
         if self.frame >= self.fade {
             self.current = self.next.take().unwrap();
             self.frame = 0;
-            self.next = self
-                .queued
-                .take()
-                .filter(|bank| bank.id != self.current.id);
+            self.next = self.queued.take().filter(|bank| bank.id != self.current.id);
         }
         result
     }
     pub(crate) fn reset(&mut self) {
-        if let Some(latest)=self.queued.take().or_else(||self.next.take()){self.current=latest;}
-        if let Some(filters)=&mut self.current.filters{for ear in filters{for stage in ear{stage.z1=0.0;stage.z2=0.0;}}}
+        if let Some(latest) = self.queued.take().or_else(|| self.next.take()) {
+            self.current = latest;
+        }
+        if let Some(filters) = &mut self.current.filters {
+            for ear in filters {
+                for stage in ear {
+                    stage.z1 = 0.0;
+                    stage.z2 = 0.0;
+                }
+            }
+        }
         self.next = None;
         self.queued = None;
         self.frame = 0;
@@ -449,18 +542,34 @@ mod tests {
     use super::*;
     #[test]
     fn imported_xm5_matches_existing_native_samples_and_reset_keeps_latest_revision() {
-        let profile=sda_headphone::decode(include_bytes!("../assets/sony-wh1000xm5/profile.sdaheadphone")).unwrap();
-        let mut original=Processor::new(48000);original.set(Profile::SonyWh1000Xm5,true).unwrap();
-        let mut imported=Processor::new(48000);imported.install(Bank::prepared(&profile.prepared,41),true);
+        let profile = sda_headphone::decode(include_bytes!(
+            "../assets/sony-wh1000xm5/profile.sdaheadphone"
+        ))
+        .unwrap();
+        let mut original = Processor::new(48000);
+        original.set(Profile::SonyWh1000Xm5, true).unwrap();
+        let mut imported = Processor::new(48000);
+        imported.install(Bank::prepared(&profile.prepared, 41), true);
         for i in 0..16384 {
-            let input=[(i as f32*0.13).sin()*0.1,(i as f32*0.07).cos()*0.2];
-            assert_eq!(original.process(input),imported.process(input),"PCM difference at {i}");
+            let input = [(i as f32 * 0.13).sin() * 0.1, (i as f32 * 0.07).cos() * 0.2];
+            assert_eq!(
+                original.process(input),
+                imported.process(input),
+                "PCM difference at {i}"
+            );
         }
-        imported.install(Bank::identity(42),false);for _ in 0..900{imported.process([0.01;2]);}
-        let mut next=(*profile.prepared).clone();next.file_sha256="other-validated-revision".into();
-        imported.install(Bank::prepared(&next,43),false);imported.reset();
-        assert_eq!(imported.revisions(),(43,43));assert_eq!(imported.process([0.0;2]),[0.0;2]);
-        imported.install(Bank::prepared(&next,44),false);assert_eq!(imported.revisions(),(44,44));
+        imported.install(Bank::identity(42), false);
+        for _ in 0..900 {
+            imported.process([0.01; 2]);
+        }
+        let mut next = (*profile.prepared).clone();
+        next.file_sha256 = "other-validated-revision".into();
+        imported.install(Bank::prepared(&next, 43), false);
+        imported.reset();
+        assert_eq!(imported.revisions(), (43, 43));
+        assert_eq!(imported.process([0.0; 2]), [0.0; 2]);
+        imported.install(Bank::prepared(&next, 44), false);
+        assert_eq!(imported.revisions(), (44, 44));
     }
     #[test]
     #[ignore = "explicit coefficient/ear-timing audit; requires SDA_XM5_IMPULSE_FILE"]
@@ -677,8 +786,8 @@ mod tests {
             .into_iter()
             .map(|(hz, target)| response_db(hz) - target)
             .collect::<Vec<_>>();
-        let rms = (errors.iter().map(|error| error * error).sum::<f64>() / errors.len() as f64)
-            .sqrt();
+        let rms =
+            (errors.iter().map(|error| error * error).sum::<f64>() / errors.len() as f64).sqrt();
         let maximum = errors.iter().map(|error| error.abs()).fold(0.0, f64::max);
         assert!(
             rms < 0.23,
@@ -710,12 +819,8 @@ mod tests {
     fn diffuse_field_transition_reversal_is_sample_continuous_and_ends_at_the_reversed_target() {
         let mut untouched = Processor::new(48_000);
         let mut reference = Processor::new(48_000);
-        untouched
-            .set(Profile::DiffuseFieldReference, true)
-            .unwrap();
-        reference
-            .set(Profile::DiffuseFieldReference, true)
-            .unwrap();
+        untouched.set(Profile::DiffuseFieldReference, true).unwrap();
+        reference.set(Profile::DiffuseFieldReference, true).unwrap();
         untouched.set(Profile::Reference, false).unwrap();
         assert!(untouched.reverse_transition());
         assert_eq!(untouched.current(), Profile::DiffuseFieldReference);
@@ -728,16 +833,15 @@ mod tests {
 
         let mut reversed = Processor::new(48000);
         let mut forward = Processor::new(48000);
-        reversed
-            .set(Profile::DiffuseFieldReference, true)
-            .unwrap();
-        forward
-            .set(Profile::DiffuseFieldReference, true)
-            .unwrap();
+        reversed.set(Profile::DiffuseFieldReference, true).unwrap();
+        forward.set(Profile::DiffuseFieldReference, true).unwrap();
         reversed.set(Profile::Reference, false).unwrap();
         forward.set(Profile::Reference, false).unwrap();
         for i in 0..123 {
-            let input = [(i as f32 * 0.031).sin() * 0.1, (i as f32 * 0.047).cos() * 0.08];
+            let input = [
+                (i as f32 * 0.031).sin() * 0.1,
+                (i as f32 * 0.047).cos() * 0.08,
+            ];
             assert_eq!(reversed.process(input), forward.process(input));
         }
         assert!(reversed.reverse_transition());
@@ -766,7 +870,10 @@ mod tests {
 
         let mut off = MonoProcessor::default();
         off.prepare(48_000, false).unwrap();
-        assert!(off.filters.is_none(), "disabled source allocated filter state");
+        assert!(
+            off.filters.is_none(),
+            "disabled source allocated filter state"
+        );
         assert_eq!(off.process(0.125), 0.125);
         assert!(off.prepare(8_000, true).is_err());
 

@@ -3,7 +3,7 @@ type Profile = { rear: number; height: number; bassDb: number; trebleDb: number;
 type NumericKey = "rear" | "height" | "bassDb" | "trebleDb";
 const defaults: Profile = { rear: 1, height: 1, bassDb: 0, trebleDb: 0, diffuseFieldTuning: false, perSourceDiffuseField: false };
 const perSourceLabel = "逐声源单独计算扩散场";
-const perSourceDescription = "使用同一组通用固定扩散场目标，对每个声道和音频对象分别计算响应后再混合；实时移动对象仍按原位置与运动时序计算，不改变方向、轨迹或播放速度。需先开启“使用完全扩散场调音”，关闭总开关时会自动关闭；不分析歌曲、不创建缓存、不增加打开等待。";
+const perSourceDescription = "从当前 HRTF 的全部实测方向按球面权重计算扩散场平均（HDF）功率，再按每个声道和音频对象的实时方向应用四段高频对比；每个频带最多 ±2 dB，球面加权平均为零，保留左右耳到达时间差、声级差、原有相位和运动轨迹。需先开启“使用完全扩散场调音”，关闭总开关时会自动关闭；不读取耳机型号，不分析歌曲、不创建缓存，也不增加打开等待。";
 const rows: {key:NumericKey;label:string;min:number;max:number;step:number;description:string}[] = [
   {key:"rear",label:"后方辨识",min:.5,max:1.5,step:.1,description:"只调整原有细节，保留声源位置"},
   {key:"height",label:"上下辨识",min:.5,max:1.5,step:.1,description:"头顶和底部方向连续变化"},
@@ -53,7 +53,7 @@ export function ListeningProfilePanel({ calibrationDisabled = false, diffuseFiel
     </label>
     <p className="dim">依据 HE 1 官方手册第 54 页的完整 22 点扩散场参考偏差，反向修正到理想扩散场的零偏差参考线，不复刻 HE 1 的剩余音色，也不替代对当前耳机的个体测量；它会对任意耳机或扬声器的 SDA 输出使用同一组修正，并叠加在现有输出配置之后。文件混音参数和硬件监听旁路时不生效。</p>
     <label className="settings-switch" style={{opacity:candidate.diffuseFieldTuning?1:.55}} title={perSourceDescription}>
-      <span>{perSourceLabel} <small>声道 + objects 独立计算 · 需先开启“使用完全扩散场调音”</small></span>
+      <span>{perSourceLabel} <small>声道 + objects 方向相关频带对比 · 每频带最多 ±2 dB · 不改 ITD/ILD 与运动时序</small></span>
       <input type="checkbox" role="switch" checked={candidate.perSourceDiffuseField}
         disabled={!candidate.diffuseFieldTuning}
         onChange={e=>setPerSourceDiffuseField(e.target.checked)} />

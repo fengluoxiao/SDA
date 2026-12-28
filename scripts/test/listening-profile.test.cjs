@@ -7,15 +7,15 @@ const native=require('../../apps/desktop/listening-profile.cjs');
 for(const value of [null,{},[],{rear:NaN,height:1,bassDb:0,trebleDb:0},{rear:1,height:2,bassDb:0,trebleDb:0},{rear:true,height:1,bassDb:0,trebleDb:0}]){
  assert.deepEqual(listeningProfile(value),DEFAULT_LISTENING_PROFILE);assert.throws(()=>native.validate(value));
 }
-assert.deepEqual(native.validate({rear:.5,height:1.5,bassDb:-3,trebleDb:3}),{rear:.5,height:1.5,bassDb:-3,trebleDb:3});
+assert.deepEqual(native.validate({rear:.5,height:1.5,bassDb:-3,trebleDb:3}),{rear:.5,height:1.5,bassDb:-3,trebleDb:3,diffuseFieldTuning:false,perSourceDiffuseField:false});
 const {showListeningCalibration}=load('listening-calibration');
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 async function click(text){const d=dialogs.pop();assert(d,'missing sheet '+text);const b=d[2].find(x=>x.text===text);assert(b,`missing ${text} in ${d[0]}`);b.onPress?.();await tick();}
 (async()=>{
- const saved=[];const p={playing:true,paused:false,spatialEnhancementEnabled:true,listeningProfile:{rear:1,height:1,bassDb:0,trebleDb:0},setListeningProfile:async s=>saved.push({...s})};
+ const saved=[];const p={playing:true,paused:false,spatialEnhancementEnabled:true,listeningProfile:{rear:1,height:1,bassDb:0,trebleDb:0,diffuseFieldTuning:false,perSourceDiffuseField:false},setListeningProfile:async s=>saved.push({...s})};
  showListeningCalibration(p);await click('开始试听');
  for(const [choice]of [['清晰'],['柔和'],['厚实 +2 dB'],['柔和 −2 dB']]){await click('调整并试听');await click(choice);await click('下一步');}
- assert.deepEqual(saved.at(-1),{rear:1.5,height:.5,bassDb:2,trebleDb:-2});
+ assert.deepEqual(saved.at(-1),{rear:1.5,height:.5,bassDb:2,trebleDb:-2,diffuseFieldTuning:false,perSourceDiffuseField:false});
  await click('听进入前设置');assert.deepEqual(saved.at(-1),p.listeningProfile);
  await click('听本次选择');assert.equal(saved.at(-1).rear,1.5);
  await click('保存本次选择');assert.equal(saved.at(-1).trebleDb,-2);

@@ -6,21 +6,18 @@
 //! the Android/iOS audio engines. Process IO (stdin/stdout JSONL) stays in
 //! the binary.
 
-
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     io::{self, Read, Write},
     sync::{
-        Arc,
-        RwLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, RwLock,
     },
     thread,
     time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
-
 
 const PROTOCOL: u32 = 7;
 pub const OBJECT_EXTENT_ALGORITHM: &str = object_extent::ALGORITHM;
@@ -52,125 +49,130 @@ const OBJECT_ACTIVITY_QUEUE_CAPACITY: usize = 512;
 #[cfg(target_os = "android")]
 pub mod aaudio_output;
 mod adm_zone;
+#[cfg(any(target_os = "android", test))]
+pub mod android_audio_cpu;
+pub mod authored;
+pub mod bed_export;
 pub mod bus_renderer;
 pub mod callback_output;
-pub mod bed_export;
-pub mod authored;
 pub mod cinema;
-mod spatial_cues;
-mod shared_depth;
-mod shared_clarity;
-#[cfg(test)]
-mod shared_clarity_integration_tests;
-#[cfg(test)]
-mod selected_base_tests;
-#[cfg(test)]
-mod spatial_mode_transition_tests;
+pub mod convolution;
+mod front_ear;
 #[cfg(test)]
 mod front_presentation_tests;
-#[cfg(test)]
-mod spatial_contract_tests;
-#[cfg(test)]
-mod object_independence_tests;
+#[cfg(target_os = "android")]
+pub mod nnapi_runtime;
 #[cfg(test)]
 mod object_extent_experiment;
 #[cfg(test)]
-mod spatial_literature_audit;
-mod front_ear;
-pub mod convolution;
+mod object_independence_tests;
 pub mod reference_convolution;
+#[cfg(test)]
+mod selected_base_tests;
+mod shared_clarity;
+#[cfg(test)]
+mod shared_clarity_integration_tests;
+mod shared_depth;
+#[cfg(test)]
+mod spatial_contract_tests;
+mod spatial_cues;
+#[cfg(test)]
+mod spatial_literature_audit;
+#[cfg(test)]
+mod spatial_mode_transition_tests;
 pub mod spectral_accelerator;
-#[cfg(any(target_os = "android", test))]
-pub mod android_audio_cpu;
-#[cfg(target_os = "android")]
-pub mod nnapi_runtime;
 pub const SPATIAL_BALANCE_ALGORITHM: &str = "perceptual-mask-transient-measured-headroom-v3";
 pub const BUILD_REVISION: &str = env!("SDA_RENDERER_REVISION");
-fn default_reference_set() -> String { "hrtf-dense".into() }
-fn default_reference_gain() -> f32 { 0.5011872 }
+fn default_reference_set() -> String {
+    "hrtf-dense".into()
+}
+fn default_reference_gain() -> f32 {
+    0.5011872
+}
 #[cfg(target_vendor = "apple")]
 mod apple_fft;
-mod filter_preparation;
 mod audio_executor;
+mod compatible_pcm;
 pub mod direct_renderer;
 pub mod directional;
-mod object_extent;
-mod triangle_support;
 pub mod dsp;
-pub mod plain_downmix;
-mod compatible_pcm;
+mod filter_preparation;
 pub mod focus;
 mod front_common;
+mod object_extent;
+pub mod plain_downmix;
+mod triangle_support;
 #[cfg(feature = "pcm-diagnostic")]
 pub use front_common::audit_reference_meter;
-mod spatial_balance;
+mod auxiliary_balance;
+mod diffuse_field_direction;
+mod directional_detail;
+pub mod listening_profile;
 mod master_preamp;
 mod output_dynamics;
-mod auxiliary_balance;
-mod temporal_detail;
-mod directional_detail;
 mod perceptual_masking;
-pub mod listening_profile;
 #[cfg(test)]
 mod rear_motion_tests;
+mod spatial_balance;
+mod temporal_detail;
 
 pub use sda_render_metadata as dolby_trim;
-mod dolby_trim_render;
-#[cfg(test)]
-mod temporal_detail_integration_tests;
 #[cfg(test)]
 mod auxiliary_balance_tests;
-mod true_peak_detector;
-mod true_peak_guard;
-#[cfg(test)]
-mod production_output_tests;
-mod spatial_layer;
+mod dolby_trim_render;
 pub mod hardware;
+mod head_motion;
 #[allow(dead_code)]
 pub mod headphone;
-pub mod output_device;
 pub mod hrtf;
 pub mod monitor;
 pub mod near_field;
-mod head_motion;
-mod spatial_presentation;
-pub const SPATIAL_PRESENTATION_ALGORITHM:&str=spatial_presentation::ALGORITHM;
+pub mod output_device;
 #[cfg(test)]
-mod near_field_scene_tests;
+mod production_output_tests;
+mod spatial_layer;
+mod spatial_presentation;
+#[cfg(test)]
+mod temporal_detail_integration_tests;
+mod true_peak_detector;
+mod true_peak_guard;
+pub const SPATIAL_PRESENTATION_ALGORITHM: &str = spatial_presentation::ALGORITHM;
+mod android_output_policy;
 #[cfg(test)]
 mod atmos_front_pair_probe;
-#[cfg(any(test, feature = "pcm-diagnostic"))]
-pub mod mix_parity_probe;
-#[cfg(test)]
-mod ku100_song_probe;
+pub mod cpu_budget;
 #[cfg(test)]
 mod ku100_motion_probe;
 #[cfg(test)]
-mod sd660_perf_tests;
+mod ku100_song_probe;
+pub mod live_spatial_cues;
+#[cfg(any(test, feature = "pcm-diagnostic"))]
+pub mod mix_parity_probe;
+#[cfg(test)]
+mod near_field_scene_tests;
 pub mod object_mixer;
 pub mod occlusion;
 pub mod output_monitor;
+mod output_pull;
 pub mod pcm_coverage;
 pub mod pcm_ring;
 pub mod performance;
 pub mod performance_simulation;
 pub mod protocol;
-pub mod remote_audio;
-pub mod cpu_budget;
 pub mod realtime;
-mod android_output_policy;
-mod output_pull;
+pub mod reference_room;
+pub mod remote_audio;
 pub mod remote_sync;
 pub mod render_command;
-pub mod live_spatial_cues;
-pub mod reference_room;
+#[cfg(test)]
+mod sd660_perf_tests;
 pub mod source_extent;
 pub mod spatial;
-pub mod stereo_fifo;
 mod stereo_bass;
 #[cfg(test)]
 mod stereo_bass_tests;
-pub const STEREO_BASS_PRESERVATION:&str="front-direct-mirror-lowband-v2";
+pub mod stereo_fifo;
+pub const STEREO_BASS_PRESERVATION: &str = "front-direct-mirror-lowband-v2";
 pub mod vbap;
 
 pub mod device_output;
@@ -187,7 +189,9 @@ pub enum SpeakerFocus {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Command {
-    SetDownmixTrims { updates: Vec<dolby_trim::TrimUpdate> },
+    SetDownmixTrims {
+        updates: Vec<dolby_trim::TrimUpdate>,
+    },
     SetPerformance {
         enabled: bool,
         path: Option<String>,
@@ -214,8 +218,12 @@ pub enum Command {
     SetDirectionalHrtf {
         enabled: bool,
     },
-    SetBinauralEnabled { enabled: bool },
-    SetObjectRendering { enabled: bool },
+    SetBinauralEnabled {
+        enabled: bool,
+    },
+    SetObjectRendering {
+        enabled: bool,
+    },
     SetLfeMuted {
         muted: bool,
     },
@@ -226,11 +234,26 @@ pub enum Command {
     SetVolume {
         volume: f32,
     },
-    SetSpatialEnhancement { enabled: bool },
-    SetListeningProfile { settings: listening_profile::Settings },
-    SetReferenceMonitor { id: String, layout: String, #[serde(default = "default_reference_set")] set: String, #[serde(default = "default_reference_gain")] gain: f32 },
-    SetAuthoredProcessing { settings: authored::Processing },
-    ConfigureAuthoredScene { scene: authored::Scene },
+    SetSpatialEnhancement {
+        enabled: bool,
+    },
+    SetListeningProfile {
+        settings: listening_profile::Settings,
+    },
+    SetReferenceMonitor {
+        id: String,
+        layout: String,
+        #[serde(default = "default_reference_set")]
+        set: String,
+        #[serde(default = "default_reference_gain")]
+        gain: f32,
+    },
+    SetAuthoredProcessing {
+        settings: authored::Processing,
+    },
+    ConfigureAuthoredScene {
+        scene: authored::Scene,
+    },
     SetSpatialLayerGain {
         #[serde(rename = "gainDb")]
         gain_db: f32,
@@ -243,7 +266,9 @@ pub enum Command {
         #[serde(rename = "gainDb")]
         gain_db: f32,
     },
-    SetAppleLoudness { enabled: bool },
+    SetAppleLoudness {
+        enabled: bool,
+    },
     SetProgramEnabled {
         enabled: bool,
     },
@@ -259,7 +284,9 @@ pub enum Command {
         low_cut: bool,
     },
     ClearHeadphoneCompensation,
-    SetOutputDeviceProfile { profile: output_device::Profile },
+    SetOutputDeviceProfile {
+        profile: output_device::Profile,
+    },
     RemoveSource {
         id: String,
         at: u64,
@@ -332,7 +359,10 @@ pub enum Command {
     Reset {
         origin: u64,
     },
-    SeekReset { origin: u64, target: u64 },
+    SeekReset {
+        origin: u64,
+        target: u64,
+    },
     Health,
     ListOutputDevices,
     OpenAsioControlPanel,
@@ -487,7 +517,11 @@ impl AudioOutput for WavDumpOutput {
 }
 
 /// Minimal 16-bit PCM WAV encoder for arbitrary channel counts.
-pub fn encode_wav_i16_multichannel(interleaved: &[f32], sample_rate: u32, channels: u16) -> Vec<u8> {
+pub fn encode_wav_i16_multichannel(
+    interleaved: &[f32],
+    sample_rate: u32,
+    channels: u16,
+) -> Vec<u8> {
     let data_len = (interleaved.len() * 2) as u32;
     let block_align = channels * 2;
     let mut out = Vec::with_capacity(44 + data_len as usize);
@@ -545,8 +579,14 @@ pub fn write_event(event: &Event) {
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Event<'a> {
-    MonitorState { settings: &'a monitor::Settings, #[serde(rename="profileOwned")] profile_owned:bool },
-    FilePlayback { data: serde_json::Value },
+    MonitorState {
+        settings: &'a monitor::Settings,
+        #[serde(rename = "profileOwned")]
+        profile_owned: bool,
+    },
+    FilePlayback {
+        data: serde_json::Value,
+    },
     OutputDevices {
         status: output_manager::Status,
         devices: Vec<output_manager::Endpoint>,
@@ -855,10 +895,11 @@ pub struct Source {
     /// Per-channel/per-object diffuse-field filter. Lazy so test and protocol
     /// constructions that never enable this mode pay no coefficient setup.
     diffuse_field: output_device::MonoProcessor,
+    diffuse_field_direction: Option<([f32; 3], f32)>,
     kind: SourceKind,
     /// Canonical decoder bed label retained so a layout change can re-resolve it.
     bed_label: Option<String>,
-    authored_bed_position: Option<[f32;3]>,
+    authored_bed_position: Option<[f32; 3]>,
     bed_events: BTreeMap<u64, String>,
     /// Parsed once at declaration; avoids source-ID parsing in the mix loop.
     object_id: Option<u32>,
@@ -889,7 +930,7 @@ pub struct Source {
     zone_exclusion: std::sync::Arc<[adm_zone::Zone]>,
     diffusion_mix: f32,
     diffuse_route: [f32; vbap::MAX_BUS_COUNT],
-    envelopment_route: [f32;vbap::MAX_BUS_COUNT],
+    envelopment_route: [f32; vbap::MAX_BUS_COUNT],
     spatial_events: BTreeMap<u64, SpatialEvent>,
     motion: Option<SpatialEvent>,
     bus_gains: [f32; vbap::MAX_BUS_COUNT],
@@ -924,8 +965,12 @@ pub struct Source {
 }
 
 impl Source {
-    fn render_position(&self) -> [f32;3] {
-        [self.position[0], self.position[1]*self.dolby_y_scale, self.position[2]]
+    fn render_position(&self) -> [f32; 3] {
+        [
+            self.position[0],
+            self.position[1] * self.dolby_y_scale,
+            self.position[2],
+        ]
     }
 }
 impl Default for Source {
@@ -935,6 +980,7 @@ impl Default for Source {
             perf_mix_samples: 0,
             samples: pcm_ring::AbsolutePcmRing::new(MAX_PENDING_SAMPLES),
             diffuse_field: output_device::MonoProcessor::default(),
+            diffuse_field_direction: None,
             bass_split: None,
             direct: None,
             continuous: None,
@@ -976,7 +1022,7 @@ impl Default for Source {
             zone_exclusion: Default::default(),
             diffusion_mix: 0.0,
             diffuse_route: [0.0; vbap::MAX_BUS_COUNT],
-            envelopment_route: [0.0;vbap::MAX_BUS_COUNT],
+            envelopment_route: [0.0; vbap::MAX_BUS_COUNT],
             spatial_events: BTreeMap::new(),
             motion: None,
             bus_gains: [0.0; vbap::MAX_BUS_COUNT],
@@ -1012,7 +1058,9 @@ pub struct ObjectActivitySnapshot {
 }
 
 impl Default for ObjectActivitySnapshot {
-    fn default() -> Self { Self::empty(0) }
+    fn default() -> Self {
+        Self::empty(0)
+    }
 }
 
 impl ObjectActivitySnapshot {
@@ -1073,7 +1121,7 @@ pub struct RuntimeTelemetry {
     pub authored_playback: AtomicBool,
     pub auxiliary_balance_enabled: AtomicBool,
     pub temporal_detail_enabled: AtomicBool,
-    temporal_detail_levels: [AtomicU64;4],
+    temporal_detail_levels: [AtomicU64; 4],
     auxiliary_balance_levels: [AtomicU64; 4],
     pub object_convolver_count: AtomicU64,
     pub continuous_object_count: AtomicU64,
@@ -1099,8 +1147,8 @@ pub struct RuntimeTelemetry {
     render_worst_bus_micros: AtomicU64,
 }
 
-#[derive(Clone,Debug,Serialize)]
-#[serde(rename_all="camelCase")]
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OutputDeviceStatus {
     pub backend: &'static str,
     pub hardware_xruns: Option<u64>,
@@ -1113,31 +1161,52 @@ pub struct OutputDeviceStatus {
 }
 impl RuntimeTelemetry {
     pub fn sounding_object_ids(&self) -> Vec<u32> {
-        if self.paused.load(Ordering::Acquire) || self.shutdown_requested.load(Ordering::Acquire) { return vec![]; }
-        self.object_activity.lock().expect("object activity lock").active_ids().to_vec()
+        if self.paused.load(Ordering::Acquire) || self.shutdown_requested.load(Ordering::Acquire) {
+            return vec![];
+        }
+        self.object_activity
+            .lock()
+            .expect("object activity lock")
+            .active_ids()
+            .to_vec()
     }
     pub fn clear_object_activity(&self) {
-        *self.object_activity.lock().expect("object activity lock") = ObjectActivitySnapshot::empty(0);
+        *self.object_activity.lock().expect("object activity lock") =
+            ObjectActivitySnapshot::empty(0);
     }
-    pub fn output_device_status(&self)->OutputDeviceStatus {
+    pub fn output_device_status(&self) -> OutputDeviceStatus {
         OutputDeviceStatus {
-            backend:match self.output_device_mode.load(Ordering::Acquire){1=>"aaudio-write-diagnostic",2=>"aaudio-callback",3=>"aaudio-write-fallback",_=>"external"},
-            hardware_xruns:self.output_device_xruns_supported.load(Ordering::Relaxed).then(||self.output_device_xruns.load(Ordering::Relaxed)),
-            buffer_frames:self.output_device_buffer_frames.load(Ordering::Relaxed),
-            burst_frames:self.output_device_burst_frames.load(Ordering::Relaxed),
-            performance_mode:self.output_device_performance_mode.load(Ordering::Relaxed),
-            error_code:self.output_device_error.load(Ordering::Relaxed),
-            recovering:self.output_device_recovering.load(Ordering::Acquire),
-            restarts:self.output_device_restarts.load(Ordering::Relaxed),
+            backend: match self.output_device_mode.load(Ordering::Acquire) {
+                1 => "aaudio-write-diagnostic",
+                2 => "aaudio-callback",
+                3 => "aaudio-write-fallback",
+                _ => "external",
+            },
+            hardware_xruns: self
+                .output_device_xruns_supported
+                .load(Ordering::Relaxed)
+                .then(|| self.output_device_xruns.load(Ordering::Relaxed)),
+            buffer_frames: self.output_device_buffer_frames.load(Ordering::Relaxed),
+            burst_frames: self.output_device_burst_frames.load(Ordering::Relaxed),
+            performance_mode: self.output_device_performance_mode.load(Ordering::Relaxed),
+            error_code: self.output_device_error.load(Ordering::Relaxed),
+            recovering: self.output_device_recovering.load(Ordering::Acquire),
+            restarts: self.output_device_restarts.load(Ordering::Relaxed),
         }
     }
     pub fn applied_program_gain_db(&self) -> f64 {
         f64::from_bits(self.program_gain_db_bits.load(Ordering::Acquire))
     }
     pub fn auxiliary_balance_levels(&self) -> [f64; 4] {
-        std::array::from_fn(|i| f64::from_bits(self.auxiliary_balance_levels[i].load(Ordering::Acquire)))
+        std::array::from_fn(|i| {
+            f64::from_bits(self.auxiliary_balance_levels[i].load(Ordering::Acquire))
+        })
     }
-    pub fn temporal_detail_levels(&self)->[f64;4]{std::array::from_fn(|i|f64::from_bits(self.temporal_detail_levels[i].load(Ordering::Acquire)))}
+    pub fn temporal_detail_levels(&self) -> [f64; 4] {
+        std::array::from_fn(|i| {
+            f64::from_bits(self.temporal_detail_levels[i].load(Ordering::Acquire))
+        })
+    }
     pub fn listener_yaw_degrees(&self) -> f64 {
         f64::from_bits(self.listener_yaw_degrees_bits.load(Ordering::Acquire))
     }
@@ -1145,62 +1214,154 @@ impl RuntimeTelemetry {
         self.callback_fifo_underrun_frames.load(Ordering::Relaxed)
     }
     pub fn render_timing(&self) -> (u64, u64, u64) {
-        (self.render_block_count.load(Ordering::Relaxed),
-         self.render_block_total_micros.load(Ordering::Relaxed),
-         self.render_block_max_micros.load(Ordering::Relaxed))
+        (
+            self.render_block_count.load(Ordering::Relaxed),
+            self.render_block_total_micros.load(Ordering::Relaxed),
+            self.render_block_max_micros.load(Ordering::Relaxed),
+        )
     }
     pub fn worst_stage_micros(&self) -> [u64; 7] {
-        [&self.render_worst_prepare_micros, &self.render_worst_fast_mix_micros,
-         &self.render_worst_fast_reduce_micros, &self.render_worst_sample_micros,
-         &self.render_worst_directional_micros, &self.render_worst_direct_micros,
-         &self.render_worst_bus_micros].map(|value| value.load(Ordering::Relaxed))
+        [
+            &self.render_worst_prepare_micros,
+            &self.render_worst_fast_mix_micros,
+            &self.render_worst_fast_reduce_micros,
+            &self.render_worst_sample_micros,
+            &self.render_worst_directional_micros,
+            &self.render_worst_direct_micros,
+            &self.render_worst_bus_micros,
+        ]
+        .map(|value| value.load(Ordering::Relaxed))
     }
     fn publish_rendering_state(&self, engine: &Engine) {
-        let (current,target)=engine.output_device.codes();
-        let (applied,requested)=engine.output_device.revisions();
-        self.output_device_current_revision.store(applied,Ordering::Release);
-        self.output_device_target_revision.store(requested,Ordering::Release);
-        self.headphone_fir_active.store(engine.headphone.active(),Ordering::Release);
-        self.profile_monitor_enabled.store(engine.cinema.monitor.enabled,Ordering::Release);
-        self.profile_hardware_enabled.store(engine.cinema.monitor.hardware.enabled,Ordering::Release);
-        self.output_device_bypassed.store(engine.authored.enabled || (engine.cinema.monitor.hardware.enabled && !engine.profile_monitor_active),Ordering::Release);
-        let active=engine.output_device.active()
-            && !engine.authored.enabled && !engine.cinema.monitor.hardware.enabled;
-        self.output_device_profiles.store(current as u32 | ((target as u32)<<8) | ((active as u32)<<16),Ordering::Release);
-        let yaw = engine.head_pose.and_then(spatial::normalize_quaternion).map_or(0.0, |q| {
-            let [x,y,z,w]=q.map(f64::from);
-            (2.0*(w*z+x*y)).atan2(1.0-2.0*(y*y+z*z)).to_degrees()
-        });
-        self.listener_yaw_degrees_bits.store(yaw.to_bits(),Ordering::Release);
-        self.program_enabled.store(engine.program_enabled, Ordering::Release);
-        self.stereo_bass_preservation_active.store(engine.binaural_enabled && engine.bus_renderer.as_ref().is_some_and(|b|b.stereo_bass_preservation_active()),Ordering::Release);
-        self.spatial_enhancement_enabled.store(engine.spatial_enhancement_enabled, Ordering::Release);
-        self.authored_playback.store(engine.authored.enabled,Ordering::Release);
-        self.auxiliary_balance_enabled.store(engine.auxiliary_balance.enabled(), Ordering::Release);
-        for (field,value) in self.auxiliary_balance_levels.iter().zip(engine.auxiliary_balance.levels()) {
+        let (current, target) = engine.output_device.codes();
+        let (applied, requested) = engine.output_device.revisions();
+        self.output_device_current_revision
+            .store(applied, Ordering::Release);
+        self.output_device_target_revision
+            .store(requested, Ordering::Release);
+        self.headphone_fir_active
+            .store(engine.headphone.active(), Ordering::Release);
+        self.profile_monitor_enabled
+            .store(engine.cinema.monitor.enabled, Ordering::Release);
+        self.profile_hardware_enabled
+            .store(engine.cinema.monitor.hardware.enabled, Ordering::Release);
+        self.output_device_bypassed.store(
+            engine.authored.enabled
+                || (engine.cinema.monitor.hardware.enabled && !engine.profile_monitor_active),
+            Ordering::Release,
+        );
+        let active = engine.output_device.active()
+            && !engine.authored.enabled
+            && !engine.cinema.monitor.hardware.enabled;
+        self.output_device_profiles.store(
+            current as u32 | ((target as u32) << 8) | ((active as u32) << 16),
+            Ordering::Release,
+        );
+        let yaw = engine
+            .head_pose
+            .and_then(spatial::normalize_quaternion)
+            .map_or(0.0, |q| {
+                let [x, y, z, w] = q.map(f64::from);
+                (2.0 * (w * z + x * y))
+                    .atan2(1.0 - 2.0 * (y * y + z * z))
+                    .to_degrees()
+            });
+        self.listener_yaw_degrees_bits
+            .store(yaw.to_bits(), Ordering::Release);
+        self.program_enabled
+            .store(engine.program_enabled, Ordering::Release);
+        self.stereo_bass_preservation_active.store(
+            engine.binaural_enabled
+                && engine
+                    .bus_renderer
+                    .as_ref()
+                    .is_some_and(|b| b.stereo_bass_preservation_active()),
+            Ordering::Release,
+        );
+        self.spatial_enhancement_enabled
+            .store(engine.spatial_enhancement_enabled, Ordering::Release);
+        self.authored_playback
+            .store(engine.authored.enabled, Ordering::Release);
+        self.auxiliary_balance_enabled
+            .store(engine.auxiliary_balance.enabled(), Ordering::Release);
+        for (field, value) in self
+            .auxiliary_balance_levels
+            .iter()
+            .zip(engine.auxiliary_balance.levels())
+        {
             field.store(value.to_bits(), Ordering::Release);
         }
-        self.temporal_detail_enabled.store(engine.auxiliary_balance.temporal_enabled(),Ordering::Release);
-        for(field,value)in self.temporal_detail_levels.iter().zip(engine.auxiliary_balance.temporal_levels()){field.store(value.to_bits(),Ordering::Release);}
-        self.program_gain_db_bits.store((20.0 * f64::from(engine.program_gain).max(1e-12).log10()).to_bits(), Ordering::Release);
-        self.hrtf_ready.store(engine.active_hrtf_set.is_some(), Ordering::Release);
-        self.direct_object_hrtf.store(engine.direct_objects, Ordering::Release);
-        self.directional_hrtf.store(engine.directional_hrtf, Ordering::Release);
+        self.temporal_detail_enabled.store(
+            engine.auxiliary_balance.temporal_enabled(),
+            Ordering::Release,
+        );
+        for (field, value) in self
+            .temporal_detail_levels
+            .iter()
+            .zip(engine.auxiliary_balance.temporal_levels())
+        {
+            field.store(value.to_bits(), Ordering::Release);
+        }
+        self.program_gain_db_bits.store(
+            (20.0 * f64::from(engine.program_gain).max(1e-12).log10()).to_bits(),
+            Ordering::Release,
+        );
+        self.hrtf_ready
+            .store(engine.active_hrtf_set.is_some(), Ordering::Release);
+        self.direct_object_hrtf
+            .store(engine.direct_objects, Ordering::Release);
+        self.directional_hrtf
+            .store(engine.directional_hrtf, Ordering::Release);
         let near_active = engine.near_field.enabled
             && (!engine.cinema.monitor.hardware.enabled || engine.directional_hrtf);
-        self.near_field_enabled.store(near_active, Ordering::Release);
-        self.room_enabled.store(engine.cinema.enabled, Ordering::Release);
-        self.reference_monitor_enabled.store(engine.room_profile.as_deref().is_some_and(reference_room::is_profile), Ordering::Release);
-        self.spatial_cues_enabled.store(engine.active_hrtf_set.as_ref().is_some_and(|set| set.spatial_cues_active()), Ordering::Release);
+        self.near_field_enabled
+            .store(near_active, Ordering::Release);
+        self.room_enabled
+            .store(engine.cinema.enabled, Ordering::Release);
+        self.reference_monitor_enabled.store(
+            engine
+                .room_profile
+                .as_deref()
+                .is_some_and(reference_room::is_profile),
+            Ordering::Release,
+        );
+        self.spatial_cues_enabled.store(
+            engine
+                .active_hrtf_set
+                .as_ref()
+                .is_some_and(|set| set.spatial_cues_active()),
+            Ordering::Release,
+        );
         let active = engine.direct_objects || engine.directional_hrtf || near_active;
-        self.object_convolver_count.store(if active {
-            engine.sources.values().filter(|source| source.kind == SourceKind::Object
-                && (source.direct.is_some() || source.continuous.is_some())).count() as u64
-        } else { 0 }, Ordering::Release);
-        self.continuous_object_count.store(if engine.directional_hrtf {
-            engine.sources.values().filter(|source| source.kind == SourceKind::Object
-                && source.continuous.is_some()).count() as u64
-        } else { 0 }, Ordering::Release);
+        self.object_convolver_count.store(
+            if active {
+                engine
+                    .sources
+                    .values()
+                    .filter(|source| {
+                        source.kind == SourceKind::Object
+                            && (source.direct.is_some() || source.continuous.is_some())
+                    })
+                    .count() as u64
+            } else {
+                0
+            },
+            Ordering::Release,
+        );
+        self.continuous_object_count.store(
+            if engine.directional_hrtf {
+                engine
+                    .sources
+                    .values()
+                    .filter(|source| {
+                        source.kind == SourceKind::Object && source.continuous.is_some()
+                    })
+                    .count() as u64
+            } else {
+                0
+            },
+            Ordering::Release,
+        );
     }
 
     fn record_max(target: &AtomicU64, value: u64) -> bool {
@@ -1246,7 +1407,6 @@ pub struct RenderStageMicros {
     bus: u64,
 }
 
-
 pub struct Engine {
     front_common: front_common::FrontCommon,
     spatial_balance: spatial_balance::SpatialBalance,
@@ -1264,7 +1424,7 @@ pub struct Engine {
     #[cfg(test)]
     profile_ms: [f64; 7],
     sample_pos: u64,
-    transport_epoch:u64,
+    transport_epoch: u64,
     seek_discard_before: u64,
     seek_low_latency: bool,
     paused: bool,
@@ -1451,36 +1611,63 @@ impl Engine {
         self.output_active = active;
     }
 
-    pub fn set_output_profile_bank(&mut self,bank:output_device::Bank)->Result<(),String> {
-        if bank.active() && self.output_sample_rate!=48000{return Err("unsupported_sample_rate".into());}
-        if bank.active() && self.headphone.active(){return Err("headphone_fir_conflict: disable headphone simulation first".into());}
-        let requested=bank.monitor().cloned();
-        if requested.is_some() && self.authored.enabled{return Err("authored_profile_read_only".into());}
-        let baseline=self.profile_monitor_baseline.clone().or_else(||requested.as_ref().map(|_|self.cinema.monitor.clone()));
-        if let Some(mut monitor)=requested.clone().or_else(||baseline.clone()) {
-            monitor.validate()?;monitor.hardware.enabled &= monitor.enabled;
-            if monitor!=self.cinema.monitor {
-                let mut settings=self.cinema.clone();settings.monitor=monitor;
-                if let Some(candidate)=self.active_hrtf_set.clone(){
-                    let epoch=self.render_epoch;
-                    self.configure_room_with_hrtf(settings,self.room_profile.clone(),candidate,self.hrtf_wet_weight)?;
-                    self.render_epoch=epoch;
-                }else{
+    pub fn set_output_profile_bank(&mut self, bank: output_device::Bank) -> Result<(), String> {
+        if bank.active() && self.output_sample_rate != 48000 {
+            return Err("unsupported_sample_rate".into());
+        }
+        if bank.active() && self.headphone.active() {
+            return Err("headphone_fir_conflict: disable headphone simulation first".into());
+        }
+        let requested = bank.monitor().cloned();
+        if requested.is_some() && self.authored.enabled {
+            return Err("authored_profile_read_only".into());
+        }
+        let baseline = self
+            .profile_monitor_baseline
+            .clone()
+            .or_else(|| requested.as_ref().map(|_| self.cinema.monitor.clone()));
+        if let Some(mut monitor) = requested.clone().or_else(|| baseline.clone()) {
+            monitor.validate()?;
+            monitor.hardware.enabled &= monitor.enabled;
+            if monitor != self.cinema.monitor {
+                let mut settings = self.cinema.clone();
+                settings.monitor = monitor;
+                if let Some(candidate) = self.active_hrtf_set.clone() {
+                    let epoch = self.render_epoch;
+                    self.configure_room_with_hrtf(
+                        settings,
+                        self.room_profile.clone(),
+                        candidate,
+                        self.hrtf_wet_weight,
+                    )?;
+                    self.render_epoch = epoch;
+                } else {
                     // Cold selection precedes HRTF loading: build the graph once.
-                    self.cinema=settings.for_render();
-                    self.hardware_lfe=crate::hardware::Chain::new(&self.cinema.monitor.hardware);
-                    self.hardware_stereo=std::array::from_fn(|_|crate::hardware::Chain::new(&self.cinema.monitor.hardware));
+                    self.cinema = settings.for_render();
+                    self.hardware_lfe = crate::hardware::Chain::new(&self.cinema.monitor.hardware);
+                    self.hardware_stereo = std::array::from_fn(|_| {
+                        crate::hardware::Chain::new(&self.cinema.monitor.hardware)
+                    });
                 }
             }
         }
-        self.profile_monitor_active=requested.is_some();
-        self.profile_monitor_baseline=if requested.is_some(){baseline}else{None};
-        self.output_device.install(bank,!self.output_active || self.sample_pos==0);
-        write_event(&Event::MonitorState{settings:&self.cinema.monitor,profile_owned:self.profile_monitor_active});Ok(())
+        self.profile_monitor_active = requested.is_some();
+        self.profile_monitor_baseline = if requested.is_some() { baseline } else { None };
+        self.output_device
+            .install(bank, !self.output_active || self.sample_pos == 0);
+        write_event(&Event::MonitorState {
+            settings: &self.cinema.monitor,
+            profile_owned: self.profile_monitor_active,
+        });
+        Ok(())
     }
 
-    pub fn set_output_device_profile(&mut self,profile:output_device::Profile)->Result<(),String> {
-        self.output_device.set(profile,!self.output_active || self.sample_pos==0)
+    pub fn set_output_device_profile(
+        &mut self,
+        profile: output_device::Profile,
+    ) -> Result<(), String> {
+        self.output_device
+            .set(profile, !self.output_active || self.sample_pos == 0)
     }
 
     pub fn new(sample_rate: u32, channels: u16) -> Self {
@@ -1502,7 +1689,7 @@ impl Engine {
             #[cfg(any(test, feature = "pcm-diagnostic"))]
             fast_object_blocks: 0,
             sample_pos: 0,
-            transport_epoch:0,
+            transport_epoch: 0,
             seek_discard_before: 0,
             seek_low_latency: false,
             paused: false,
@@ -1579,14 +1766,27 @@ impl Engine {
             spatial_enhancement_enabled: false,
             authored: Default::default(),
             auxiliary_balance: auxiliary_balance::AuxiliaryBalance::directional_detail(sample_rate),
-            auxiliary_reference: vec![auxiliary_balance::Reference::default(); convolution::DEFAULT_PARTITION].into_boxed_slice(),
-            output_dynamics: output_dynamics::FinalMixAttenuator::new(sample_rate, output_dynamics::Policy::default()).expect("valid spatial output policy"),
+            auxiliary_reference: vec![
+                auxiliary_balance::Reference::default();
+                convolution::DEFAULT_PARTITION
+            ]
+            .into_boxed_slice(),
+            output_dynamics: output_dynamics::FinalMixAttenuator::new(
+                sample_rate,
+                output_dynamics::Policy::default(),
+            )
+            .expect("valid spatial output policy"),
             peak_guard: true_peak_guard::TruePeakGuard::new(sample_rate),
             binaural_eq: StereoEq::new(sample_rate, [0.0; 3], false)
                 .expect("48 kHz must support final binaural EQ"),
             listening: listening_profile::Processor::new(sample_rate),
-            output_clarity: [dsp::Biquad::highshelf(sample_rate, 4000.0,
-                std::f32::consts::FRAC_1_SQRT_2, 0.0).expect("valid output shelf"); 2],
+            output_clarity: [dsp::Biquad::highshelf(
+                sample_rate,
+                4000.0,
+                std::f32::consts::FRAC_1_SQRT_2,
+                0.0,
+            )
+            .expect("valid output shelf"); 2],
             headphone: headphone::HeadphoneCompensation::bypass()
                 .expect("bypass headphone FIR must be valid"),
             output_device: output_device::Processor::new(sample_rate),
@@ -1619,17 +1819,31 @@ impl Engine {
 
     pub fn set_binaural_enabled(&mut self, enabled: bool) {
         // Listener monitoring is separate from immutable authored parameters.
-        if self.binaural_enabled && !enabled { self.plain_warmup = convolution::DEFAULT_PARTITION; }
+        if self.binaural_enabled && !enabled {
+            self.plain_warmup = convolution::DEFAULT_PARTITION;
+        }
         self.binaural_enabled = enabled;
         if !enabled {
-            if let Some(raw)=self.pose_predictor.raw(){self.pending_pose=Some(raw);}
+            if let Some(raw) = self.pose_predictor.raw() {
+                self.pending_pose = Some(raw);
+            }
             self.pose_predictor.reset();
         }
         if !self.output_active || self.paused {
-            self.auxiliary_balance.set_enabled(enabled && self.spatial_enhancement_enabled && !self.authored.source_spatial_handled, true, self.block_offset);
-            self.output_dynamics.set_enabled(enabled && !self.cinema.monitor.hardware.enabled, true);
+            self.auxiliary_balance.set_enabled(
+                enabled
+                    && self.spatial_enhancement_enabled
+                    && !self.authored.source_spatial_handled,
+                true,
+                self.block_offset,
+            );
+            self.output_dynamics
+                .set_enabled(enabled && !self.cinema.monitor.hardware.enabled, true);
         }
-        if self.paused || !self.output_active { self.plain_warmup = 0; self.binaural_mix = if enabled { 1.0 } else { 0.0 }; }
+        if self.paused || !self.output_active {
+            self.plain_warmup = 0;
+            self.binaural_mix = if enabled { 1.0 } else { 0.0 };
+        }
     }
 
     pub fn set_object_rendering(&mut self, enabled: bool) -> Result<(), String> {
@@ -1678,7 +1892,8 @@ impl Engine {
         // A full per-object room convolution cannot meet the 128-sample
         // deadline for dense ADM masters. The continuous direct path keeps
         // each object's exact HRTF while the layout-aware room remains shared.
-        self.directional_hrtf = !self.bed_compatibility && (self.directional_hrtf_requested || self.is_high_density_adm());
+        self.directional_hrtf = !self.bed_compatibility
+            && (self.directional_hrtf_requested || self.is_high_density_adm());
         // The codec can become known after PCM sources have already started.
         // Changing only this flag would leave those sources holding filters
         // built for the previous object path until an unrelated cinema/monitor
@@ -1720,7 +1935,9 @@ impl Engine {
     }
 
     fn set_program_codec(&mut self, codec: String) {
-        if self.program_codec.as_ref() != Some(&codec) { self.dolby_spatial_programme_seen = false; }
+        if self.program_codec.as_ref() != Some(&codec) {
+            self.dolby_spatial_programme_seen = false;
+        }
         self.program_codec = Some(codec);
         self.refresh_stereo_bass();
         self.refresh_directional_hrtf();
@@ -1728,33 +1945,87 @@ impl Engine {
     }
 
     fn refresh_stereo_bass(&mut self) {
-        let enabled=matches!(self.program_codec.as_deref(),Some("alac" | "mp3" | "mp3-stereo-bed")) || self.authored.enabled && self.authored.stereo_source;
-        if let Some(bus)=&mut self.bus_renderer {bus.set_stereo_bass_preservation(enabled);}
-        if let Some(bus)=&mut self.stereo_dry_bus {bus.set_stereo_bass_preservation(enabled);}
+        let enabled = matches!(
+            self.program_codec.as_deref(),
+            Some("alac" | "mp3" | "mp3-stereo-bed")
+        ) || self.authored.enabled && self.authored.stereo_source;
+        if let Some(bus) = &mut self.bus_renderer {
+            bus.set_stereo_bass_preservation(enabled);
+        }
+        if let Some(bus) = &mut self.stereo_dry_bus {
+            bus.set_stereo_bass_preservation(enabled);
+        }
     }
 
     // SDA calibration selected by the project owner, independent of the spatial
     // switch. Ordinary stereo (including upmix) stays at unity makeup. Dolby
     // E-AC-3/TrueHD additionally require declared spatial programme metadata.
     fn refresh_programme_output_makeup(&mut self, immediate: bool) {
-        let av3a_spatial=self.program_codec.as_deref()==Some("av3a") &&
-            (self.sources.len()>2 || self.sources.values().any(|source|source.kind==SourceKind::Object));
-        let named_format = matches!(self.program_codec.as_deref(), Some("mpegh" | "ac4" | "adm")) || av3a_spatial;
-        let dolby_codec = matches!(self.program_codec.as_deref(), Some("eac3" | "truehd" | "mlpa"));
-        self.dolby_spatial_programme_seen = dolby_codec && (self.dolby_spatial_programme_seen || self.sources.values().any(|source| source.kind == SourceKind::Object
-                || source.bed_label.as_deref().is_some_and(|label| matches!(label,
-                    "Tfl" | "Tfr" | "Tfc" | "Tbl" | "Tbr" | "Tbc" | "Tsl" | "Tsr" | "Tc"
-                    | "TopFrontLeft" | "TopFrontRight" | "TopFrontCenter"
-                    | "TopBackLeft" | "TopBackRight" | "TopBackCenter"
-                    | "TopSideLeft" | "TopSideRight" | "TopMiddleLeft" | "TopMiddleRight"
-                    | "TopSurroundLeft" | "TopSurroundRight" | "TopRearLeft" | "TopRearRight"
-                    | "TopCenter"))));
-        let db = if self.authored.enabled {if self.authored.programme_handled {0.0}else{self.authored.makeup_db}} else if self.program_enabled {
-            let calibration = if named_format || self.dolby_spatial_programme_seen {1.8} else {0.0};
-            calibration + if self.apple_loudness {1.5} else {0.0}
-        } else {0.0};
+        let av3a_spatial = self.program_codec.as_deref() == Some("av3a")
+            && (self.sources.len() > 2
+                || self
+                    .sources
+                    .values()
+                    .any(|source| source.kind == SourceKind::Object));
+        let named_format =
+            matches!(self.program_codec.as_deref(), Some("mpegh" | "ac4" | "adm")) || av3a_spatial;
+        let dolby_codec = matches!(
+            self.program_codec.as_deref(),
+            Some("eac3" | "truehd" | "mlpa")
+        );
+        self.dolby_spatial_programme_seen = dolby_codec
+            && (self.dolby_spatial_programme_seen
+                || self.sources.values().any(|source| {
+                    source.kind == SourceKind::Object
+                        || source.bed_label.as_deref().is_some_and(|label| {
+                            matches!(
+                                label,
+                                "Tfl"
+                                    | "Tfr"
+                                    | "Tfc"
+                                    | "Tbl"
+                                    | "Tbr"
+                                    | "Tbc"
+                                    | "Tsl"
+                                    | "Tsr"
+                                    | "Tc"
+                                    | "TopFrontLeft"
+                                    | "TopFrontRight"
+                                    | "TopFrontCenter"
+                                    | "TopBackLeft"
+                                    | "TopBackRight"
+                                    | "TopBackCenter"
+                                    | "TopSideLeft"
+                                    | "TopSideRight"
+                                    | "TopMiddleLeft"
+                                    | "TopMiddleRight"
+                                    | "TopSurroundLeft"
+                                    | "TopSurroundRight"
+                                    | "TopRearLeft"
+                                    | "TopRearRight"
+                                    | "TopCenter"
+                            )
+                        })
+                }));
+        let db = if self.authored.enabled {
+            if self.authored.programme_handled {
+                0.0
+            } else {
+                self.authored.makeup_db
+            }
+        } else if self.program_enabled {
+            let calibration = if named_format || self.dolby_spatial_programme_seen {
+                1.8
+            } else {
+                0.0
+            };
+            calibration + if self.apple_loudness { 1.5 } else { 0.0 }
+        } else {
+            0.0
+        };
         if self.programme_output_makeup.target_db() != db {
-            self.programme_output_makeup.set(db, self.output_sample_rate, immediate)
+            self.programme_output_makeup
+                .set(db, self.output_sample_rate, immediate)
                 .expect("valid programme output makeup");
         } else if immediate {
             self.programme_output_makeup.settle();
@@ -1775,22 +2046,130 @@ impl Engine {
             && spatial::adm_to_spherical(source.render_position()).elevation > layout_ceiling + 0.5
     }
 
-    fn apply_hrtf_presentation_defaults(&mut self, set: &hrtf::NativeHrtfSet) -> Result<(), String> {
+    fn apply_hrtf_presentation_defaults(
+        &mut self,
+        set: &hrtf::NativeHrtfSet,
+    ) -> Result<(), String> {
         // Both initial loads and live preset swaps use the auditioned recipe.
         // A same-family resource reload preserves an explicit user override.
         let shared = set.uses_shared_measured_response();
-        let was_shared = self.active_hrtf_set.as_ref()
+        let was_shared = self
+            .active_hrtf_set
+            .as_ref()
             .is_some_and(hrtf::NativeHrtfSet::uses_shared_measured_response);
-        if shared != was_shared { self.set_spatial_enhancement(shared)?; }
+        if shared != was_shared {
+            self.set_spatial_enhancement(shared)?;
+        }
         self.configure_shared_front_presentation(shared)?;
         Ok(())
+    }
+
+    /// Apply the bounded HDF/DTF contrast of the active HRTF bank to one
+    /// source. The same common-ear curve reaches both ears before the HRTF, so
+    /// the measured ITD and ILD remain untouched. Bed routes are converted
+    /// back from their head-rotated speaker gains to a world direction first.
+    pub(crate) fn set_source_diffuse_field_curve(
+        source: &mut Source,
+        model: Option<&diffuse_field_direction::Model>,
+        solver: &vbap::VbapSolver,
+        head: Option<[f32; 4]>,
+    ) {
+        let Some(model) = model else {
+            source.diffuse_field_direction = None;
+            source.diffuse_field.set_direction_curve(None);
+            return;
+        };
+        let key = match source.kind {
+            SourceKind::Object => {
+                let extent = source.extent.iter().copied().fold(0.0_f32, f32::max);
+                let spread = source
+                    .diffuse
+                    .max(source.spread)
+                    .max(extent)
+                    .clamp(0.0, 1.0);
+                let mut position = source.render_position();
+                if source.horizontal_only {
+                    position[2] = 0.0;
+                }
+                let direction = spatial::head_relative_adm(position, head);
+                normalize_diffuse_field_direction(direction, 1.0 - spread)
+            }
+            SourceKind::Bed => {
+                let mut vector = [0.0_f32; 3];
+                let mut total = 0.0_f32;
+                let gains = if source.bus_ramp_remaining > 0 {
+                    &source.bus_targets
+                } else {
+                    &source.bus_gains
+                };
+                for bus in 0..vbap::speakers(solver.layout()).len() {
+                    let gain = gains[bus];
+                    if gain <= 0.0 || !gain.is_finite() {
+                        continue;
+                    }
+                    let (azimuth, elevation) = solver.speaker_direction(bus);
+                    let direction = static_bed_position(azimuth, elevation);
+                    let weight = gain * gain;
+                    total += weight;
+                    for axis in 0..3 {
+                        vector[axis] += direction[axis] * weight;
+                    }
+                }
+                let norm = vector.iter().map(|v| v * v).sum::<f32>().sqrt();
+                if total > 1e-12 && norm > 1e-8 {
+                    let direction = vector.map(|v| v / norm);
+                    // Bed routes are already rotated into head-relative
+                    // speaker coordinates by `bed_route_custom`.
+                    normalize_diffuse_field_direction(direction, norm.clamp(0.0, 1.0))
+                } else {
+                    None
+                }
+            }
+        };
+        let Some(key) = key else {
+            source.diffuse_field_direction = None;
+            source.diffuse_field.set_direction_curve(None);
+            return;
+        };
+        if source.diffuse_field_direction == Some(key) {
+            return;
+        }
+        source.diffuse_field_direction = Some(key);
+        let curve = model
+            .curve_for_direction(key.0, key.1)
+            .filter(|curve| curve.iter().any(|value| value.abs() > f32::EPSILON));
+        source.diffuse_field.set_direction_curve(curve);
+    }
+
+    fn request_diffuse_field_model(&self) {
+        let Some(set) = &self.active_hrtf_set else {
+            return;
+        };
+        set.request_diffuse_field_model();
+        #[cfg(test)]
+        {
+            let _ = set.prepare_diffuse_field_model_for_test();
+        }
+    }
+
+    pub(crate) fn publish_hrtf_set(&mut self, set: hrtf::NativeHrtfSet) {
+        self.active_hrtf_set = Some(set);
+        for source in self.sources.values_mut() {
+            source.diffuse_field_direction = None;
+            source.diffuse_field.set_direction_curve(None);
+        }
+        let listening = self.listening.settings();
+        if listening.diffuse_field_tuning && listening.per_source_diffuse_field {
+            self.request_diffuse_field_model();
+        }
     }
 
     fn configure_shared_front_presentation(&mut self, shared: bool) -> Result<(), String> {
         self.front_common.enabled = shared && self.spatial_enhancement_enabled;
         if shared {
             self.front_common.grouped = true;
-            self.front_common.set_presence(self.output_sample_rate, 3.0)?;
+            self.front_common
+                .set_presence(self.output_sample_rate, 3.0)?;
         }
         Ok(())
     }
@@ -1800,18 +2179,23 @@ impl Engine {
         set.configure_spatial_cues(self.layout)?;
         let wet = set.effective_wet(wet);
         let mut bus = bus_renderer::BusRenderer::new(&set, &self.vbap, wet)?;
-        bus.set_presentation(self.spatial_presentation_active(),!self.output_active||self.paused);
+        bus.set_presentation(
+            self.spatial_presentation_active(),
+            !self.output_active || self.paused,
+        );
         direct_renderer::warm_banks(&mut set, &self.vbap, wet)?;
         self.apply_hrtf_presentation_defaults(&set)?;
         // Publish all related state only after every speaker filter is ready.
         self.front_common.reset();
         self.spatial_balance.reset();
-        self.active_hrtf_set = Some(set);
+        self.publish_hrtf_set(set);
         self.hrtf_wet_weight = wet;
         self.bus_renderer = Some(bus);
         self.refresh_stereo_bass();
         self.stereo_dry_bus = None;
         for source in self.sources.values_mut() {
+            source.diffuse_field.disable_immediately();
+            source.diffuse_field_direction = None;
             source.direct = None;
             source.continuous = None;
             source.continuous_mix = 0.0;
@@ -1840,8 +2224,11 @@ impl Engine {
             &self.vbap,
             self.hrtf_wet_weight,
         )?);
-        let presentation=self.spatial_presentation_active();
-        self.bus_renderer.as_mut().unwrap().set_presentation(presentation,!self.output_active||self.paused);
+        let presentation = self.spatial_presentation_active();
+        self.bus_renderer
+            .as_mut()
+            .unwrap()
+            .set_presentation(presentation, !self.output_active || self.paused);
         self.refresh_stereo_bass();
         for source in self.sources.values_mut() {
             source.direct = None;
@@ -1859,11 +2246,17 @@ impl Engine {
         if layout == self.layout {
             return Ok(());
         }
-        let reference = self.room_profile.as_deref().filter(|p| reference_room::is_profile(p))
-            .map(|p| reference_room::profile(layout, reference_room::strength(p))).transpose()?;
+        let reference = self
+            .room_profile
+            .as_deref()
+            .filter(|p| reference_room::is_profile(p))
+            .map(|p| reference_room::profile(layout, reference_room::strength(p)))
+            .transpose()?;
         self.layout = layout;
         self.vbap = vbap::VbapSolver::with_layout(layout);
-        if let Some(profile) = reference { self.room_profile = Some(profile); }
+        if let Some(profile) = reference {
+            self.room_profile = Some(profile);
+        }
         if self.active_hrtf_set.is_some() {
             self.rebuild_bus_renderer()?;
         }
@@ -1877,7 +2270,10 @@ impl Engine {
             if kind == SourceKind::Object {
                 self.route_source_now(&id, 0)?;
             } else if let Some(label) = label {
-                let position=self.sources.get(&id).and_then(|source|source.authored_bed_position);
+                let position = self
+                    .sources
+                    .get(&id)
+                    .and_then(|source| source.authored_bed_position);
                 let route = bed_route_custom(&label, &self.vbap, self.head_pose, position);
                 let source = self.sources.get_mut(&id).expect("source still exists");
                 Self::set_source_route(source, route, 0);
@@ -1888,9 +2284,13 @@ impl Engine {
 
     fn direct_route_normalization(&self) -> bool {
         #[cfg(any(test, feature = "pcm-diagnostic"))]
-        { !self.legacy_direct_route_level }
+        {
+            !self.legacy_direct_route_level
+        }
         #[cfg(not(any(test, feature = "pcm-diagnostic")))]
-        { true }
+        {
+            true
+        }
     }
 
     fn continuous_route_gains(
@@ -1906,7 +2306,11 @@ impl Engine {
         // cannot be normalized away.
         let scale = if normalize && source.bus_ramp_remaining > 0 {
             let power = source.bus_gains.iter().map(|v| v * v).sum::<f32>();
-            if power > 1e-12 { source.bus_level.max(0.0) / power.sqrt() } else { 1.0 }
+            if power > 1e-12 {
+                source.bus_level.max(0.0) / power.sqrt()
+            } else {
+                1.0
+            }
         } else {
             1.0
         };
@@ -2000,7 +2404,9 @@ impl Engine {
             .map_or(1.0, |distance| distance.recip().clamp(0.25, 2.8));
         // No explicit distance (normal Atmos objects) has a settled unity
         // envelope. Avoid expf for this exact no-op on every source/sample.
-        if source.distance_gain == target { return; }
+        if source.distance_gain == target {
+            return;
+        }
         // Exponential approach per sample; at 48 kHz the 0.9985 coefficient
         // settles a full ±12 dB swing in roughly 100 ms without zipper noise.
         let coefficient = (1.0 - (-(samples as f32) / 1600.0).exp()).min(1.0);
@@ -2019,17 +2425,15 @@ impl Engine {
     /// Convert explicit physical metres to the coordinate scale expected by
     /// the near-field filter while retaining the authored direction vector.
     fn physical_near_position(source: &Source, settings: near_field::Settings) -> Option<[f32; 3]> {
-        if source.distance_infinite { return None; }
+        if source.distance_infinite {
+            return None;
+        }
         let distance = source.distance_m?;
         if !distance.is_finite() || distance <= 0.0 || !settings.valid() {
             return None;
         }
         let position = source.render_position();
-        let norm = position
-            .iter()
-            .map(|axis| axis * axis)
-            .sum::<f32>()
-            .sqrt();
+        let norm = position.iter().map(|axis| axis * axis).sum::<f32>().sqrt();
         if !norm.is_finite() || norm < 1e-5 {
             return None;
         }
@@ -2041,27 +2445,54 @@ impl Engine {
     /// not physical obstacle metadata. Only sounding objects participate.
     /// Keep the established default; research alone does not validate changing it.
     fn update_occlusion(&mut self, head_pose: Option<[f32; 4]>) {
-        for source in self.sources.values_mut() { source.occlusion_targets = [1.0; 2]; }
-        if !self.binaural_enabled || self.bed_compatibility || !self.source_occlusion_enabled { return; }
-        let active: Vec<_> = self.sources.iter().filter(|(_, source)| {
-            source.kind == SourceKind::Object && !source.muted && !source.suspended
-                && source.lfe_target == 0.0 && source.gain.abs() >= OBJECT_ACTIVITY_THRESHOLD
-                && source.position.iter().all(|axis| axis.is_finite())
-                && source.samples.has_signal_within(self.sample_pos,
-                    convolution::DEFAULT_PARTITION, OBJECT_ACTIVITY_THRESHOLD)
-        }).map(|(id, source)| (id.clone(), source.render_position())).collect();
+        for source in self.sources.values_mut() {
+            source.occlusion_targets = [1.0; 2];
+        }
+        if !self.binaural_enabled || self.bed_compatibility || !self.source_occlusion_enabled {
+            return;
+        }
+        let active: Vec<_> = self
+            .sources
+            .iter()
+            .filter(|(_, source)| {
+                source.kind == SourceKind::Object
+                    && !source.muted
+                    && !source.suspended
+                    && source.lfe_target == 0.0
+                    && source.gain.abs() >= OBJECT_ACTIVITY_THRESHOLD
+                    && source.position.iter().all(|axis| axis.is_finite())
+                    && source.samples.has_signal_within(
+                        self.sample_pos,
+                        convolution::DEFAULT_PARTITION,
+                        OBJECT_ACTIVITY_THRESHOLD,
+                    )
+            })
+            .map(|(id, source)| (id.clone(), source.render_position()))
+            .collect();
         let positions: Vec<_> = active.iter().map(|(_, position)| *position).collect();
-        let relative: Vec<_> = positions.iter().map(|position|
-            spatial::head_relative_adm(*position, head_pose)).collect();
+        let relative: Vec<_> = positions
+            .iter()
+            .map(|position| spatial::head_relative_adm(*position, head_pose))
+            .collect();
         for (index, (id, _)) in active.iter().enumerate() {
-            let openness = occlusion::ear_openness_prepared(&positions[index], &relative[index],
-                &positions, &relative, index);
-            self.sources.get_mut(id).expect("retained source key").occlusion_targets = openness;
+            let openness = occlusion::ear_openness_prepared(
+                &positions[index],
+                &relative[index],
+                &positions,
+                &relative,
+                index,
+            );
+            self.sources
+                .get_mut(id)
+                .expect("retained source key")
+                .occlusion_targets = openness;
         }
     }
 
     fn route_source_now(&mut self, id: &str, ramp: u32) -> Result<(), String> {
-        if let Some(source)=self.sources.get_mut(id) {dolby_trim_render::update_warp(&self.downmix_trims,source,self.sample_pos);}
+        if let Some(source) = self.sources.get_mut(id) {
+            dolby_trim_render::update_warp(&self.downmix_trims, source, self.sample_pos);
+        }
         let (position, spread, extent, diffuse, horizontal_only, zones, kind) = self
             .sources
             .get(id)
@@ -2083,7 +2514,10 @@ impl Engine {
                 .get(id)
                 .and_then(|source| source.bed_label.as_deref())
                 .unwrap_or("");
-            let position=self.sources.get(id).and_then(|source|source.authored_bed_position);
+            let position = self
+                .sources
+                .get(id)
+                .and_then(|source| source.authored_bed_position);
             let route = bed_route_custom(label, &self.vbap, self.head_pose, position);
             Self::set_source_route(self.sources.get_mut(id).unwrap(), route, ramp);
             return Ok(());
@@ -2175,10 +2609,10 @@ impl Engine {
         };
         let samples = samples.min(motion.ramp).max(1);
         let fraction = samples as f32 / motion.ramp as f32;
-        let position: [f32;3] = std::array::from_fn(|axis| {
+        let position: [f32; 3] = std::array::from_fn(|axis| {
             source.position[axis] + (motion.position[axis] - source.position[axis]) * fraction
         });
-        let position = [position[0],position[1]*source.dolby_y_scale,position[2]];
+        let position = [position[0], position[1] * source.dolby_y_scale, position[2]];
         let spread = source.spread + (motion.spread - source.spread) * fraction;
         let diffuse = source.diffuse + (motion.diffuse - source.diffuse) * fraction;
         // Re-pan points along the Cartesian trajectory, not just its endpoints.
@@ -2218,17 +2652,22 @@ impl Engine {
     /// Linked total-output gain; does not inspect songs, object IDs or source levels.
     /// The final shared peak guard may reduce gain when headroom is insufficient.
     pub fn set_master_preamp_db(&mut self, gain_db: f32) -> Result<(), String> {
-        self.master_preamp.set(gain_db, self.output_sample_rate, !self.output_active)
+        self.master_preamp
+            .set(gain_db, self.output_sample_rate, !self.output_active)
     }
 
-    pub fn master_preamp_db(&self) -> f32 { self.master_preamp.target_db() }
+    pub fn master_preamp_db(&self) -> f32 {
+        self.master_preamp.target_db()
+    }
     /// Optional geometry-based auxiliary layer; zero preserves authored levels.
     pub fn set_spatial_layer_gain_db(&mut self, gain_db: f32) -> Result<(), String> {
         self.spatial_layer.set(gain_db, self.output_sample_rate)?;
         self.spatial_layer.main_restore_db = 0.0;
         Ok(())
     }
-    pub fn spatial_layer_gain_db(&self) -> f32 { self.spatial_layer.db }
+    pub fn spatial_layer_gain_db(&self) -> f32 {
+        self.spatial_layer.db
+    }
     /// Keep the final-mix and per-source fixed filters mutually exclusive.
     /// Switching modes first fades one layer fully out, then fades the other
     /// in; no sample is intentionally filtered twice during the handoff.
@@ -2239,8 +2678,9 @@ impl Engine {
         if !parent {
             self.per_source_diffuse_field_target = false;
             self.per_source_diffuse_field_ramp_in = false;
-            if immediate {
-                for source in self.sources.values_mut() {
+            for source in self.sources.values_mut() {
+                source.diffuse_field_direction = None;
+                if immediate {
                     source.diffuse_field.disable_immediately();
                 }
             }
@@ -2256,11 +2696,12 @@ impl Engine {
                 || self.diffuse_field.target() != output_device::Profile::Reference
             {
                 self.per_source_diffuse_field_target = false;
+                for source in self.sources.values_mut() {
+                    source.diffuse_field_direction = None;
+                }
                 let reversed = !immediate
-                    && self.diffuse_field.current()
-                    == output_device::Profile::Reference
-                    && self.diffuse_field.target()
-                        == output_device::Profile::DiffuseFieldReference
+                    && self.diffuse_field.current() == output_device::Profile::Reference
+                    && self.diffuse_field.target() == output_device::Profile::DiffuseFieldReference
                     && self.diffuse_field.reverse_transition();
                 if !reversed {
                     self.diffuse_field
@@ -2279,6 +2720,7 @@ impl Engine {
         self.per_source_diffuse_field_target = false;
         self.per_source_diffuse_field_ramp_in = false;
         for source in self.sources.values_mut() {
+            source.diffuse_field_direction = None;
             let inactive = source.suspended
                 || source
                     .remove_at
@@ -2293,8 +2735,7 @@ impl Engine {
             .all(|source| source.diffuse_field.mix() == 0.0)
         {
             let reversed = !immediate
-                && self.diffuse_field.current()
-                == output_device::Profile::DiffuseFieldReference
+                && self.diffuse_field.current() == output_device::Profile::DiffuseFieldReference
                 && self.diffuse_field.target() == output_device::Profile::Reference
                 && self.diffuse_field.reverse_transition();
             if !reversed {
@@ -2304,16 +2745,24 @@ impl Engine {
         }
         Ok(())
     }
-    pub fn set_listening_profile(&mut self, settings: listening_profile::Settings) -> Result<(), String> {
-        let settings=settings.validate()?;
-        if self.authored.enabled { return Err("文件调优播放不允许覆盖试听参数".into()); }
+    pub fn set_listening_profile(
+        &mut self,
+        settings: listening_profile::Settings,
+    ) -> Result<(), String> {
+        let settings = settings.validate()?;
+        if self.authored.enabled {
+            return Err("文件调优播放不允许覆盖试听参数".into());
+        }
         if settings.diffuse_field_tuning
             && !output_device::supports_diffuse_field(self.output_sample_rate)
         {
             return Err("invalid output-device sample rate".into());
         }
         self.listening.set(settings)?;
-        self.auxiliary_balance.listening=settings;
+        self.auxiliary_balance.listening = settings;
+        if settings.diffuse_field_tuning && settings.per_source_diffuse_field {
+            self.request_diffuse_field_model();
+        }
         self.reconcile_diffuse_field_mode(
             !self.output_active || self.paused || self.sample_pos == 0,
         )?;
@@ -2323,63 +2772,126 @@ impl Engine {
     /// retained. Weak auxiliary material can use measured output headroom;
     /// static layer-wide +2/+6 and common live loudness ducking remain absent.
     pub fn set_spatial_enhancement(&mut self, enabled: bool) -> Result<(), String> {
-        if self.authored.enabled {return Ok(());}
-        let clarity = dsp::Biquad::highshelf(self.output_sample_rate, 4000.0,
-            std::f32::consts::FRAC_1_SQRT_2, if enabled { 0.6 } else { 0.0 })?;
+        if self.authored.enabled {
+            return Ok(());
+        }
+        let clarity = dsp::Biquad::highshelf(
+            self.output_sample_rate,
+            4000.0,
+            std::f32::consts::FRAC_1_SQRT_2,
+            if enabled { 0.6 } else { 0.0 },
+        )?;
         self.output_clarity = [clarity; 2];
         self.spatial_enhancement_enabled = enabled;
         if !enabled {
-            if let Some(raw)=self.pose_predictor.raw(){self.pending_pose=Some(raw);}
+            if let Some(raw) = self.pose_predictor.raw() {
+                self.pending_pose = Some(raw);
+            }
             self.pose_predictor.reset();
         }
         self.refresh_programme_output_makeup(!self.output_active || self.paused);
         if !self.output_active || self.paused {
-            self.auxiliary_balance.set_enabled(enabled && self.binaural_enabled, true, self.block_offset);
+            self.auxiliary_balance.set_enabled(
+                enabled && self.binaural_enabled,
+                true,
+                self.block_offset,
+            );
         }
-        self.spatial_preamp.set(if enabled { spatial_layer::MAIN_GAIN_DB } else { 0.0 },
-            self.output_sample_rate, !self.output_active)?;
-        self.set_spatial_layer_gain_db(if enabled { spatial_layer::EXTRA_AUXILIARY_GAIN_DB } else { 0.0 })?;
-        self.output_dynamics.set_enabled(self.binaural_enabled && !self.cinema.monitor.hardware.enabled, !self.output_active || self.paused);
+        self.spatial_preamp.set(
+            if enabled {
+                spatial_layer::MAIN_GAIN_DB
+            } else {
+                0.0
+            },
+            self.output_sample_rate,
+            !self.output_active,
+        )?;
+        self.set_spatial_layer_gain_db(if enabled {
+            spatial_layer::EXTRA_AUXILIARY_GAIN_DB
+        } else {
+            0.0
+        })?;
+        self.output_dynamics.set_enabled(
+            self.binaural_enabled && !self.cinema.monitor.hardware.enabled,
+            !self.output_active || self.paused,
+        );
         self.spatial_layer.geometry = if enabled {
             spatial_layer::Geometry::Front45
         } else {
             spatial_layer::Geometry::ProtectedSides
         };
-        self.final_output_trim.set(0.0, self.output_sample_rate, !self.output_active)?;
+        self.final_output_trim
+            .set(0.0, self.output_sample_rate, !self.output_active)?;
         // The accepted B includes the shelf; no separate rear +3 dB is added.
         self.spatial_layer.rear_db = 0.0;
         self.spatial_layer.main_restore_db = 0.0;
-        let shared = self.active_hrtf_set.as_ref()
+        let shared = self
+            .active_hrtf_set
+            .as_ref()
             .is_some_and(hrtf::NativeHrtfSet::uses_shared_measured_response);
         self.configure_shared_front_presentation(shared)?;
-        let active=self.spatial_presentation_active();
-        if let Some(bus)=&mut self.bus_renderer {bus.set_presentation(active,!self.output_active||self.paused);}
+        let active = self.spatial_presentation_active();
+        if let Some(bus) = &mut self.bus_renderer {
+            bus.set_presentation(active, !self.output_active || self.paused);
+        }
         Ok(())
     }
 
-    fn spatial_presentation_active(&self)->bool {
-        self.spatial_enhancement_enabled&&self.binaural_enabled&&!self.authored.enabled
-            &&!self.cinema.monitor.hardware.enabled
+    fn spatial_presentation_active(&self) -> bool {
+        self.spatial_enhancement_enabled
+            && self.binaural_enabled
+            && !self.authored.enabled
+            && !self.cinema.monitor.hardware.enabled
     }
 
-    pub(crate) fn accept_head_pose(&mut self,orientation:[f32;4],sampled:Instant,output_latency:f64,queued_frames:usize)->bool {
-        let Some(raw)=spatial::normalize_quaternion(orientation) else{return false;};
-        let active=self.spatial_presentation_active();
-        let pose=if active {
-            let horizon=sampled.elapsed().as_secs_f64()+if output_latency.is_finite(){output_latency.clamp(0.0,2.0)}else{0.0}
-                +(queued_frames+2*convolution::DEFAULT_PARTITION)as f64/f64::from(self.output_sample_rate)+0.025;
-            let Some(pose)=self.pose_predictor.predict(raw,sampled,horizon,true)else{return false;};pose
-        }else{raw};
-        let previous=self.pending_pose.or(self.head_pose);
-        if previous.is_some_and(|q|q==pose||q==pose.map(|v|-v)){return true;}
-        let now=Instant::now();
-        let throttled=self.last_pose_apply.is_some_and(|t|now.duration_since(t)<Duration::from_millis(20));
-        self.pending_pose=Some(pose);
+    pub(crate) fn accept_head_pose(
+        &mut self,
+        orientation: [f32; 4],
+        sampled: Instant,
+        output_latency: f64,
+        queued_frames: usize,
+    ) -> bool {
+        let Some(raw) = spatial::normalize_quaternion(orientation) else {
+            return false;
+        };
+        let active = self.spatial_presentation_active();
+        let pose = if active {
+            let horizon = sampled.elapsed().as_secs_f64()
+                + if output_latency.is_finite() {
+                    output_latency.clamp(0.0, 2.0)
+                } else {
+                    0.0
+                }
+                + (queued_frames + 2 * convolution::DEFAULT_PARTITION) as f64
+                    / f64::from(self.output_sample_rate)
+                + 0.025;
+            let Some(pose) = self.pose_predictor.predict(raw, sampled, horizon, true) else {
+                return false;
+            };
+            pose
+        } else {
+            raw
+        };
+        let previous = self.pending_pose.or(self.head_pose);
+        if previous.is_some_and(|q| q == pose || q == pose.map(|v| -v)) {
+            return true;
+        }
+        let now = Instant::now();
+        let throttled = self
+            .last_pose_apply
+            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(20));
+        self.pending_pose = Some(pose);
         if !throttled {
-            self.last_pose_apply=Some(now);self.head_pose=Some(pose);self.pending_pose=None;
-            if self.pose_route_base.is_none(){self.pose_route_base=Some(pose);}
-            let ids:Vec<_>=self.sources.keys().cloned().collect();
-            for id in ids{let _=self.route_source_now(&id,convolution::DEFAULT_PARTITION as u32);}
+            self.last_pose_apply = Some(now);
+            self.head_pose = Some(pose);
+            self.pending_pose = None;
+            if self.pose_route_base.is_none() {
+                self.pose_route_base = Some(pose);
+            }
+            let ids: Vec<_> = self.sources.keys().cloned().collect();
+            for id in ids {
+                let _ = self.route_source_now(&id, convolution::DEFAULT_PARTITION as u32);
+            }
         }
         true
     }
@@ -2401,7 +2913,15 @@ impl Engine {
 
     fn set_program_target(&mut self, gain: f32, immediate: bool) {
         self.refresh_programme_output_makeup(immediate);
-        let gain=if self.authored.enabled {if self.authored.programme_handled {1.0}else{10f32.powf(self.authored.programme_gain_db/20.)}}else{gain};
+        let gain = if self.authored.enabled {
+            if self.authored.programme_handled {
+                1.0
+            } else {
+                10f32.powf(self.authored.programme_gain_db / 20.)
+            }
+        } else {
+            gain
+        };
         let target = if self.program_enabled {
             gain.clamp(0.0, 1000.0)
         } else {
@@ -2438,19 +2958,28 @@ impl Engine {
     fn process_final_output(&mut self, mix: [f32; 2]) -> [f32; 2] {
         // Keep format calibration and the optional +1.5 dB balance offset outside
         // programme measurement, and include both in the final guard policy.
-        let gain = self.comparison_gain
-            * self.cinema.monitor.master_gain() * self.master_preamp.gain();
+        let gain =
+            self.comparison_gain * self.cinema.monitor.master_gain() * self.master_preamp.gain();
         let enabled = self.binaural_enabled && !self.cinema.monitor.hardware.enabled;
         self.output_dynamics.set_enabled(enabled, false);
-        let controlled = self.output_dynamics.process_programme_reference(mix.map(f64::from),
-            f64::from(gain), f64::from(self.program_gain), f64::from(self.programme_output_makeup.gain()));
+        let controlled = self.output_dynamics.process_programme_reference(
+            mix.map(f64::from),
+            f64::from(gain),
+            f64::from(self.program_gain),
+            f64::from(self.programme_output_makeup.gain()),
+        );
         // Budget against the unattenuated, programme-scaled mix. Common
         // limiting and the listener slider must never finance extra detail.
         let budget_gain = f64::from(gain * self.program_gain * self.programme_output_makeup.gain());
-        self.auxiliary_balance.observe_detail_output(mix.map(|v| f64::from(v) * budget_gain));
+        self.auxiliary_balance
+            .observe_detail_output(mix.map(|v| f64::from(v) * budget_gain));
         // The slider remains a final attenuation, so turning it down cannot
         // invite more auxiliary lift or cancel the user's intended volume.
-        self.peak_guard.process(controlled[0] as f32 * self.output_gain, controlled[1] as f32 * self.output_gain)
+        self.peak_guard
+            .process(
+                controlled[0] as f32 * self.output_gain,
+                controlled[1] as f32 * self.output_gain,
+            )
             .map(|v| v * self.final_output_trim.gain())
     }
 
@@ -2533,7 +3062,11 @@ impl Engine {
         self.activity_snapshots.push_back(snapshot);
     }
 
-    fn emit_consumed_object_activity(&mut self, consumed_sample_pos: u64, telemetry: &RuntimeTelemetry) {
+    fn emit_consumed_object_activity(
+        &mut self,
+        consumed_sample_pos: u64,
+        telemetry: &RuntimeTelemetry,
+    ) {
         while self
             .activity_snapshots
             .front()
@@ -2545,7 +3078,10 @@ impl Engine {
                     sample_pos: snapshot.sample_pos,
                     ids: snapshot.active_ids(),
                 });
-                *telemetry.object_activity.lock().expect("object activity lock") = snapshot;
+                *telemetry
+                    .object_activity
+                    .lock()
+                    .expect("object activity lock") = snapshot;
                 self.last_emitted_activity = snapshot;
             }
         }
@@ -2553,7 +3089,7 @@ impl Engine {
 
     fn reset_session(&mut self, origin: u64) {
         self.downmix_trims = Default::default();
-        self.authored=Default::default();
+        self.authored = Default::default();
         performance::reset();
         self.master_preamp.settle();
         self.spatial_preamp.settle();
@@ -2567,7 +3103,9 @@ impl Engine {
         self.cinema_bass_mix = 0.0;
         self.stereo_delay.fill([0.0; 2]);
         self.plain_delay.fill([0.0; 2]);
-        if let Some(plain)=self.compatible_pcm.as_mut() { plain.clear(); }
+        if let Some(plain) = self.compatible_pcm.as_mut() {
+            plain.clear();
+        }
         self.plain_warmup = 0;
         self.binaural_mix = if self.binaural_enabled { 1.0 } else { 0.0 };
         self.stereo_background = std::array::from_fn(|_| focus::BackgroundFilter::default());
@@ -2616,7 +3154,9 @@ impl Engine {
         self.headphone.reset();
         self.output_device.reset();
         self.diffuse_field.reset();
-        for filter in &mut self.output_clarity { filter.reset(); }
+        for filter in &mut self.output_clarity {
+            filter.reset();
+        }
         self.listening.reset();
         if let Some(bus_renderer) = &mut self.bus_renderer {
             bus_renderer.reset();
@@ -2624,20 +3164,22 @@ impl Engine {
     }
 
     fn reset_seek(&mut self, origin: u64, target: u64) {
-        let pose=self.head_pose;
-        let lfe_muted=self.lfe_muted;
-        let codec=self.program_codec.clone();
-        let programme=self.program_metadata_gain;
-        let authored=std::mem::take(&mut self.authored);
+        let pose = self.head_pose;
+        let lfe_muted = self.lfe_muted;
+        let codec = self.program_codec.clone();
+        let programme = self.program_metadata_gain;
+        let authored = std::mem::take(&mut self.authored);
         self.reset_session(origin);
-        self.authored=authored;
-        self.head_pose=pose;
-        self.lfe_muted=lfe_muted;
-        if let Some(codec)=codec { self.set_program_codec(codec); }
-        self.program_metadata_gain=programme;
-        self.set_program_target(programme,true);
-        self.seek_discard_before=target;
-        self.seek_low_latency=true;
+        self.authored = authored;
+        self.head_pose = pose;
+        self.lfe_muted = lfe_muted;
+        if let Some(codec) = codec {
+            self.set_program_codec(codec);
+        }
+        self.program_metadata_gain = programme;
+        self.set_program_target(programme, true);
+        self.seek_discard_before = target;
+        self.seek_low_latency = true;
     }
 
     fn health(&self, fifo: &stereo_fifo::StereoFifo, telemetry: &RuntimeTelemetry) -> Health {
@@ -2667,7 +3209,11 @@ impl Engine {
             hardware_simulation_enabled: self.cinema.monitor.hardware.enabled,
             hardware_input_db: self.cinema.monitor.hardware.input_db,
             renderer_revision: BUILD_REVISION,
-            stereo_bass_preservation_active: self.binaural_enabled && self.bus_renderer.as_ref().is_some_and(|b|b.stereo_bass_preservation_active()),
+            stereo_bass_preservation_active: self.binaural_enabled
+                && self
+                    .bus_renderer
+                    .as_ref()
+                    .is_some_and(|b| b.stereo_bass_preservation_active()),
             stereo_bass_preservation_algorithm: STEREO_BASS_PRESERVATION,
             spatial_enhancement_enabled: self.spatial_enhancement_enabled,
             authored_playback: self.authored.enabled,
@@ -2823,14 +3369,15 @@ impl Engine {
             // path. Keep release rendering dry if an internal caller violates
             // that contract instead of panicking on the audio thread.
             source.diffuse_field.disable_immediately();
+            source.diffuse_field_direction = None;
         } else if diffuse_field_ramp_in && source_was_dry {
             source.diffuse_field.begin_fade_in();
         }
         // Codec-provided metres enable the same dry-reference path as the
         // manual near-field switch. Applying the correction to the full BRIR
         // would also filter room residuals and alter the authored ambience.
-        let source_near_active = !source.distance_infinite
-            && (near_active || source.distance_m.is_some());
+        let source_near_active =
+            !source.distance_infinite && (near_active || source.distance_m.is_some());
         if source.auto_sky_directional != auto_sky_directional {
             source.auto_sky_directional = auto_sky_directional;
         }
@@ -2982,14 +3529,25 @@ impl Engine {
             bass_mix += (bass_target - bass_mix) / 256.0;
             controls.push((levels, background, mix, bass_mix));
         }
+        let diffuse_field_model = if self.per_source_diffuse_field_target {
+            self.active_hrtf_set
+                .as_ref()
+                .and_then(|set| set.diffuse_field_model())
+                .cloned()
+        } else {
+            None
+        };
         let ctx = object_mixer::Context {
             normalize_direct_routes: self.direct_route_normalization(),
             layout: self.layout,
             head: self.head_pose,
             extent: self.source_extent,
-            bundled_cues: self.active_hrtf_set.as_ref().is_some_and(|set| set.spatial_cues_active()),
+            bundled_cues: self
+                .active_hrtf_set
+                .as_ref()
+                .is_some_and(|set| set.spatial_cues_active()),
             near_active,
-            presentation:self.spatial_presentation_active(),
+            presentation: self.spatial_presentation_active(),
             near_field: self.near_field,
             sample_rate: self.output_sample_rate,
             start: self.sample_pos,
@@ -3001,6 +3559,8 @@ impl Engine {
             downmix_trims: &self.downmix_trims,
             diffuse_field_bypass: self.authored.enabled
                 || (self.cinema.monitor.hardware.enabled && !self.profile_monitor_active),
+            diffuse_field_model: diffuse_field_model.as_deref(),
+            per_source_diffuse_field: self.per_source_diffuse_field_target,
         };
         let mut sources: Vec<_> = self.sources.values_mut().filter(|s| eligible(s)).collect();
         for source in &mut sources {
@@ -3090,26 +3650,39 @@ impl Engine {
         // A final throttled pose may never be followed by another message:
         // mobile providers suppress unchanged orientations. Consume the latest
         // accepted pose on the render worker at a convolution-block boundary.
-        if self.block_offset == 0 && self.pending_pose.is_some()
-            && self.last_pose_apply.is_none_or(|last| last.elapsed() >= std::time::Duration::from_millis(20))
+        if self.block_offset == 0
+            && self.pending_pose.is_some()
+            && self
+                .last_pose_apply
+                .is_none_or(|last| last.elapsed() >= std::time::Duration::from_millis(20))
         {
             let pose = self.pending_pose.take().expect("checked pending pose");
             self.head_pose = Some(pose);
             self.last_pose_apply = Some(std::time::Instant::now());
-            if self.pose_route_base.is_none() { self.pose_route_base = Some(pose); }
+            if self.pose_route_base.is_none() {
+                self.pose_route_base = Some(pose);
+            }
             let ids: Vec<_> = self.sources.keys().cloned().collect();
             for id in ids {
                 let _ = self.route_source_now(&id, convolution::DEFAULT_PARTITION as u32);
             }
         }
         self.downmix_trims.prune(self.sample_pos);
-        self.spatial_layer.refresh_beds(&mut self.sources, &self.vbap);
+        self.spatial_layer
+            .refresh_beds(&mut self.sources, &self.vbap);
         auxiliary_balance::refresh_beds(&mut self.sources, &self.vbap);
-        let auxiliary_enabled = self.binaural_enabled && self.spatial_enhancement_enabled && !self.authored.source_spatial_handled
-            && !self.cinema.monitor.hardware.enabled && self.focused_speakers.is_empty()
+        let auxiliary_enabled = self.binaural_enabled
+            && self.spatial_enhancement_enabled
+            && !self.authored.source_spatial_handled
+            && !self.cinema.monitor.hardware.enabled
+            && self.focused_speakers.is_empty()
             && self.speaker_mutes.is_empty()
-            && self.speaker_levels.iter().all(|level| (*level - 1.0).abs() < 1e-4);
-        self.auxiliary_balance.set_enabled(auxiliary_enabled, false, self.block_offset);
+            && self
+                .speaker_levels
+                .iter()
+                .all(|level| (*level - 1.0).abs() < 1e-4);
+        self.auxiliary_balance
+            .set_enabled(auxiliary_enabled, false, self.block_offset);
         let stereo = self.sources.len() == 2
             && self
                 .sources
@@ -3143,9 +3716,8 @@ impl Engine {
         } else {
             2
         };
-        let plain_needed = !self.binaural_enabled
-            || self.plain_warmup > 0
-            || self.binaural_mix < 1.0;
+        let plain_needed =
+            !self.binaural_enabled || self.plain_warmup > 0 || self.binaural_mix < 1.0;
         let speaker_targets: [f32; vbap::MAX_BUS_COUNT] = std::array::from_fn(|bus| {
             vbap::speakers(self.layout)
                 .get(bus)
@@ -3154,9 +3726,18 @@ impl Engine {
         // Apply fixed-channel rebinding at the codec clock, not when a host
         // decodes a future compatibility frame ahead of playback.
         for source in self.sources.values_mut() {
-            while source.bed_events.first_key_value().is_some_and(|(at, _)| *at <= self.sample_pos) {
+            while source
+                .bed_events
+                .first_key_value()
+                .is_some_and(|(at, _)| *at <= self.sample_pos)
+            {
                 let (_, label) = source.bed_events.pop_first().expect("checked event");
-                let route = bed_route_custom(&label, &self.vbap, self.head_pose, source.authored_bed_position);
+                let route = bed_route_custom(
+                    &label,
+                    &self.vbap,
+                    self.head_pose,
+                    source.authored_bed_position,
+                );
                 source.bed_label = Some(label);
                 source.dolby_trim = Default::default();
                 Self::set_source_route(source, route, 0);
@@ -3168,9 +3749,7 @@ impl Engine {
             .speaker_levels
             .iter()
             .zip(speaker_targets)
-            .any(|(level, target)| {
-                (*level - target).abs() > 1e-6 || (*level - 1.0).abs() > 1e-6
-            });
+            .any(|(level, target)| (*level - target).abs() > 1e-6 || (*level - 1.0).abs() > 1e-6);
         let plain_dynamic: std::collections::HashSet<_> = if plain_needed {
             self.sources
                 .iter()
@@ -3199,19 +3778,11 @@ impl Engine {
         let flat_gains: HashMap<_, _> = if plain_needed {
             self.sources
                 .iter()
-                .filter(|(_, source)| {
-                    source
-                        .remove_at
-                        .is_none_or(|at| at > self.sample_pos)
-                })
+                .filter(|(_, source)| source.remove_at.is_none_or(|at| at > self.sample_pos))
                 .map(|(id, source)| {
                     (
                         id.clone(),
-                        Self::plain_source_gains(
-                            source,
-                            self.layout,
-                            &self.speaker_levels,
-                        ),
+                        Self::plain_source_gains(source, self.layout, &self.speaker_levels),
                     )
                 })
                 .collect()
@@ -3223,24 +3794,31 @@ impl Engine {
         let vbap = self.vbap.clone();
         let head_pose = self.head_pose;
         let normalize_direct_routes = self.direct_route_normalization();
-        let presentation_active=self.spatial_presentation_active();
-        let diffuse_field_bypass =
-            self.authored.enabled || (self.cinema.monitor.hardware.enabled && !self.profile_monitor_active);
+        let presentation_active = self.spatial_presentation_active();
+        let diffuse_field_bypass = self.authored.enabled
+            || (self.cinema.monitor.hardware.enabled && !self.profile_monitor_active);
         let per_source_diffuse_in_use = self.per_source_diffuse_field_target
             || self
                 .sources
                 .values()
                 .any(|source| source.diffuse_field.mix() > 0.0);
         let use_per_source_plain = per_source_diffuse_in_use && !diffuse_field_bypass;
-        if let Some(bus)=&mut self.bus_renderer {bus.set_presentation(presentation_active,self.authored.enabled||self.cinema.monitor.hardware.enabled);}
+        if let Some(bus) = &mut self.bus_renderer {
+            bus.set_presentation(
+                presentation_active,
+                self.authored.enabled || self.cinema.monitor.hardware.enabled,
+            );
+        }
         let lfe_target = self.speaker_target("LFE");
-        let near_active = !self.bed_compatibility && self.near_field.enabled
+        let near_active = !self.bed_compatibility
+            && self.near_field.enabled
             && (!self.cinema.monitor.hardware.enabled || self.directional_hrtf);
         let base_effective_direct = self.directional_hrtf
             || ((self.direct_objects || near_active) && !self.cinema.monitor.hardware.enabled);
         let layout_ceiling = self.vbap.highest_elevation();
-        let auto_sky_codec =
-            !self.bed_compatibility && !self.directional_hrtf && Self::is_dolby_object_codec(self.program_codec.as_deref());
+        let auto_sky_codec = !self.bed_compatibility
+            && !self.directional_hrtf
+            && Self::is_dolby_object_codec(self.program_codec.as_deref());
         // Offline path-isolation only. Release always retains the existing
         // sky-object fallback; disabling it is not a production proposal.
         #[cfg(test)]
@@ -3281,8 +3859,10 @@ impl Engine {
             }
         }
         self.per_source_diffuse_field_ramp_in = false;
-        self.front_common.prepare_reflection_tracking(&mut self.sources,
-            self.sample_pos+(convolution::DEFAULT_PARTITION-self.block_offset)as u64);
+        self.front_common.prepare_reflection_tracking(
+            &mut self.sources,
+            self.sample_pos + (convolution::DEFAULT_PARTITION - self.block_offset) as u64,
+        );
         if self.block_offset == 0 {
             self.bus_renderer.as_mut().unwrap().begin_block();
             self.update_occlusion(head_pose);
@@ -3290,14 +3870,21 @@ impl Engine {
         let prepare_micros = stage_started.elapsed().as_micros() as u64;
         let stage_started = Instant::now();
         // A complete carried plain block lets the scene keep its exact fast path while Off.
-        let compatible_block = self.compatible_pcm.as_ref()
-            .is_some_and(|plain| plain.available(self.sample_pos,output.len()/channels));
-        if (self.binaural_enabled || compatible_block)
-            && !(use_per_source_plain && plain_needed)
-        {
-            self.mix_continuous_objects(output.len() / channels, speaker_targets, effective_direct, near_active);
+        let compatible_block = self
+            .compatible_pcm
+            .as_ref()
+            .is_some_and(|plain| plain.available(self.sample_pos, output.len() / channels));
+        if (self.binaural_enabled || compatible_block) && !(use_per_source_plain && plain_needed) {
+            self.mix_continuous_objects(
+                output.len() / channels,
+                speaker_targets,
+                effective_direct,
+                near_active,
+            );
         } else {
-            for source in self.sources.values_mut() { source.fast_mixed = false; }
+            for source in self.sources.values_mut() {
+                source.fast_mixed = false;
+            }
         }
         let fast_mix_micros = stage_started.elapsed().as_micros() as u64;
         // Reduce completed object outputs source-major. Reading 108 widely
@@ -3332,6 +3919,14 @@ impl Engine {
         let mut directional_micros = 0;
         let mut direct_micros = 0;
         let mut bus_micros = 0;
+        let diffuse_field_model = if self.per_source_diffuse_field_target {
+            self.active_hrtf_set
+                .as_ref()
+                .and_then(|set| set.diffuse_field_model())
+                .cloned()
+        } else {
+            None
+        };
         for frame in output.chunks_exact_mut(channels) {
             let at = self.sample_pos;
             let block_index = self.block_offset;
@@ -3397,15 +3992,19 @@ impl Engine {
                     direct_sum[0] += direct.left[block_index];
                     direct_sum[1] += direct.right[block_index];
                 }
+                let mut update_diffuse_field_direction = block_index == 0;
                 if let Some(label) = source.bed_events.remove(&at) {
-                    let route = bed_route_custom(&label, &vbap, head_pose, source.authored_bed_position);
+                    let route =
+                        bed_route_custom(&label, &vbap, head_pose, source.authored_bed_position);
                     source.bed_label = Some(label);
-                source.dolby_trim = Default::default();
+                    source.dolby_trim = Default::default();
                     source.auxiliary_route_at = u64::MAX;
                     Self::set_source_route(source, route, 0);
+                    update_diffuse_field_direction = true;
                 }
                 if source.remove_at.is_some_and(|remove_at| at >= remove_at) {
                     source.diffuse_field.disable_immediately();
+                    source.diffuse_field_direction = None;
                     continue;
                 }
                 // Mute/unmute events must land even while suspended: an unmute
@@ -3419,7 +4018,8 @@ impl Engine {
                 // Metadata follows the codec clock even when a source is
                 // suspended; its next audible sample must use the current state.
                 if source.kind == SourceKind::Object {
-                    let mut changed = dolby_trim_render::update_warp(&self.downmix_trims,source,at);
+                    let mut changed =
+                        dolby_trim_render::update_warp(&self.downmix_trims, source, at);
                     if let Some(event) = source.spatial_events.remove(&at) {
                         changed |= Self::start_source_motion(source, event);
                         if changed {
@@ -3473,6 +4073,7 @@ impl Engine {
                             self.profile_ms[0] += profile_start.elapsed().as_secs_f64() * 1000.0;
                         }
                         self.route_update_count = self.route_update_count.saturating_add(1);
+                        update_diffuse_field_direction = true;
                     } else if changed {
                         Self::set_source_route(
                             source,
@@ -3503,7 +4104,19 @@ impl Engine {
                             0,
                         );
                         self.route_update_count = self.route_update_count.saturating_add(1);
+                        update_diffuse_field_direction = true;
                     }
+                }
+                if self.per_source_diffuse_field_target
+                    && update_diffuse_field_direction
+                    && !diffuse_field_bypass
+                {
+                    Self::set_source_diffuse_field_curve(
+                        source,
+                        diffuse_field_model.as_deref(),
+                        &vbap,
+                        head_pose,
+                    );
                 }
                 if let Some(event) = source.gain_events.remove(&at) {
                     source.target_gain = event.gain;
@@ -3596,21 +4209,37 @@ impl Engine {
                     * source.availability
                     * source.gain
                     * if source.muted { 0.0 } else { 1.0 };
-                let filtered_source = source.diffuse_field.process(dry_source);
-                let source_sample = if diffuse_field_bypass { dry_source } else { filtered_source };
+                if diffuse_field_bypass
+                    && (block_index == 0
+                        || !source.diffuse_field.is_idle()
+                        || source.diffuse_field_direction.is_some())
+                {
+                    source.diffuse_field.disable_immediately();
+                    source.diffuse_field_direction = None;
+                }
+                let source_sample = if diffuse_field_bypass {
+                    dry_source
+                } else {
+                    source.diffuse_field.process(dry_source)
+                };
                 let mut sample = source_sample * Self::distance_gain(source);
-                sample *= dolby_trim_render::source_gain(&self.downmix_trims, source, self.layout, at);
+                sample *=
+                    dolby_trim_render::source_gain(&self.downmix_trims, source, self.layout, at);
                 sample *= self.spatial_layer.source_gain(source, at);
-                sample = auxiliary_balance::process_source_detail(source, sample, at,
-                    self.auxiliary_balance.gains[block_index], &mut self.auxiliary_reference[block_index],
-                    self.output_sample_rate, &vbap,Some(self.auxiliary_balance.temporal_control()),block_index);
+                sample = auxiliary_balance::process_source_detail(
+                    source,
+                    sample,
+                    at,
+                    self.auxiliary_balance.gains[block_index],
+                    &mut self.auxiliary_reference[block_index],
+                    self.output_sample_rate,
+                    &vbap,
+                    Some(self.auxiliary_balance.temporal_control()),
+                    block_index,
+                );
                 if plain_needed {
                     let gains = if plain_dynamic.contains(perf_id) {
-                        Self::plain_source_gains(
-                            source,
-                            self.layout,
-                            &self.speaker_levels,
-                        )
+                        Self::plain_source_gains(source, self.layout, &self.speaker_levels)
                     } else {
                         flat_gains.get(perf_id).copied().unwrap_or([0.0; 2])
                     };
@@ -3618,9 +4247,28 @@ impl Engine {
                     plain_sum[1] += sample * gains[1];
                 }
                 let original_sample = sample;
-                if presentation_active&&!source.muted&&source.auxiliary_weight>0.0&&source.lfe_gain==0.0&&source.lfe_target==0.0 {
-                    if block_index==0 {source.envelopment_route=bus_renderer::route_zoned(&vbap,source.render_position(),None,0.0,1.0,source.horizontal_only,&source.zone_exclusion);}
-                    self.bus_renderer.as_mut().unwrap().add_envelopment(sample*source.auxiliary_weight,&source.envelopment_route,block_index);
+                if presentation_active
+                    && !source.muted
+                    && source.auxiliary_weight > 0.0
+                    && source.lfe_gain == 0.0
+                    && source.lfe_target == 0.0
+                {
+                    if block_index == 0 {
+                        source.envelopment_route = bus_renderer::route_zoned(
+                            &vbap,
+                            source.render_position(),
+                            None,
+                            0.0,
+                            1.0,
+                            source.horizontal_only,
+                            &source.zone_exclusion,
+                        );
+                    }
+                    self.bus_renderer.as_mut().unwrap().add_envelopment(
+                        sample * source.auxiliary_weight,
+                        &source.envelopment_route,
+                        block_index,
+                    );
                 }
                 if (self.cinema_bass_mix > 1e-6 || bass_target > 0.0) && source.lfe_gain == 0.0 {
                     if source
@@ -3746,15 +4394,28 @@ impl Engine {
                         (target - source.continuous_mix).clamp(-1.0 / 9600.0, 1.0 / 9600.0);
                     if block_index == 0 {
                         // Exclusion zones retain their authored speaker routing.
-                        let gains = Self::continuous_route_gains(source, &self.speaker_levels, normalize_direct_routes);
+                        let gains = Self::continuous_route_gains(
+                            source,
+                            &self.speaker_levels,
+                            normalize_direct_routes,
+                        );
                         if let Some(continuous) = &mut source.continuous {
                             let direction = {
-                                let mut position = [source.position[0],source.position[1]*source.dolby_y_scale,source.position[2]];
+                                let mut position = [
+                                    source.position[0],
+                                    source.position[1] * source.dolby_y_scale,
+                                    source.position[2],
+                                ];
                                 if source.horizontal_only {
                                     position[2] = 0.0;
                                 }
-                                let [width,height,depth]=source_extent::presentation_angles(source.extent,source.spread,
-                                    source.horizontal_only,self.source_extent,presentation_active);
+                                let [width, height, depth] = source_extent::presentation_angles(
+                                    source.extent,
+                                    source.spread,
+                                    source.horizontal_only,
+                                    self.source_extent,
+                                    presentation_active,
+                                );
                                 directional::Direction {
                                     position,
                                     head: head_pose,
@@ -3801,10 +4462,20 @@ impl Engine {
                         direct.near_targets[block_index] = source.near_target;
                         direct.input[block_index] = object_sample * (1.0 - source.continuous_mix);
                     }
-                    let reflection_position=source.render_position();
+                    let reflection_position = source.render_position();
                     if let Some(continuous) = &mut source.continuous {
-                        let cue_gain = source.motion_cues.next([source.position[0],source.position[1]*source.dolby_y_scale,source.position[2]], at, self.output_sample_rate,
-                            self.active_hrtf_set.as_ref().is_some_and(|set| set.spatial_cues_active()));
+                        let cue_gain = source.motion_cues.next(
+                            [
+                                source.position[0],
+                                source.position[1] * source.dolby_y_scale,
+                                source.position[2],
+                            ],
+                            at,
+                            self.output_sample_rate,
+                            self.active_hrtf_set
+                                .as_ref()
+                                .is_some_and(|set| set.spatial_cues_active()),
+                        );
                         if block_index == 0 {
                             continuous.occlusion_targets = source.occlusion_targets;
                         }
@@ -3815,13 +4486,28 @@ impl Engine {
                             // Near sources sit outside the reverberant field:
                             // fade their room contribution as they close in.
                             let proximity_dry = near_field::reflection_gain(
-                                reflection_position, source.distance_m, source.distance_infinite,
-                                near_field::Settings { enabled: near_active, ..self.near_field });
-                            let route=std::array::from_fn(|bus|source.bus_gains[bus]*self.speaker_levels[bus]);
-                            continuous.record_reflection_route(block_index,&route,proximity_dry*cue_gain);
-                            if input!=0. {
+                                reflection_position,
+                                source.distance_m,
+                                source.distance_infinite,
+                                near_field::Settings {
+                                    enabled: near_active,
+                                    ..self.near_field
+                                },
+                            );
+                            let route = std::array::from_fn(|bus| {
+                                source.bus_gains[bus] * self.speaker_levels[bus]
+                            });
+                            continuous.record_reflection_route(
+                                block_index,
+                                &route,
+                                proximity_dry * cue_gain,
+                            );
+                            if input != 0. {
                                 self.bus_renderer.as_mut().unwrap().add_reflections(
-                                    input * proximity_dry * cue_gain,&route,block_index);
+                                    input * proximity_dry * cue_gain,
+                                    &route,
+                                    block_index,
+                                );
                             }
                         }
                     }
@@ -3859,7 +4545,10 @@ impl Engine {
                 .as_mut()
                 .expect("checked above")
                 .finish_diffuse_frame(block_index);
-            self.bus_renderer.as_mut().unwrap().process_presentation_frame(block_index,head_pose,&vbap,&self.speaker_levels);
+            self.bus_renderer
+                .as_mut()
+                .unwrap()
+                .process_presentation_frame(block_index, head_pose, &vbap, &self.speaker_levels);
             self.bus_renderer
                 .as_mut()
                 .expect("checked above")
@@ -3912,9 +4601,14 @@ impl Engine {
             // -> EQ -> volume/program -> linked guard (no fixed makeup).
             let equalized = self.binaural_eq.process(compensated[0], compensated[1]);
             // Same shelf for both ears, complete mix before linked protection.
-            let equalized = std::array::from_fn::<_, 2, _>(|ear|
-                self.output_clarity[ear].process(equalized[ear]) * self.spatial_preamp.gain());
-            let equalized = if !self.authored.enabled && !self.cinema.monitor.hardware.enabled { self.listening.process(equalized) } else { equalized };
+            let equalized = std::array::from_fn::<_, 2, _>(|ear| {
+                self.output_clarity[ear].process(equalized[ear]) * self.spatial_preamp.gain()
+            });
+            let equalized = if !self.authored.enabled && !self.cinema.monitor.hardware.enabled {
+                self.listening.process(equalized)
+            } else {
+                equalized
+            };
             let plain = self.plain_delay[block_index];
             // Always consume carried compatibility PCM at the codec clock.
             // Skipping take() would leave its read cache behind and could
@@ -3928,22 +4622,39 @@ impl Engine {
             } else {
                 carried_plain.unwrap_or(plain_sum)
             };
-            let target = if self.binaural_enabled || self.plain_warmup > 0 { 1.0 } else { 0.0 };
+            let target = if self.binaural_enabled || self.plain_warmup > 0 {
+                1.0
+            } else {
+                0.0
+            };
             self.plain_warmup = self.plain_warmup.saturating_sub(1);
             self.binaural_mix += (target - self.binaural_mix).clamp(-1.0 / 480.0, 1.0 / 480.0);
-            let equalized = if self.binaural_mix == 0.0 { plain } else if self.binaural_mix == 1.0 { equalized } else {
-                std::array::from_fn(|ear| equalized[ear] * self.binaural_mix + plain[ear] * (1.0 - self.binaural_mix))
+            let equalized = if self.binaural_mix == 0.0 {
+                plain
+            } else if self.binaural_mix == 1.0 {
+                equalized
+            } else {
+                std::array::from_fn(|ear| {
+                    equalized[ear] * self.binaural_mix + plain[ear] * (1.0 - self.binaural_mix)
+                })
             };
             self.auxiliary_balance.mark_applied(block_index);
-            self.auxiliary_balance.observe_at(self.auxiliary_reference[block_index],
-                self.program_gain * self.spatial_preamp.gain(),at);
+            self.auxiliary_balance.observe_at(
+                self.auxiliary_reference[block_index],
+                self.program_gain * self.spatial_preamp.gain(),
+                at,
+            );
             self.auxiliary_reference[block_index] = Default::default();
-            let device_corrected=self.output_device.process(equalized);
+            let device_corrected = self.output_device.process(equalized);
             // Keep both fixed filters advancing while authored playback or hardware
             // monitoring bypasses their result, so leaving the bypass cannot resume
             // from stale filter history.
-            let device_corrected=self.diffuse_field.process(device_corrected);
-            let device_corrected=if diffuse_field_bypass {equalized} else {device_corrected};
+            let device_corrected = self.diffuse_field.process(device_corrected);
+            let device_corrected = if diffuse_field_bypass {
+                equalized
+            } else {
+                device_corrected
+            };
             let guarded = self.process_final_output(device_corrected);
             if channels >= 2 {
                 frame[0] = guarded[0];
@@ -3953,28 +4664,40 @@ impl Engine {
             }
             self.advance_output_envelopes();
             if block_index + 1 == convolution::DEFAULT_PARTITION {
-                let room = if self.peak_guard.is_limiting() { None }
-                    else { self.output_dynamics.available_headroom_db() };
+                let room = if self.peak_guard.is_limiting() {
+                    None
+                } else {
+                    self.output_dynamics.available_headroom_db()
+                };
                 self.auxiliary_balance.set_output_headroom(room);
                 self.auxiliary_balance.finish_block();
                 sample_micros = stage_started.elapsed().as_micros() as u64;
                 if let Some(set) = &mut self.active_hrtf_set {
                     self.spatial_balance.prepare(
                         &mut self.sources,
-                        self.directional_hrtf && !self.front_common.enabled
+                        self.directional_hrtf
+                            && !self.front_common.enabled
                             && !self.cinema.monitor.hardware.enabled
-                            && self.speaker_mutes.is_empty() && self.focused_speakers.is_empty(),
+                            && self.speaker_mutes.is_empty()
+                            && self.focused_speakers.is_empty(),
                         self.output_sample_rate,
                     );
                     // Work on completed excitation, after both object mixers.
                     // Center and original paths have identical partition latency.
                     self.front_common.prepare(
-                        &mut self.sources, set, self.bus_renderer.as_mut().unwrap(),
-                        self.layout, &self.vbap, head_pose, self.near_field,
+                        &mut self.sources,
+                        set,
+                        self.bus_renderer.as_mut().unwrap(),
+                        self.layout,
+                        &self.vbap,
+                        head_pose,
+                        self.near_field,
                         self.directional_hrtf
-                            && (self.front_common.grouped || Self::is_dolby_object_codec(self.program_codec.as_deref()))
+                            && (self.front_common.grouped
+                                || Self::is_dolby_object_codec(self.program_codec.as_deref()))
                             && !self.cinema.monitor.hardware.enabled
-                            && self.speaker_mutes.is_empty() && self.focused_speakers.is_empty()
+                            && self.speaker_mutes.is_empty()
+                            && self.focused_speakers.is_empty()
                             && self.speaker_levels.iter().all(|v| (*v - 1.0).abs() < 1e-6),
                     );
                     let finish_started = Instant::now();
@@ -4058,7 +4781,6 @@ impl Engine {
     }
 }
 
-
 fn one_hot_route(bus: usize) -> RouteGains {
     let mut buses = [0.0; vbap::MAX_BUS_COUNT];
     if bus < buses.len() {
@@ -4077,6 +4799,31 @@ fn static_bed_position(azimuth: f32, elevation: f32) -> [f32; 3] {
     ]
 }
 
+fn normalize_diffuse_field_direction(
+    direction: [f32; 3],
+    confidence: f32,
+) -> Option<([f32; 3], f32)> {
+    if !direction.iter().all(|value| value.is_finite()) {
+        return None;
+    }
+    let length = direction
+        .iter()
+        .map(|value| value * value)
+        .sum::<f32>()
+        .sqrt();
+    let direction = if length > 1e-10 {
+        direction.map(|value| value / length)
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let confidence = if confidence.is_finite() {
+        confidence.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    Some((direction, confidence))
+}
+
 /// Mirrors master label aliases, snapping a bed to the selected room's exact
 /// physical speaker when it exists and VBAP-folding only labels absent there.
 fn bed_route(label: &str, solver: &vbap::VbapSolver) -> RouteGains {
@@ -4088,9 +4835,14 @@ fn bed_route_with_head(
     solver: &vbap::VbapSolver,
     head: Option<[f32; 4]>,
 ) -> RouteGains {
-    bed_route_custom(label,solver,head,None)
+    bed_route_custom(label, solver, head, None)
 }
-fn bed_route_custom(label:&str,solver:&vbap::VbapSolver,head:Option<[f32;4]>,authored:Option<[f32;3]>)->RouteGains {
+fn bed_route_custom(
+    label: &str,
+    solver: &vbap::VbapSolver,
+    head: Option<[f32; 4]>,
+    authored: Option<[f32; 3]>,
+) -> RouteGains {
     let (name, position) = match label {
         "LFE" | "LFE2" | "Lfe" | "LowFrequencyEffects" | "LowFrequencyEffects2" => {
             return RouteGains {
@@ -4170,9 +4922,16 @@ fn bed_route_custom(label:&str,solver:&vbap::VbapSolver,head:Option<[f32;4]>,aut
         "I_L_R045" => ("I_L_R045", static_bed_position(-45.0, -15.0)),
         _ => ("Center", static_bed_position(0.0, 0.0)),
     };
-    if let Some(authored)=authored {
-        if authored.iter().zip(position).any(|(a,b)|(*a-b).abs()>1e-5) {
-            return RouteGains {buses:solver.pan(spatial::head_relative_adm(authored,head),0.),lfe:0.};
+    if let Some(authored) = authored {
+        if authored
+            .iter()
+            .zip(position)
+            .any(|(a, b)| (*a - b).abs() > 1e-5)
+        {
+            return RouteGains {
+                buses: solver.pan(spatial::head_relative_adm(authored, head), 0.),
+                lfe: 0.,
+            };
         }
     }
     if let Some(head) = head.and_then(spatial::normalize_quaternion) {
@@ -4219,7 +4978,6 @@ fn bed_route_custom(label:&str,solver:&vbap::VbapSolver,head:Option<[f32;4]>,aut
         }
     }
 }
-
 
 pub fn spawn_render_worker(
     engine: impl Into<Box<Engine>>,
@@ -4410,7 +5168,6 @@ pub fn spawn_render_worker(
         .expect("cannot start native render worker");
 }
 
-
 pub fn record_callback(
     telemetry: &RuntimeTelemetry,
     started: Instant,
@@ -4463,56 +5220,117 @@ mod tests {
     fn plain_mode_bypasses_hrtf_eq_and_preserves_the_stereo_pcm() {
         let mut engine = calibrated_engine();
         engine.set_spatial_enhancement(true).unwrap();
-        assert_eq!(engine.spatial_layer.rear_db,0.0);
-        assert_eq!(engine.spatial_preamp.target_db(),spatial_layer::MAIN_GAIN_DB);
+        assert_eq!(engine.spatial_layer.rear_db, 0.0);
+        assert_eq!(
+            engine.spatial_preamp.target_db(),
+            spatial_layer::MAIN_GAIN_DB
+        );
         engine.set_binaural_enabled(false);
         engine.binaural_eq = StereoEq::new(48_000, [-12.0; 3], true).unwrap();
         engine.paused = false;
         let frames = 8192;
-        for (id,label,level) in [("bed:0","FrontLeft",0.01_f32),("bed:1","FrontRight",-0.02_f32)] {
-            let mut source = Source { kind: SourceKind::Bed, bed_label: Some(label.into()), gain: 1.0, target_gain: 1.0,
-                availability: 1.0, availability_target: 1.0, ..Source::default() };
-            Engine::set_source_route(&mut source, bed_route(label,&engine.vbap),0);
-            source.samples.write(0,0,&vec![level;frames]);engine.sources.insert(id.into(),source);
+        for (id, label, level) in [
+            ("bed:0", "FrontLeft", 0.01_f32),
+            ("bed:1", "FrontRight", -0.02_f32),
+        ] {
+            let mut source = Source {
+                kind: SourceKind::Bed,
+                bed_label: Some(label.into()),
+                gain: 1.0,
+                target_gain: 1.0,
+                availability: 1.0,
+                availability_target: 1.0,
+                ..Source::default()
+            };
+            Engine::set_source_route(&mut source, bed_route(label, &engine.vbap), 0);
+            source.samples.write(0, 0, &vec![level; frames]);
+            engine.sources.insert(id.into(), source);
         }
-        let mut output=vec![0.0;frames*2];engine.render_into(&mut output,2);
-        assert!(engine.active_hrtf_set.is_some(), "the reversible HRTF graph stays available");
-        assert_eq!(engine.sample_pos,frames as u64);
+        let mut output = vec![0.0; frames * 2];
+        engine.render_into(&mut output, 2);
+        assert!(
+            engine.active_hrtf_set.is_some(),
+            "the reversible HRTF graph stays available"
+        );
+        assert_eq!(engine.sample_pos, frames as u64);
         for frame in output.chunks_exact(2).skip(4096).take(1024) {
-            assert!((frame[0]-0.01).abs()<1e-6,"left {}",frame[0]);
-            assert!((frame[1]+0.02).abs()<1e-6,"right {}",frame[1]);
+            assert!((frame[0] - 0.01).abs() < 1e-6, "left {}", frame[0]);
+            assert!((frame[1] + 0.02).abs() < 1e-6, "right {}", frame[1]);
         }
     }
 
     #[test]
     fn object_switch_controls_both_paths_and_the_compatibility_gate() {
-        let mut engine=calibrated_engine();let clock=engine.sample_pos;let paused=engine.paused;
+        let mut engine = calibrated_engine();
+        let clock = engine.sample_pos;
+        let paused = engine.paused;
         engine.set_object_rendering(false).unwrap();
-        assert!(!engine.direct_objects && !engine.directional_hrtf_requested && engine.bed_compatibility);
+        assert!(
+            !engine.direct_objects
+                && !engine.directional_hrtf_requested
+                && engine.bed_compatibility
+        );
         engine.set_object_rendering(true).unwrap();
-        assert!(engine.direct_objects && engine.directional_hrtf_requested && !engine.bed_compatibility);
-        assert_eq!(engine.sample_pos,clock);assert_eq!(engine.paused,paused);
+        assert!(
+            engine.direct_objects && engine.directional_hrtf_requested && !engine.bed_compatibility
+        );
+        assert_eq!(engine.sample_pos, clock);
+        assert_eq!(engine.paused, paused);
     }
 
     #[test]
     fn compatibility_bed_rebinds_at_the_codec_boundary() {
-        let mut engine=calibrated_engine();engine.paused=false;
-        let fifo=stereo_fifo::StereoFifo::new(STEREO_FIFO_CAPACITY_FRAMES);let telemetry=RuntimeTelemetry::default();
-        protocol::apply_render_command(&mut engine,render_command::RenderCommand::Command(Command::AddSource { id:"bed:0".into(),at:Some(0),bed_label:Some("LFE".into()) }),&fifo,&telemetry);
-        protocol::apply_render_command(&mut engine,render_command::RenderCommand::Command(Command::AddSource { id:"bed:0".into(),at:Some(512),bed_label:Some("FrontLeft".into()) }),&fifo,&telemetry);
-        assert_eq!(engine.sources["bed:0"].bed_label.as_deref(),Some("LFE"));
-        engine.render_into(&mut vec![0.0;1024],2);
-        assert_eq!(engine.sources["bed:0"].bed_label.as_deref(),Some("LFE"));
-        engine.render_into(&mut [0.0;2],2);
-        assert_eq!(engine.sources["bed:0"].bed_label.as_deref(),Some("FrontLeft"));
+        let mut engine = calibrated_engine();
+        engine.paused = false;
+        let fifo = stereo_fifo::StereoFifo::new(STEREO_FIFO_CAPACITY_FRAMES);
+        let telemetry = RuntimeTelemetry::default();
+        protocol::apply_render_command(
+            &mut engine,
+            render_command::RenderCommand::Command(Command::AddSource {
+                id: "bed:0".into(),
+                at: Some(0),
+                bed_label: Some("LFE".into()),
+            }),
+            &fifo,
+            &telemetry,
+        );
+        protocol::apply_render_command(
+            &mut engine,
+            render_command::RenderCommand::Command(Command::AddSource {
+                id: "bed:0".into(),
+                at: Some(512),
+                bed_label: Some("FrontLeft".into()),
+            }),
+            &fifo,
+            &telemetry,
+        );
+        assert_eq!(engine.sources["bed:0"].bed_label.as_deref(), Some("LFE"));
+        engine.render_into(&mut vec![0.0; 1024], 2);
+        assert_eq!(engine.sources["bed:0"].bed_label.as_deref(), Some("LFE"));
+        engine.render_into(&mut [0.0; 2], 2);
+        assert_eq!(
+            engine.sources["bed:0"].bed_label.as_deref(),
+            Some("FrontLeft")
+        );
     }
 
     #[test]
     fn compatibility_mode_prevents_the_dense_adm_automatic_override() {
-        let mut engine=Engine::new(48_000,2);engine.program_codec=Some("adm".into());
-        for id in 0..HIGH_DENSITY_ADM_OBJECTS { engine.sources.insert(format!("obj:{id}"),Source { kind:SourceKind::Object,..Source::default() }); }
-        engine.refresh_directional_hrtf();assert!(engine.directional_hrtf);
-        engine.set_object_rendering(false).unwrap();assert!(!engine.directional_hrtf);
+        let mut engine = Engine::new(48_000, 2);
+        engine.program_codec = Some("adm".into());
+        for id in 0..HIGH_DENSITY_ADM_OBJECTS {
+            engine.sources.insert(
+                format!("obj:{id}"),
+                Source {
+                    kind: SourceKind::Object,
+                    ..Source::default()
+                },
+            );
+        }
+        engine.refresh_directional_hrtf();
+        assert!(engine.directional_hrtf);
+        engine.set_object_rendering(false).unwrap();
+        assert!(!engine.directional_hrtf);
         assert!(engine.bed_compatibility);
     }
 
@@ -4528,7 +5346,10 @@ mod tests {
             .join("../web/public/hrtf/hrtf-set.json");
         let mut engine = Engine::new(48000, 2);
         engine
-            .replace_hrtf(crate::hrtf::NativeHrtfSet::load_calibrated(&hrtf_path).unwrap(), 0.0)
+            .replace_hrtf(
+                crate::hrtf::NativeHrtfSet::load_calibrated(&hrtf_path).unwrap(),
+                0.0,
+            )
             .unwrap();
         engine.set_output_active(true);
         let fifo = Arc::new(stereo_fifo::StereoFifo::new(STEREO_FIFO_CAPACITY_FRAMES));
@@ -4549,7 +5370,9 @@ mod tests {
             &fifo,
             &telemetry,
         );
-        let pcm: Vec<f32> = (0..24000).map(|i| (i as f32 * 0.043).sin() * 0.05).collect();
+        let pcm: Vec<f32> = (0..24000)
+            .map(|i| (i as f32 * 0.043).sin() * 0.05)
+            .collect();
         let r2 = protocol::apply_render_command(
             &mut engine,
             render_command::RenderCommand::Command(Command::AddSource {
@@ -4566,13 +5389,23 @@ mod tests {
                 start: 0,
                 entries: vec![("obj:10".into(), pcm)],
                 events: vec![NativeObjectEvent::from_decoder_contract(
-                    10, 0, true, [0.0, 1.0, 0.0], 0.0, [0.0; 3], None, false, 128,
+                    10,
+                    0,
+                    true,
+                    [0.0, 1.0, 0.0],
+                    0.0,
+                    [0.0; 3],
+                    None,
+                    false,
+                    128,
                 )],
             },
             &fifo,
             &telemetry,
         );
-        let available = engine.pcm_coverage.available(0, convolution::DEFAULT_PARTITION);
+        let available = engine
+            .pcm_coverage
+            .available(0, convolution::DEFAULT_PARTITION);
         assert!(r1 && r2 && r3, "worker alive: {r1} {r2} {r3}");
         assert!(available > 0, "coverage: {available}");
         engine.set_direct_objects(true).unwrap();
@@ -4638,7 +5471,9 @@ mod tests {
         engine.set_direct_objects(true).unwrap();
         engine.direct_mix = 1.0;
 
-        let pcm: Vec<f32> = (0..24000).map(|i| (i as f32 * 0.043).sin() * 0.05).collect();
+        let pcm: Vec<f32> = (0..24000)
+            .map(|i| (i as f32 * 0.043).sin() * 0.05)
+            .collect();
         let mut source = Source {
             kind: SourceKind::Object,
             bed_label: None,
@@ -4652,9 +5487,7 @@ mod tests {
         source.samples.write(0, 0, &pcm);
         engine.sources.insert("obj:1".into(), source);
         engine.route_source_now("obj:1", 0).unwrap();
-        engine
-            .pcm_coverage
-            .insert(0, pcm.len() as u64);
+        engine.pcm_coverage.insert(0, pcm.len() as u64);
 
         let commands = Arc::new(render_command::RenderCommandQueue::new(256));
         let fifo = Arc::new(stereo_fifo::StereoFifo::new(STEREO_FIFO_CAPACITY_FRAMES));
@@ -4688,7 +5521,11 @@ mod tests {
         sink_thread.join().unwrap();
 
         let wav = std::fs::read(&dump_path).expect("WAV dump written");
-        assert!(wav.len() > 44 + 4800, "expected at least 1200 frames, got {}", wav.len());
+        assert!(
+            wav.len() > 44 + 4800,
+            "expected at least 1200 frames, got {}",
+            wav.len()
+        );
         let rms = {
             let sum: f64 = wav[44..]
                 .chunks_exact(2)
@@ -4703,7 +5540,6 @@ mod tests {
         let _ = std::fs::remove_file(&dump_path);
     }
 
-
     #[test]
     fn mpegh_balance_preserves_level_changes_inside_a_song() {
         let mut e = calibrated_engine();
@@ -4717,28 +5553,46 @@ mod tests {
         let section = 12288;
         for (ear, label) in ["FrontLeft", "FrontRight"].iter().enumerate() {
             let mut source = Source {
-                kind: SourceKind::Bed, bed_label: Some((*label).into()), gain: 1., target_gain: 1.,
-                availability: 1., availability_target: 1., ..Default::default()
+                kind: SourceKind::Bed,
+                bed_label: Some((*label).into()),
+                gain: 1.,
+                target_gain: 1.,
+                availability: 1.,
+                availability_target: 1.,
+                ..Default::default()
             };
             Engine::set_source_route(&mut source, bed_route(label, &e.vbap), 0);
-            let pcm: Vec<_> = (0..section*3).map(|i| {
-                let amplitude = if i / section == 1 {0.2} else {0.04};
-                amplitude * (1. - ear as f32*0.3)
-                    * (i as f64 * 2000. * std::f64::consts::PI / 48000.).sin() as f32
-            }).collect();
+            let pcm: Vec<_> = (0..section * 3)
+                .map(|i| {
+                    let amplitude = if i / section == 1 { 0.2 } else { 0.04 };
+                    amplitude
+                        * (1. - ear as f32 * 0.3)
+                        * (i as f64 * 2000. * std::f64::consts::PI / 48000.).sin() as f32
+                })
+                .collect();
             source.samples.write(0, 0, &pcm);
             e.sources.insert((*label).into(), source);
         }
-        let mut output = vec![0.; section*3*2];
+        let mut output = vec![0.; section * 3 * 2];
         e.render_into(&mut output, 2);
-        let energy = |part: usize| output[(part*section+8192)*2..(part*section+10240)*2]
-            .iter().map(|v| f64::from(*v).powi(2)).sum::<f64>();
+        let energy = |part: usize| {
+            output[(part * section + 8192) * 2..(part * section + 10240) * 2]
+                .iter()
+                .map(|v| f64::from(*v).powi(2))
+                .sum::<f64>()
+        };
         let quiet = energy(0);
         assert!(quiet > 0.1);
-        let contrast = (energy(1)/quiet).sqrt();
-        let recovered = (energy(2)/quiet).sqrt();
-        assert!((contrast-5.).abs()<0.01, "track dynamics changed: {contrast}");
-        assert!((recovered-1.).abs()<0.002, "returning quiet passage was ducked: {recovered}");
+        let contrast = (energy(1) / quiet).sqrt();
+        let recovered = (energy(2) / quiet).sqrt();
+        assert!(
+            (contrast - 5.).abs() < 0.01,
+            "track dynamics changed: {contrast}"
+        );
+        assert!(
+            (recovered - 1.).abs() < 0.002,
+            "returning quiet passage was ducked: {recovered}"
+        );
     }
 
     fn calibrated_engine() -> Engine {
@@ -4902,9 +5756,9 @@ mod tests {
         };
         let mut engine = Engine::new(48_000, 2);
         engine.source_occlusion_enabled = true; // Explicit legacy artistic scene.
-        // The nearer silent placeholder has the same bearing as the audible
-        // far object. Before the activity gate it incorrectly shaded the far
-        // object's left ear, making a mono stem appear right-biased.
+                                                // The nearer silent placeholder has the same bearing as the audible
+                                                // far object. Before the activity gate it incorrectly shaded the far
+                                                // object's left ear, making a mono stem appear right-biased.
         let mut far = source([1.0, 0.0, 0.0], vec![0.1; convolution::DEFAULT_PARTITION]);
         far.object_id = Some(1);
         let mut silent_near = source([0.25, 0.0, 0.0], vec![0.0; convolution::DEFAULT_PARTITION]);
@@ -4928,7 +5782,10 @@ mod tests {
         );
         engine.set_binaural_enabled(false);
         engine.update_occlusion(None);
-        assert!(engine.sources.values().all(|source| source.occlusion_targets == [1.0; 2]));
+        assert!(engine
+            .sources
+            .values()
+            .all(|source| source.occlusion_targets == [1.0; 2]));
         engine.set_binaural_enabled(true);
         engine.update_occlusion(None);
         assert_eq!(engine.sources["far"].occlusion_targets, openness);
@@ -4986,8 +5843,11 @@ mod tests {
             openness[0] < 1.0 && openness[0] == openness[1],
             "front harmony must be shaded equally in both ears: {openness:?}"
         );
-        assert!(engine.sources.iter().filter(|(id,_)| id.starts_with("a-silent"))
-            .all(|(_,source)| source.occlusion_targets == [1.0; 2]));
+        assert!(engine
+            .sources
+            .iter()
+            .filter(|(id, _)| id.starts_with("a-silent"))
+            .all(|(_, source)| source.occlusion_targets == [1.0; 2]));
     }
 
     #[test]
@@ -4996,43 +5856,79 @@ mod tests {
         let mut engine = Engine::new(48000, 2);
         engine.source_occlusion_enabled = true;
         for id in 0..108_u32 {
-            let mut source = Source { kind: SourceKind::Object, object_id: Some(id),
-                position: [0.0, -1.0, 0.0], gain: 1.0, target_gain: 1.0,
-                availability: 1.0, availability_target: 1.0, ..Source::default() };
-            source.samples.write(0,0,&vec![0.01;block]);
-            engine.sources.insert(format!("obj:{id}"),source);
+            let mut source = Source {
+                kind: SourceKind::Object,
+                object_id: Some(id),
+                position: [0.0, -1.0, 0.0],
+                gain: 1.0,
+                target_gain: 1.0,
+                availability: 1.0,
+                availability_target: 1.0,
+                ..Source::default()
+            };
+            source.samples.write(0, 0, &vec![0.01; block]);
+            engine.sources.insert(format!("obj:{id}"), source);
         }
-        for sign in [-1.0,1.0] {
-            engine.sources.get_mut("obj:106").unwrap().position=[sign,0.0,0.0];
-            engine.sources.get_mut("obj:107").unwrap().position=[sign*0.25,0.0,0.0];
+        for sign in [-1.0, 1.0] {
+            engine.sources.get_mut("obj:106").unwrap().position = [sign, 0.0, 0.0];
+            engine.sources.get_mut("obj:107").unwrap().position = [sign * 0.25, 0.0, 0.0];
             engine.update_occlusion(None);
-            let open=engine.sources["obj:106"].occlusion_targets;
-            let far=if sign<0.0 {1} else {0};
-            assert!(open[far]<0.99);assert_eq!(open[1-far],1.0);
-            assert_eq!(engine.sources["obj:107"].occlusion_targets,[1.0;2]);
+            let open = engine.sources["obj:106"].occlusion_targets;
+            let far = if sign < 0.0 { 1 } else { 0 };
+            assert!(open[far] < 0.99);
+            assert_eq!(open[1 - far], 1.0);
+            assert_eq!(engine.sources["obj:107"].occlusion_targets, [1.0; 2]);
         }
-        engine.source_occlusion_enabled=false;engine.update_occlusion(None);
-        assert!(engine.sources.values().all(|s|s.occlusion_targets==[1.0;2]));
-        engine.configure_authored_processing(Default::default()).unwrap();
-        assert!(engine.source_occlusion_enabled,"ordinary playback restores the established default");
+        engine.source_occlusion_enabled = false;
+        engine.update_occlusion(None);
+        assert!(engine
+            .sources
+            .values()
+            .all(|s| s.occlusion_targets == [1.0; 2]));
+        engine
+            .configure_authored_processing(Default::default())
+            .unwrap();
+        assert!(
+            engine.source_occlusion_enabled,
+            "ordinary playback restores the established default"
+        );
     }
 
     #[test]
     fn automatic_physical_near_field_does_not_need_the_legacy_manual_switch() {
-        let mut engine=calibrated_engine();engine.set_directional_hrtf(true);engine.paused=false;
+        let mut engine = calibrated_engine();
+        engine.set_directional_hrtf(true);
+        engine.paused = false;
         assert!(!engine.near_field.enabled);
-        let mut source=Source {kind:SourceKind::Object, object_id:Some(9),position:[0.7,0.7,0.0],
-            distance_m:Some(0.25),gain:1.0,target_gain:1.0,availability:1.0,
-            availability_target:1.0,..Source::default()};
-        source.samples.write(0,0,&vec![0.01;8192]);engine.sources.insert("obj:9".into(),source);
-        engine.route_source_now("obj:9",0).unwrap();
-        engine.render_into(&mut vec![0.0;8192],2);
-        assert!(engine.sources["obj:9"].near_target.iter().any(|v|(*v-1.0).abs()>0.05));
-        engine.set_binaural_enabled(false);engine.render_into(&mut vec![0.0;4096],2);
-        assert_eq!(engine.binaural_mix,0.0,"head off removes all HRTF/proximity output");
-        assert_eq!(engine.sources["obj:9"].occlusion_targets,[1.0;2]);
-        engine.set_binaural_enabled(true);engine.render_into(&mut vec![0.0;4096],2);
-        assert_eq!(engine.binaural_mix,1.0);
+        let mut source = Source {
+            kind: SourceKind::Object,
+            object_id: Some(9),
+            position: [0.7, 0.7, 0.0],
+            distance_m: Some(0.25),
+            gain: 1.0,
+            target_gain: 1.0,
+            availability: 1.0,
+            availability_target: 1.0,
+            ..Source::default()
+        };
+        source.samples.write(0, 0, &vec![0.01; 8192]);
+        engine.sources.insert("obj:9".into(), source);
+        engine.route_source_now("obj:9", 0).unwrap();
+        engine.render_into(&mut vec![0.0; 8192], 2);
+        assert!(engine.sources["obj:9"]
+            .near_target
+            .iter()
+            .any(|v| (*v - 1.0).abs() > 0.05));
+        engine.set_binaural_enabled(false);
+        engine.render_into(&mut vec![0.0; 4096], 2);
+        assert_eq!(
+            engine.binaural_mix, 0.0,
+            "head off removes all HRTF/proximity output"
+        );
+        assert_eq!(engine.sources["obj:9"].occlusion_targets, [1.0; 2]);
+        engine.set_binaural_enabled(true);
+        engine.render_into(&mut vec![0.0; 4096], 2);
+        assert_eq!(engine.binaural_mix, 1.0);
     }
 
     #[test]
@@ -5084,66 +5980,165 @@ mod tests {
 
     #[test]
     fn sdaheadphone_monitor_matches_desktop_pcm_and_restores_manual_controls() {
-        let run=|portable:bool,hardware:bool,enabled:bool|{
-            let mut e=calibrated_engine();let mut m=monitor::Settings::default();m.enabled=enabled;
-            m.level_db=-6.0;m.dim=true;m.dim_db=-3.0;m.bass_enabled=true;m.bass_db=-2.0;
-            m.hardware.enabled=hardware;m.hardware.input_db=3.0;
-            m.outputs.insert("FrontLeft".into(),monitor::Output{trim_db:-2.0,delay_ms:1.0,invert:true,muted:false});
-            m.outputs.insert("FrontRight".into(),monitor::Output{trim_db:-3.0,delay_ms:2.0,invert:false,muted:false});
+        let run = |portable: bool, hardware: bool, enabled: bool| {
+            let mut e = calibrated_engine();
+            let mut m = monitor::Settings::default();
+            m.enabled = enabled;
+            m.level_db = -6.0;
+            m.dim = true;
+            m.dim_db = -3.0;
+            m.bass_enabled = true;
+            m.bass_db = -2.0;
+            m.hardware.enabled = hardware;
+            m.hardware.input_db = 3.0;
+            m.outputs.insert(
+                "FrontLeft".into(),
+                monitor::Output {
+                    trim_db: -2.0,
+                    delay_ms: 1.0,
+                    invert: true,
+                    muted: false,
+                },
+            );
+            m.outputs.insert(
+                "FrontRight".into(),
+                monitor::Output {
+                    trim_db: -3.0,
+                    delay_ms: 2.0,
+                    invert: false,
+                    muted: false,
+                },
+            );
             if portable {
-                let mut d=sda_headphone::blank_document("Native monitor integration").unwrap();d.preamp_db=Some(0.0);d.monitor=Some(m);
-                let p=sda_headphone::decode(&sda_headphone::encode(&d).unwrap()).unwrap();
-                let epoch=e.render_epoch;e.set_output_profile_bank(output_device::Bank::prepared(&p.prepared,91)).unwrap();assert_eq!(e.render_epoch,epoch);
-            }else{let mut c=e.cinema.clone();c.monitor=m;e.configure_room(c,None).unwrap();}
-            let pcm:Vec<_>=(0..16384).map(|i|0.00005*((i*37%97)as f32-48.0)).collect();
-            let mut source=Source{kind:SourceKind::Object,gain:1.0,target_gain:1.0,availability:1.0,availability_target:1.0,..Source::default()};
-            source.samples.write(0,0,&pcm);e.sources.insert("obj:0".into(),source);e.route_source_now("obj:0",0).unwrap();
-            let mut out=vec![0.0;pcm.len()*2];e.render_into(&mut out,2);out
+                let mut d = sda_headphone::blank_document("Native monitor integration").unwrap();
+                d.preamp_db = Some(0.0);
+                d.monitor = Some(m);
+                let p = sda_headphone::decode(&sda_headphone::encode(&d).unwrap()).unwrap();
+                let epoch = e.render_epoch;
+                e.set_output_profile_bank(output_device::Bank::prepared(&p.prepared, 91))
+                    .unwrap();
+                assert_eq!(e.render_epoch, epoch);
+            } else {
+                let mut c = e.cinema.clone();
+                c.monitor = m;
+                e.configure_room(c, None).unwrap();
+            }
+            let pcm: Vec<_> = (0..16384)
+                .map(|i| 0.00005 * ((i * 37 % 97) as f32 - 48.0))
+                .collect();
+            let mut source = Source {
+                kind: SourceKind::Object,
+                gain: 1.0,
+                target_gain: 1.0,
+                availability: 1.0,
+                availability_target: 1.0,
+                ..Source::default()
+            };
+            source.samples.write(0, 0, &pcm);
+            e.sources.insert("obj:0".into(), source);
+            e.route_source_now("obj:0", 0).unwrap();
+            let mut out = vec![0.0; pcm.len() * 2];
+            e.render_into(&mut out, 2);
+            out
         };
-        for hardware in [false,true]{
-            let desktop=run(false,hardware,true);let imported=run(true,hardware,true);
-            let worst=desktop.iter().zip(&imported).map(|(a,b)|(a-b).abs()).fold(0.0_f32,f32::max);
-            assert!(worst<1e-7,"monitor import diverged from desktop PCM: {worst}");
-            assert!(imported.iter().any(|v|v.abs()>1e-7));
-            let bypass=run(false,hardware,false);assert!(bypass.iter().zip(&imported).any(|(a,b)|(a-b).abs()>1e-6),"saved settings did not affect actual PCM");
+        for hardware in [false, true] {
+            let desktop = run(false, hardware, true);
+            let imported = run(true, hardware, true);
+            let worst = desktop
+                .iter()
+                .zip(&imported)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0_f32, f32::max);
+            assert!(
+                worst < 1e-7,
+                "monitor import diverged from desktop PCM: {worst}"
+            );
+            assert!(imported.iter().any(|v| v.abs() > 1e-7));
+            let bypass = run(false, hardware, false);
+            assert!(
+                bypass
+                    .iter()
+                    .zip(&imported)
+                    .any(|(a, b)| (a - b).abs() > 1e-6),
+                "saved settings did not affect actual PCM"
+            );
         }
-        let mut e=calibrated_engine();let baseline=e.cinema.monitor.clone();let mut d=sda_headphone::blank_document("Restoration").unwrap();
-        let mut m=baseline.clone();m.enabled=true;m.level_db=-12.0;d.monitor=Some(m);d.preamp_db=Some(0.0);
-        let p=sda_headphone::decode(&sda_headphone::encode(&d).unwrap()).unwrap();e.set_output_profile_bank(output_device::Bank::prepared(&p.prepared,101)).unwrap();
-        assert_eq!(e.cinema.monitor.level_db,-12.0);let clock=e.sample_pos;let epoch=e.render_epoch;
-        e.set_output_profile_bank(output_device::Bank::identity(102)).unwrap();assert_eq!(e.cinema.monitor,baseline);assert_eq!((e.sample_pos,e.render_epoch),(clock,epoch));
-        e.set_output_profile_bank(output_device::Bank::prepared(&p.prepared,103)).unwrap();
-        let mut manual=e.cinema.clone();manual.monitor.level_db=-4.0;e.configure_room(manual,None).unwrap();
-        assert!(!e.profile_monitor_active);e.set_output_profile_bank(output_device::Bank::identity(104)).unwrap();assert_eq!(e.cinema.monitor.level_db,-4.0);
+        let mut e = calibrated_engine();
+        let baseline = e.cinema.monitor.clone();
+        let mut d = sda_headphone::blank_document("Restoration").unwrap();
+        let mut m = baseline.clone();
+        m.enabled = true;
+        m.level_db = -12.0;
+        d.monitor = Some(m);
+        d.preamp_db = Some(0.0);
+        let p = sda_headphone::decode(&sda_headphone::encode(&d).unwrap()).unwrap();
+        e.set_output_profile_bank(output_device::Bank::prepared(&p.prepared, 101))
+            .unwrap();
+        assert_eq!(e.cinema.monitor.level_db, -12.0);
+        let clock = e.sample_pos;
+        let epoch = e.render_epoch;
+        e.set_output_profile_bank(output_device::Bank::identity(102))
+            .unwrap();
+        assert_eq!(e.cinema.monitor, baseline);
+        assert_eq!((e.sample_pos, e.render_epoch), (clock, epoch));
+        e.set_output_profile_bank(output_device::Bank::prepared(&p.prepared, 103))
+            .unwrap();
+        let mut manual = e.cinema.clone();
+        manual.monitor.level_db = -4.0;
+        e.configure_room(manual, None).unwrap();
+        assert!(!e.profile_monitor_active);
+        e.set_output_profile_bank(output_device::Bank::identity(104))
+            .unwrap();
+        assert_eq!(e.cinema.monitor.level_db, -4.0);
     }
 
     #[test]
     fn output_device_profile_preserves_reference_pcm_and_native_output_timing() {
-        let render=|profile:Option<output_device::Profile>| {
-            let mut engine=calibrated_engine();
-            if let Some(profile)=profile {engine.set_output_device_profile(profile).unwrap();}
-            assert_eq!(engine.output_device.current(),profile.unwrap_or_default());
-            let pcm:Vec<_>=(0..16384).map(|i|0.00005*((i*37%97)as f32-48.0)).collect();
-            let mut source=Source{kind:SourceKind::Object,gain:1.0,target_gain:1.0,
-                availability:1.0,availability_target:1.0,..Source::default()};
-            source.samples.write(0,0,&pcm);engine.sources.insert("obj:0".into(),source);
-            engine.route_source_now("obj:0",0).unwrap();
-            let mut out=vec![0.0;pcm.len()*2];engine.render_into(&mut out,2);
-            assert_eq!(engine.output_dynamics.gain_db(),0.0);assert_eq!(engine.peak_guard.diagnostic_gain(),1.0);
+        let render = |profile: Option<output_device::Profile>| {
+            let mut engine = calibrated_engine();
+            if let Some(profile) = profile {
+                engine.set_output_device_profile(profile).unwrap();
+            }
+            assert_eq!(engine.output_device.current(), profile.unwrap_or_default());
+            let pcm: Vec<_> = (0..16384)
+                .map(|i| 0.00005 * ((i * 37 % 97) as f32 - 48.0))
+                .collect();
+            let mut source = Source {
+                kind: SourceKind::Object,
+                gain: 1.0,
+                target_gain: 1.0,
+                availability: 1.0,
+                availability_target: 1.0,
+                ..Source::default()
+            };
+            source.samples.write(0, 0, &pcm);
+            engine.sources.insert("obj:0".into(), source);
+            engine.route_source_now("obj:0", 0).unwrap();
+            let mut out = vec![0.0; pcm.len() * 2];
+            engine.render_into(&mut out, 2);
+            assert_eq!(engine.output_dynamics.gain_db(), 0.0);
+            assert_eq!(engine.peak_guard.diagnostic_gain(), 1.0);
             out
         };
-        let reference=render(None);
-        assert_eq!(reference,render(Some(output_device::Profile::Reference)));
-        let xm5=render(Some(output_device::Profile::SonyWh1000Xm5));
-        let mut filter=output_device::Processor::new(48000);
-        filter.set(output_device::Profile::SonyWh1000Xm5,true).unwrap();
-        let mut maximum=0.0_f32;
-        for (a,b)in reference.chunks_exact(2).zip(xm5.chunks_exact(2)) {
-            let expected=filter.process([a[0],a[1]]);
-            for ear in 0..2 {maximum=maximum.max((expected[ear]-b[ear]).abs());}
+        let reference = render(None);
+        assert_eq!(reference, render(Some(output_device::Profile::Reference)));
+        let xm5 = render(Some(output_device::Profile::SonyWh1000Xm5));
+        let mut filter = output_device::Processor::new(48000);
+        filter
+            .set(output_device::Profile::SonyWh1000Xm5, true)
+            .unwrap();
+        let mut maximum = 0.0_f32;
+        for (a, b) in reference.chunks_exact(2).zip(xm5.chunks_exact(2)) {
+            let expected = filter.process([a[0], a[1]]);
+            for ear in 0..2 {
+                maximum = maximum.max((expected[ear] - b[ear]).abs());
+            }
         }
-        assert!(reference.iter().any(|v|v.abs()>1e-6));
-        assert!(maximum<1e-6,"output routing changed the native sample timeline: {maximum}");
+        assert!(reference.iter().any(|v| v.abs() > 1e-6));
+        assert!(
+            maximum < 1e-6,
+            "output routing changed the native sample timeline: {maximum}"
+        );
     }
 
     #[test]
@@ -5497,24 +6492,18 @@ mod tests {
         }
         let dry = render(StereoMode::Dry, 0.04, false);
         let dry_reference = render(StereoMode::Room, 0.0, false);
-        assert!(
-            dry[8192..]
-                .iter()
-                .zip(&dry_reference[8192..])
-                .all(|(a, b)| (a - b).abs() < 2e-6)
-        );
+        assert!(dry[8192..]
+            .iter()
+            .zip(&dry_reference[8192..])
+            .all(|(a, b)| (a - b).abs() < 2e-6));
         let room = render(StereoMode::Room, 0.04, false);
-        assert!(
-            dry[8192..]
-                .iter()
-                .zip(&room[8192..])
-                .any(|(a, b)| (a - b).abs() > 1e-6)
-        );
-        assert!(
-            dry[8192..]
-                .chunks_exact(2)
-                .any(|frame| frame[1].abs() > 1e-5)
-        );
+        assert!(dry[8192..]
+            .iter()
+            .zip(&room[8192..])
+            .any(|(a, b)| (a - b).abs() > 1e-6));
+        assert!(dry[8192..]
+            .chunks_exact(2)
+            .any(|frame| frame[1].abs() > 1e-5));
         let immersive = render(StereoMode::Original, 0.04, true);
         let immersive_reference = render(StereoMode::Room, 0.04, true);
         assert_eq!(
@@ -5536,23 +6525,43 @@ mod tests {
             engine.set_layout(vbap::LayoutId::Stereo2_0).unwrap();
             engine.stereo_mode = StereoMode::Original;
             engine.paused = false;
-            let pcm: Vec<f32> = (0..count).map(|i|
-                (0.05 * (std::f64::consts::TAU * frequency * i as f64 / rate as f64).sin()) as f32
-            ).collect();
-            for (ear,label) in ["FrontLeft","FrontRight"].iter().enumerate() {
-                let mut source = Source {kind:SourceKind::Bed,bed_label:Some((*label).into()),
-                    gain:1.0,target_gain:1.0,availability:1.0,availability_target:1.0,..Default::default()};
-                Engine::set_source_route(&mut source,bed_route(label,&engine.vbap),0);
-                let samples:Vec<f32> = pcm.iter().map(|v| if ear==0 {*v} else {-*v*0.37}).collect();
-                source.samples.write(0,0,&samples);
-                engine.sources.insert((*label).into(),source);
+            let pcm: Vec<f32> = (0..count)
+                .map(|i| {
+                    (0.05 * (std::f64::consts::TAU * frequency * i as f64 / rate as f64).sin())
+                        as f32
+                })
+                .collect();
+            for (ear, label) in ["FrontLeft", "FrontRight"].iter().enumerate() {
+                let mut source = Source {
+                    kind: SourceKind::Bed,
+                    bed_label: Some((*label).into()),
+                    gain: 1.0,
+                    target_gain: 1.0,
+                    availability: 1.0,
+                    availability_target: 1.0,
+                    ..Default::default()
+                };
+                Engine::set_source_route(&mut source, bed_route(label, &engine.vbap), 0);
+                let samples: Vec<f32> = pcm
+                    .iter()
+                    .map(|v| if ear == 0 { *v } else { -*v * 0.37 })
+                    .collect();
+                source.samples.write(0, 0, &samples);
+                engine.sources.insert((*label).into(), source);
             }
-            let mut output=vec![0.0;count*2];engine.render_into(&mut output,2);
-            assert_eq!(engine.peak_guard.diagnostic_gain(),1.0);
+            let mut output = vec![0.0; count * 2];
+            engine.render_into(&mut output, 2);
+            assert_eq!(engine.peak_guard.diagnostic_gain(), 1.0);
             for i in 4096..count {
-                let expected=pcm[i-delay];
-                assert!((output[2*i]-expected).abs()<2e-6,"left {frequency}Hz sample{i}");
-                assert!((output[2*i+1]+expected*0.37).abs()<2e-6,"right {frequency}Hz sample{i}");
+                let expected = pcm[i - delay];
+                assert!(
+                    (output[2 * i] - expected).abs() < 2e-6,
+                    "left {frequency}Hz sample{i}"
+                );
+                assert!(
+                    (output[2 * i + 1] + expected * 0.37).abs() < 2e-6,
+                    "right {frequency}Hz sample{i}"
+                );
             }
         }
     }
@@ -5563,40 +6572,65 @@ mod tests {
             let mut e = Engine::new(48_000, 2);
             let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../assets/hrtf/apple-hrtfhq-v1/hrtf-dense/hrtf-set.json");
-            e.replace_hrtf(hrtf::NativeHrtfSet::load_calibrated(&path).unwrap(), 0.0).unwrap();
+            e.replace_hrtf(hrtf::NativeHrtfSet::load_calibrated(&path).unwrap(), 0.0)
+                .unwrap();
             e.set_binaural_enabled(spatial);
             e.reset_session(0);
             e.set_program_codec(codec.into());
             e.set_direct_objects(true).unwrap();
             e.set_directional_hrtf(true);
             assert_eq!(e.spatial_preamp.target_db(), spatial_layer::MAIN_GAIN_DB);
-            assert_eq!(e.spatial_layer_gain_db(), spatial_layer::EXTRA_AUXILIARY_GAIN_DB);
+            assert_eq!(
+                e.spatial_layer_gain_db(),
+                spatial_layer::EXTRA_AUXILIARY_GAIN_DB
+            );
             assert_eq!(e.master_preamp_db(), 0.0);
-            e.output_active = true; e.paused = false;
+            e.output_active = true;
+            e.paused = false;
             let n = 8192;
             let mut source = Source {
-                kind: if object { SourceKind::Object } else { SourceKind::Bed },
+                kind: if object {
+                    SourceKind::Object
+                } else {
+                    SourceKind::Bed
+                },
                 object_id: object.then_some(1),
                 bed_label: (!object).then(|| "FrontLeft".into()),
-                position: [0.3, 1.0, 0.0], gain: 1.0, target_gain: 1.0,
-                availability: 1.0, availability_target: 1.0, ..Default::default()
+                position: [0.3, 1.0, 0.0],
+                gain: 1.0,
+                target_gain: 1.0,
+                availability: 1.0,
+                availability_target: 1.0,
+                ..Default::default()
             };
-            if !object { Engine::set_source_route(&mut source, bed_route("FrontLeft", &e.vbap), 0); }
+            if !object {
+                Engine::set_source_route(&mut source, bed_route("FrontLeft", &e.vbap), 0);
+            }
             let pcm: Vec<_> = (0..n).map(|i| (i as f32 * 0.13).sin() * 0.005).collect();
             source.samples.write(0, 0, &pcm);
             e.sources.insert("gain-check".into(), source);
             e.route_source_now("gain-check", 0).unwrap();
-            let mut output = vec![0.0; n * 2]; e.render_into(&mut output, 2);
+            let mut output = vec![0.0; n * 2];
+            e.render_into(&mut output, 2);
             assert_eq!(e.peak_guard.diagnostic_gain(), 1.0);
             assert!(output.iter().any(|v| v.abs() > 1e-6));
             output
         }
-        for object in [false, true] { for spatial in [false, true] {
-            let dolby = render("eac3", object, spatial);
-            let reference = render("mpegh", object, spatial);
-            let error = dolby.iter().zip(reference).map(|(a,b)| (a-b).abs()).fold(0.0, f32::max);
-            assert!(error < 2e-6, "codec added gain: object={object}, spatial={spatial}, error={error}");
-        }}
+        for object in [false, true] {
+            for spatial in [false, true] {
+                let dolby = render("eac3", object, spatial);
+                let reference = render("mpegh", object, spatial);
+                let error = dolby
+                    .iter()
+                    .zip(reference)
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0, f32::max);
+                assert!(
+                    error < 2e-6,
+                    "codec added gain: object={object}, spatial={spatial}, error={error}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -5625,7 +6659,9 @@ mod tests {
                     diffuse: 0.0,
                     position: [-1.0, -1.0, 0.0],
                     spread: 0.0,
-                    distance_infinite: false, depth_only: false, distance_m: None,
+                    distance_infinite: false,
+                    depth_only: false,
+                    distance_m: None,
                     ramp: 1536,
                 },
             );
@@ -5716,7 +6752,9 @@ mod tests {
                     diffuse: 0.0,
                     position: [1.0, 1.0, 0.0],
                     spread: 0.0,
-                    distance_infinite: false, depth_only: false, distance_m: None,
+                    distance_infinite: false,
+                    depth_only: false,
+                    distance_m: None,
                     ramp: 24000,
                 },
             );
@@ -5939,11 +6977,9 @@ mod tests {
     fn legacy_ku100_subject_hybrid_is_rejected() {
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../web/public/hrtf-ku100-d2/hrtf-set.json");
-        assert!(
-            hrtf::NativeHrtfSet::load_calibrated(&root)
-                .unwrap_err()
-                .contains("complete-subject")
-        );
+        assert!(hrtf::NativeHrtfSet::load_calibrated(&root)
+            .unwrap_err()
+            .contains("complete-subject"));
     }
 
     #[test]
@@ -6033,16 +7069,12 @@ mod tests {
         engine.mix(&mut output, 2);
         assert_eq!(engine.sample_pos, total_frames as u64);
         let delay_frames = convolution::DEFAULT_PARTITION + 240;
-        assert!(
-            output[..delay_frames * 2]
-                .iter()
-                .all(|sample| *sample == 0.0)
-        );
-        assert!(
-            output[delay_frames * 2..]
-                .iter()
-                .any(|sample| *sample != 0.0)
-        );
+        assert!(output[..delay_frames * 2]
+            .iter()
+            .all(|sample| *sample == 0.0));
+        assert!(output[delay_frames * 2..]
+            .iter()
+            .any(|sample| *sample != 0.0));
         assert!(engine.underrun_samples >= convolution::DEFAULT_PARTITION as u64);
     }
 
@@ -6108,7 +7140,9 @@ mod tests {
                 diffuse: 0.0,
                 position: target_position,
                 spread: 0.2,
-                distance_infinite: false, depth_only: false, distance_m: None,
+                distance_infinite: false,
+                depth_only: false,
+                distance_m: None,
                 ramp: 32,
             },
         );
@@ -6205,7 +7239,9 @@ mod tests {
                 diffuse: 0.0,
                 position,
                 spread: 0.2,
-                distance_infinite: false, depth_only: false, distance_m: None,
+                distance_infinite: false,
+                depth_only: false,
+                distance_m: None,
                 ramp: 0,
             },
         );
@@ -6271,15 +7307,25 @@ mod tests {
         assert_eq!(engine.last_emitted_activity.active_ids(), &[] as &[u32]);
         let telemetry = RuntimeTelemetry::default();
         engine.emit_consumed_object_activity(0, &telemetry);
-        assert!(telemetry.sounding_object_ids().is_empty(), "decoded-ahead activity must remain hidden");
+        assert!(
+            telemetry.sounding_object_ids().is_empty(),
+            "decoded-ahead activity must remain hidden"
+        );
         engine.emit_consumed_object_activity(1, &telemetry);
-        assert_eq!(telemetry.sounding_object_ids(), vec![7], "stationary audible objects reach mobile telemetry");
+        assert_eq!(
+            telemetry.sounding_object_ids(),
+            vec![7],
+            "stationary audible objects reach mobile telemetry"
+        );
         telemetry.paused.store(true, Ordering::Release);
         assert!(telemetry.sounding_object_ids().is_empty());
         telemetry.paused.store(false, Ordering::Release);
         assert_eq!(telemetry.sounding_object_ids(), vec![7]);
         telemetry.clear_object_activity();
-        assert!(telemetry.sounding_object_ids().is_empty(), "seek/reset must not retain the old track's activity");
+        assert!(
+            telemetry.sounding_object_ids().is_empty(),
+            "seek/reset must not retain the old track's activity"
+        );
 
         engine.clear_object_activity(engine.sample_pos);
         assert!(engine.activity_snapshots.is_empty());
@@ -6599,21 +7645,26 @@ mod tests {
         let front = render(0.0);
         let facing_left = render(90.0);
         let facing_back = render(180.0);
-        let difference = |a: &[f32], b: &[f32]| {
-            a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum::<f32>()
-        };
-        assert!(difference(&front, &facing_left) > 1e-5,
-            "a 90-degree listener yaw must change rendered stereo samples");
-        assert!(difference(&front, &facing_back) > 1e-5,
-            "a 180-degree listener yaw must change rendered stereo samples");
+        let difference =
+            |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum::<f32>();
+        assert!(
+            difference(&front, &facing_left) > 1e-5,
+            "a 90-degree listener yaw must change rendered stereo samples"
+        );
+        assert!(
+            difference(&front, &facing_back) > 1e-5,
+            "a 180-degree listener yaw must change rendered stereo samples"
+        );
         let left_right_bias = |audio: &[f32]| {
             let (left, right) = audio.chunks_exact(2).fold((0.0, 0.0), |(l, r), frame| {
                 (l + frame[0] * frame[0], r + frame[1] * frame[1])
             });
             (left - right) / (left + right).max(1e-12)
         };
-        assert!((left_right_bias(&front) - left_right_bias(&facing_left)).abs() > 0.01,
-            "head yaw must alter the two-ear energy balance via the shared HRTF buses");
+        assert!(
+            (left_right_bias(&front) - left_right_bias(&facing_left)).abs() > 0.01,
+            "head yaw must alter the two-ear energy balance via the shared HRTF buses"
+        );
     }
 
     #[test]
@@ -6621,7 +7672,9 @@ mod tests {
         let count = 12288;
         let impulse_at = 2048;
         let latency = 2 * convolution::DEFAULT_PARTITION
-            + output_dynamics::FinalMixAttenuator::new(48000, Default::default()).unwrap().latency_frames()
+            + output_dynamics::FinalMixAttenuator::new(48000, Default::default())
+                .unwrap()
+                .latency_frames()
             + true_peak_guard::TruePeakGuard::new(48000).latency_frames();
         for (layout, label, azimuth) in [
             (vbap::LayoutId::Dolby7_1_4, "TopFrontRight", -45.0),
@@ -6891,12 +7944,10 @@ mod tests {
                         error < 2e-6,
                         "layout={layout:?}, target={target_label}, direct={direct}, error={error}"
                     );
-                    assert!(
-                        engine
-                            .sources
-                            .values()
-                            .all(|source| source.direct.is_none())
-                    );
+                    assert!(engine
+                        .sources
+                        .values()
+                        .all(|source| source.direct.is_none()));
                 }
             }
         }
@@ -7088,7 +8139,9 @@ mod tests {
                                 diffuse: event.diffuse.clamp(0.0, 1.0),
                                 horizontal_only: event.horizontal_only,
                                 zone_exclusion: event.zone_exclusion.clone().into(),
-                                distance_infinite: event.distance_infinite, depth_only: false, distance_m: if event.distance_infinite {
+                                distance_infinite: event.distance_infinite,
+                                depth_only: false,
+                                distance_m: if event.distance_infinite {
                                     None
                                 } else {
                                     event
@@ -7295,7 +8348,9 @@ mod tests {
                                 diffuse: event.diffuse.clamp(0.0, 1.0),
                                 horizontal_only: event.horizontal_only,
                                 zone_exclusion: event.zone_exclusion.clone().into(),
-                                distance_infinite: event.distance_infinite, depth_only: false, distance_m: if event.distance_infinite {
+                                distance_infinite: event.distance_infinite,
+                                depth_only: false,
+                                distance_m: if event.distance_infinite {
                                     None
                                 } else {
                                     event
@@ -7595,16 +8650,54 @@ mod shared_hrtfhq_tests;
 #[cfg(test)]
 mod hrtfhq_depth_probe;
 
-#[cfg(test)]mod av3a_makeup_classification_tests {
- use super::*;
- #[test]fn genuine_av3a_stereo_has_no_immersive_makeup_but_beds_and_objects_do(){
-  let mut e=Engine::new(48000,2);e.program_enabled=true;e.set_program_codec("av3a".into());
-  for id in ["bed:L","bed:R"]{e.sources.insert(id.into(),Source{kind:SourceKind::Bed,object_id:None,..Default::default()});}
-  e.refresh_programme_output_makeup(true);assert_eq!(e.programme_output_makeup.target_db(),0.);
-  e.sources.insert("bed:C".into(),Source{kind:SourceKind::Bed,object_id:None,..Default::default()});e.refresh_programme_output_makeup(true);assert_eq!(e.programme_output_makeup.target_db(),1.8);
-  for codec in ["alac","mp3"]{e.set_program_codec(codec.into());e.refresh_programme_output_makeup(true);assert_eq!(e.programme_output_makeup.target_db(),0.);}
-  e.sources.clear();e.sources.insert("obj:7".into(),Source{kind:SourceKind::Object,object_id:Some(7),..Default::default()});e.set_program_codec("av3a".into());e.refresh_programme_output_makeup(true);assert_eq!(e.programme_output_makeup.target_db(),1.8);
- }
+#[cfg(test)]
+mod av3a_makeup_classification_tests {
+    use super::*;
+    #[test]
+    fn genuine_av3a_stereo_has_no_immersive_makeup_but_beds_and_objects_do() {
+        let mut e = Engine::new(48000, 2);
+        e.program_enabled = true;
+        e.set_program_codec("av3a".into());
+        for id in ["bed:L", "bed:R"] {
+            e.sources.insert(
+                id.into(),
+                Source {
+                    kind: SourceKind::Bed,
+                    object_id: None,
+                    ..Default::default()
+                },
+            );
+        }
+        e.refresh_programme_output_makeup(true);
+        assert_eq!(e.programme_output_makeup.target_db(), 0.);
+        e.sources.insert(
+            "bed:C".into(),
+            Source {
+                kind: SourceKind::Bed,
+                object_id: None,
+                ..Default::default()
+            },
+        );
+        e.refresh_programme_output_makeup(true);
+        assert_eq!(e.programme_output_makeup.target_db(), 1.8);
+        for codec in ["alac", "mp3"] {
+            e.set_program_codec(codec.into());
+            e.refresh_programme_output_makeup(true);
+            assert_eq!(e.programme_output_makeup.target_db(), 0.);
+        }
+        e.sources.clear();
+        e.sources.insert(
+            "obj:7".into(),
+            Source {
+                kind: SourceKind::Object,
+                object_id: Some(7),
+                ..Default::default()
+            },
+        );
+        e.set_program_codec("av3a".into());
+        e.refresh_programme_output_makeup(true);
+        assert_eq!(e.programme_output_makeup.target_db(), 1.8);
+    }
 }
 
 #[cfg(test)]
