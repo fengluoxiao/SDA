@@ -5,7 +5,11 @@ import { DEFAULT_LISTENING_PROFILE, listeningProfile, type ListeningProfile } fr
 export function showListeningCalibration(p: PlayerProps) {
   if (!p.setListeningProfile) { Alert.alert("试听校准", "请更新原生模块"); return; }
   const original = listeningProfile(p.listeningProfile);
-  const calibrationDefaults = { ...DEFAULT_LISTENING_PROFILE, diffuseFieldTuning: original.diffuseFieldTuning };
+  const calibrationDefaults = {
+    ...DEFAULT_LISTENING_PROFILE,
+    diffuseFieldTuning: original.diffuseFieldTuning,
+    perSourceDiffuseField: original.diffuseFieldTuning && original.perSourceDiffuseField,
+  };
   let candidate = { ...original }, comparing = false, saving = false;
   const steps: { key: keyof ListeningProfile; title: string; copy: string; values: number[]; names: string[] }[] = [
     { key: "rear", title: "后方辨识", copy: "用熟悉的后方声源试听，选择清楚且不抢前方的程度。只调整原有细节处理，不移动声源。", values: [.5, 1, 1.5], names: ["柔和", "标准", "清晰"] },

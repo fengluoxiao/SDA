@@ -153,7 +153,13 @@ fn handle_command(
                     )
                 });
                 if let Some(existing) = state.sources.get_mut(&source_id) {
+                    let expired = existing
+                        .remove_at
+                        .is_some_and(|remove_at| remove_at <= sample_pos);
                     existing.remove_at = None;
+                    if expired {
+                        existing.diffuse_field.disable_immediately();
+                    }
                     if !is_object && at.is_some_and(|at| at > sample_pos) && existing.bed_label != bed_label {
                         existing.bed_events.insert(at.unwrap(), bed_label.clone().unwrap_or_else(|| "Bed_0".into()));
                         write_event(&Event::Ack { command: "addSource", accepted: true, detail: None });
@@ -2067,6 +2073,46 @@ mod tests {
             engine.sources.get_mut("bed:1").unwrap().samples.take(0),
             Some(0.2)
         );
+    }
+
+    #[test]
+    fn reusing_an_expired_source_resets_its_per_source_diffuse_state() {
+        let mut engine = Engine::new(48_000, 2);
+        let fifo = stereo_fifo::StereoFifo::new(4096);
+        let telemetry = RuntimeTelemetry::default();
+        handle_command(
+            &mut engine,
+            Command::AddSource {
+                id: "obj:42".into(),
+                at: Some(0),
+                bed_label: None,
+            },
+            &fifo,
+            &telemetry,
+        );
+        let source = engine.sources.get_mut("obj:42").unwrap();
+        source.diffuse_field.prepare(48_000, true).unwrap();
+        for i in 0..64 {
+            source
+                .diffuse_field
+                .process((i as f32 * 0.11).sin() * 0.05);
+        }
+        source.remove_at = Some(0);
+        engine.sample_pos = 32;
+        handle_command(
+            &mut engine,
+            Command::AddSource {
+                id: "obj:42".into(),
+                at: None,
+                bed_label: None,
+            },
+            &fifo,
+            &telemetry,
+        );
+        let reused = engine.sources.get_mut("obj:42").unwrap();
+        assert_eq!(reused.remove_at, None);
+        assert_eq!(reused.diffuse_field.mix(), 0.0);
+        assert_eq!(reused.diffuse_field.process(0.125), 0.125);
     }
 
     #[test]

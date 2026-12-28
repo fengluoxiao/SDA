@@ -27,6 +27,9 @@ impl Timeline {
     pub fn prune(&mut self,at:u64) {
         while self.entries.keys().nth(1).is_some_and(|time|*time<=at) {self.entries.pop_first();}
     }
+    pub(crate) fn changes_during(&self,start:u64,end:u64)->bool {
+        self.entries.range(start..=end).next().is_some()
+    }
     fn at(&self,at:u64)->Option<(u64,&DolbyTrims)> {self.entries.range(..=at).next_back().map(|(_, (revision,trims))|(*revision,trims))}
 }
 

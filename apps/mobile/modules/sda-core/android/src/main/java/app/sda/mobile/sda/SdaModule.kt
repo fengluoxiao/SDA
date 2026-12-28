@@ -933,19 +933,24 @@ class SdaModule : Module() {
             synchronized(nativeLock) {
                 val value = org.json.JSONObject(json)
                 val numericKeys = listOf("rear", "height", "bassDb", "trebleDb")
-                val allowedKeys = numericKeys + "diffuseFieldTuning"
+                val allowedKeys = numericKeys + listOf("diffuseFieldTuning", "perSourceDiffuseField")
                 require(numericKeys.all { value.has(it) } && value.keys().asSequence().all { it in allowedKeys }) { "试听参数无效" }
                 require(!value.has("diffuseFieldTuning") || value.get("diffuseFieldTuning") is Boolean) { "试听参数无效" }
+                require(!value.has("perSourceDiffuseField") || value.get("perSourceDiffuseField") is Boolean) { "试听参数无效" }
                 for (key in numericKeys) {
                     val v = value.getDouble(key)
                     require(v.isFinite() && if (key == "rear" || key == "height") v in 0.5..1.5 else v in -3.0..3.0) { "试听参数超出范围" }
                 }
+                val diffuseFieldTuning = if (value.has("diffuseFieldTuning")) value.getBoolean("diffuseFieldTuning") else false
+                val perSourceDiffuseField = if (value.has("perSourceDiffuseField")) value.getBoolean("perSourceDiffuseField") else false
+                require(!perSourceDiffuseField || diffuseFieldTuning) { "逐声源扩散场需要先开启完全扩散场调音" }
                 val normalized = org.json.JSONObject()
                     .put("rear", value.getDouble("rear"))
                     .put("height", value.getDouble("height"))
                     .put("bassDb", value.getDouble("bassDb"))
                     .put("trebleDb", value.getDouble("trebleDb"))
-                    .put("diffuseFieldTuning", value.optBoolean("diffuseFieldTuning", false))
+                    .put("diffuseFieldTuning", diffuseFieldTuning)
+                    .put("perSourceDiffuseField", perSourceDiffuseField)
                 val normalizedJson = normalized.toString()
                 if (handle != 0L && pipelineHandle == handle) {
                     val error = SdaEngine.nativeSetListeningProfile(handle, normalizedJson)
@@ -1167,7 +1172,7 @@ class SdaModule : Module() {
             .put("direct", preferences.getBoolean("direct", true))
             .put("appleLoudnessEnabled", preferences.getBoolean("appleLoudnessEnabled", false))
             .put("volumeBalanceEnabled", preferences.getBoolean("volumeBalanceEnabled", false))
-            .put("listeningProfile", preferences.getString("listeningProfile", "{\"rear\":1,\"height\":1,\"bassDb\":0,\"trebleDb\":0}"))
+            .put("listeningProfile", preferences.getString("listeningProfile", "{\"rear\":1,\"height\":1,\"bassDb\":0,\"trebleDb\":0,\"diffuseFieldTuning\":false,\"perSourceDiffuseField\":false}"))
             .put("spatialEnhancementEnabled", preferences.getBoolean("spatialEnhancementEnabled", false))
             .put("spatialCueDb", spatialCueDb())
             .put("alacStereoUpmix", preferences.getBoolean("alacStereoUpmix", false))

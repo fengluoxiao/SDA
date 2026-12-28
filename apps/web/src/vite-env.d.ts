@@ -221,8 +221,8 @@ declare global {
       roomLabGenerate?: (config:RoomSimulationConfig) => Promise<CinemaRoomSummary>;
       roomLabCancel?: () => Promise<boolean>;
       nativeRendererComparisonGain?: (gainDb:number) => Promise<boolean>;
-      getListeningProfile?: () => { rear: number; height: number; bassDb: number; trebleDb: number; diffuseFieldTuning: boolean };
-      setListeningProfile?: (settings: { rear: number; height: number; bassDb: number; trebleDb: number; diffuseFieldTuning: boolean }) => Promise<boolean>;
+      getListeningProfile?: () => { rear: number; height: number; bassDb: number; trebleDb: number; diffuseFieldTuning: boolean; perSourceDiffuseField: boolean };
+      setListeningProfile?: (settings: { rear: number; height: number; bassDb: number; trebleDb: number; diffuseFieldTuning: boolean; perSourceDiffuseField: boolean }) => Promise<boolean>;
       getSpatialBalanceEnabled?: () => boolean;
       nativeRendererSpatialBalance?: (enabled: boolean) => Promise<boolean>;
       nativeRendererObjectRendering?: (enabled: boolean) => Promise<boolean>;

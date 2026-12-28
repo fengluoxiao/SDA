@@ -98,6 +98,131 @@ pub const DIFFUSE_FIELD_REFERENCE_BANDS: [(sda_headphone::Kind, f32, f32, f32); 
     (sda_headphone::Kind::HighShelf, 11500.0, 0.70, -3.0),
 ];
 
+fn diffuse_field_stages(rate: u32) -> Result<Vec<FixedBiquad>, String> {
+    DIFFUSE_FIELD_REFERENCE_BANDS
+        .iter()
+        .map(|&(kind, frequency_hz, q, gain_db)| {
+            FixedBiquad::new(rate, frequency_hz, q, gain_db, kind)
+        })
+        .collect()
+}
+
+fn diffuse_field_array(rate: u32) -> Result<[FixedBiquad; 5], String> {
+    let [
+        (k0, f0, q0, g0),
+        (k1, f1, q1, g1),
+        (k2, f2, q2, g2),
+        (k3, f3, q3, g3),
+        (k4, f4, q4, g4),
+    ] = DIFFUSE_FIELD_REFERENCE_BANDS;
+    Ok([
+        FixedBiquad::new(rate, f0, q0, g0, k0)?,
+        FixedBiquad::new(rate, f1, q1, g1, k1)?,
+        FixedBiquad::new(rate, f2, q2, g2, k2)?,
+        FixedBiquad::new(rate, f3, q3, g3, k3)?,
+        FixedBiquad::new(rate, f4, q4, g4, k4)?,
+    ])
+}
+
+pub(crate) fn supports_diffuse_field(rate: u32) -> bool {
+    rate > 0
+        && DIFFUSE_FIELD_REFERENCE_BANDS
+            .iter()
+            .all(|&(_, frequency_hz, _, _)| f64::from(frequency_hz) < f64::from(rate) * 0.5)
+}
+
+/// Independent fixed diffuse-field filter for one bed channel or object.
+///
+/// The filter runs only while enabled or ramping, so the default off state
+/// pays no per-source biquad cost. The 50 ms dry/wet ramp is owned here;
+/// callers only supply the source-rate PCM and a boolean target.
+pub(crate) struct MonoProcessor {
+    filters: Option<[FixedBiquad; 5]>,
+    rate: u32,
+    mix: f32,
+    target: bool,
+}
+
+impl Default for MonoProcessor {
+    fn default() -> Self {
+        Self {
+            filters: None,
+            rate: 0,
+            mix: 0.0,
+            target: false,
+        }
+    }
+}
+
+impl MonoProcessor {
+    pub(crate) fn prepare(&mut self, rate: u32, target: bool) -> Result<(), String> {
+        // The default off state is allocation-free. A source that has never
+        // been enabled does not need coefficient setup just because a render
+        // block is prepared.
+        if !target && self.filters.is_none() {
+            self.rate = rate;
+            self.mix = 0.0;
+            self.target = false;
+            return Ok(());
+        }
+        if self.filters.is_none() || self.rate != rate {
+            self.filters = Some(diffuse_field_array(rate)?);
+            self.rate = rate;
+            self.mix = if target { 1.0 } else { 0.0 };
+        }
+        self.target = target;
+        Ok(())
+    }
+
+    pub(crate) fn mix(&self) -> f32 {
+        self.mix
+    }
+
+    pub(crate) fn process(&mut self, input: f32) -> f32 {
+        let target = if self.target { 1.0 } else { 0.0 };
+        if self.mix == 0.0 && target == 0.0 {
+            return input;
+        }
+        let Some(filters) = &mut self.filters else {
+            return input;
+        };
+        let mut wet = f64::from(input);
+        for stage in filters {
+            wet = stage.process(wet);
+        }
+        let current = self.mix;
+        if current != target {
+            let step = 1.0 / (self.rate.max(1) as f32 * 0.05);
+            self.mix = (current + (target - current).clamp(-step, step)).clamp(0.0, 1.0);
+            if self.mix == 0.0 {
+                self.reset_history();
+            }
+        }
+        input * (1.0 - current) + wet as f32 * current
+    }
+
+    pub(crate) fn disable_immediately(&mut self) {
+        self.target = false;
+        self.mix = 0.0;
+        self.reset_history();
+    }
+
+    pub(crate) fn begin_fade_in(&mut self) {
+        self.target = true;
+        self.mix = 0.0;
+        self.reset_history();
+    }
+
+    pub(crate) fn reset_history(&mut self) {
+        if let Some(filters) = &mut self.filters {
+            for stage in filters {
+                stage.z1 = 0.0;
+                stage.z2 = 0.0;
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[repr(u8)]
@@ -162,12 +287,7 @@ impl Bank {
                     FixedBiquad::new(rate, f2, q2, g2, sda_headphone::Kind::Peaking)?,
                 ]
             }
-            Profile::DiffuseFieldReference => DIFFUSE_FIELD_REFERENCE_BANDS
-                .iter()
-                .map(|&(kind, frequency_hz, q, gain_db)| {
-                    FixedBiquad::new(rate, frequency_hz, q, gain_db, kind)
-                })
-                .collect::<Result<Vec<_>, _>>()?,
+            Profile::DiffuseFieldReference => diffuse_field_stages(rate)?,
         };
         let filters = if stages.is_empty() {
             None
@@ -252,6 +372,26 @@ impl Processor {
         }
         let bank = Bank::new(profile, self.rate)?;
         self.install(bank,immediate);Ok(())
+    }
+    /// Reverse an in-progress crossfade without moving backwards through the
+    /// already-applied weights. Swapping the two banks and reflecting the
+    /// frame counter preserves the exact output mix and both filter histories
+    /// at the reversal sample.
+    pub(crate) fn reverse_transition(&mut self) -> bool {
+        let Some(next) = self.next.take() else {
+            return false;
+        };
+        self.queued = None;
+        if self.frame == 0 {
+            // No sample has used the pending bank yet. Dropping it is both
+            // exact and avoids representing a reversal as frame == fade.
+            self.next = None;
+            return true;
+        }
+        let previous = std::mem::replace(&mut self.current, next);
+        self.next = Some(previous);
+        self.frame = self.fade.saturating_sub(self.frame);
+        true
     }
     pub(crate) fn install(&mut self, bank:Bank, immediate:bool) {
         if self.target_bank().id==bank.id {
@@ -502,5 +642,96 @@ mod tests {
             assert_eq!(out[0], out[1]);
         }
         assert_eq!(p.current(), Profile::SonyWh1000Xm5);
+    }
+    #[test]
+    fn diffuse_field_transition_reversal_is_sample_continuous_and_ends_at_the_reversed_target() {
+        let mut untouched = Processor::new(48_000);
+        let mut reference = Processor::new(48_000);
+        untouched
+            .set(Profile::DiffuseFieldReference, true)
+            .unwrap();
+        reference
+            .set(Profile::DiffuseFieldReference, true)
+            .unwrap();
+        untouched.set(Profile::Reference, false).unwrap();
+        assert!(untouched.reverse_transition());
+        assert_eq!(untouched.current(), Profile::DiffuseFieldReference);
+        assert_eq!(untouched.target(), Profile::DiffuseFieldReference);
+        assert_eq!(
+            untouched.process([0.073, -0.041]),
+            reference.process([0.073, -0.041]),
+            "zero-sample reversal changed the active bank"
+        );
+
+        let mut reversed = Processor::new(48000);
+        let mut forward = Processor::new(48000);
+        reversed
+            .set(Profile::DiffuseFieldReference, true)
+            .unwrap();
+        forward
+            .set(Profile::DiffuseFieldReference, true)
+            .unwrap();
+        reversed.set(Profile::Reference, false).unwrap();
+        forward.set(Profile::Reference, false).unwrap();
+        for i in 0..123 {
+            let input = [(i as f32 * 0.031).sin() * 0.1, (i as f32 * 0.047).cos() * 0.08];
+            assert_eq!(reversed.process(input), forward.process(input));
+        }
+        assert!(reversed.reverse_transition());
+        let input = [0.073, -0.041];
+        assert_eq!(
+            reversed.process(input),
+            forward.process(input),
+            "reversal changed the output blend or filter history at the transition sample"
+        );
+        for i in 0..3000 {
+            let input = [(i as f32 * 0.019).sin() * 0.05; 2];
+            reversed.process(input);
+            forward.process(input);
+        }
+        assert_eq!(reversed.current(), Profile::DiffuseFieldReference);
+        assert_eq!(reversed.target(), Profile::DiffuseFieldReference);
+        assert_eq!(forward.current(), Profile::Reference);
+        assert_eq!(forward.target(), Profile::Reference);
+    }
+    #[test]
+    fn mono_processor_is_lazy_when_off_and_clears_history_after_fading_out() {
+        assert!(supports_diffuse_field(44_100));
+        assert!(supports_diffuse_field(48_000));
+        assert!(!supports_diffuse_field(22_050));
+        assert!(!supports_diffuse_field(0));
+
+        let mut off = MonoProcessor::default();
+        off.prepare(48_000, false).unwrap();
+        assert!(off.filters.is_none(), "disabled source allocated filter state");
+        assert_eq!(off.process(0.125), 0.125);
+        assert!(off.prepare(8_000, true).is_err());
+
+        let mut p = MonoProcessor::default();
+        p.prepare(48_000, true).unwrap();
+        assert_eq!(p.mix(), 1.0);
+        for i in 0..2048 {
+            p.process((i as f32 * 0.13).sin() * 0.1);
+        }
+        assert!(p
+            .filters
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|stage| stage.z1 != 0.0 || stage.z2 != 0.0));
+        p.prepare(48_000, false).unwrap();
+        for _ in 0..2402 {
+            p.process(0.0);
+        }
+        assert_eq!(p.mix(), 0.0);
+        assert!(
+            p.filters
+                .as_ref()
+                .unwrap()
+                .iter()
+                .all(|stage| stage.z1 == 0.0 && stage.z2 == 0.0),
+            "disabled source retained stale filter history"
+        );
+        assert_eq!(p.process(0.25), 0.25);
     }
 }

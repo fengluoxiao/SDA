@@ -15,6 +15,10 @@ pub struct Settings {
     /// document so every host can persist and restore it through the existing
     /// native command.
     pub diffuse_field_tuning: bool,
+    /// Apply the same fixed diffuse-field transfer independently to every bed
+    /// channel and object. Requires `diffuse_field_tuning`; turning the parent
+    /// switch off therefore requires this field to be false as well.
+    pub per_source_diffuse_field: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -24,6 +28,7 @@ impl Default for Settings {
             bass_db: 0.,
             treble_db: 0.,
             diffuse_field_tuning: false,
+            per_source_diffuse_field: false,
         }
     }
 }
@@ -39,6 +44,9 @@ impl Settings {
             || !(-3.0..=3.0).contains(&self.treble_db)
         {
             return Err("试听参数超出范围".into());
+        }
+        if self.per_source_diffuse_field && !self.diffuse_field_tuning {
+            return Err("逐声源扩散场需要先开启完全扩散场调音".into());
         }
         Ok(self)
     }
@@ -115,6 +123,9 @@ impl Processor {
         self.mix = 0.;
         Ok(())
     }
+    pub(crate) fn settings(&self) -> Settings {
+        self.pending.unwrap_or(self.settings)
+    }
     pub fn reset(&mut self) {
         let s = self.pending.take().unwrap_or(self.settings);
         *self = Self::new(self.rate);
@@ -173,11 +184,21 @@ mod tests {
         )
         .unwrap();
         assert!(!old.diffuse_field_tuning);
+        assert!(!old.per_source_diffuse_field);
         let enabled: Settings = serde_json::from_str(
-            r#"{"rear":1,"height":1,"bassDb":0,"trebleDb":0,"diffuseFieldTuning":true}"#,
+            r#"{"rear":1,"height":1,"bassDb":0,"trebleDb":0,"diffuseFieldTuning":true,"perSourceDiffuseField":true}"#,
         )
         .unwrap();
         assert!(enabled.diffuse_field_tuning);
+        assert!(enabled.per_source_diffuse_field);
+        assert!(enabled.validate().is_ok());
+        assert!(Settings {
+            diffuse_field_tuning: false,
+            per_source_diffuse_field: true,
+            ..Default::default()
+        }
+        .validate()
+        .is_err());
         p.set(enabled).unwrap();
         assert_eq!(p.mix, 1.);
         assert_eq!(p.process([0.03, -0.02]), [0.03, -0.02]);
@@ -328,6 +349,120 @@ mod renderer_tests {
         assert!(e.set_listening_profile(Default::default()).is_err());
         assert_eq!(e.auxiliary_balance.listening, settings);
         pcm
+    }
+    fn render_fast_object_scene(settings: super::Settings, fast: bool) -> (Vec<f32>, u64) {
+        let mut e = Engine::new(48_000, 2);
+        e.set_layout(vbap::LayoutId::Dolby7_1_4).unwrap();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/hrtf/apple-hrtfhq-v1/hrtf-dense/hrtf-set.json");
+        e.replace_hrtf(hrtf::NativeHrtfSet::load_calibrated(&path).unwrap(), 0.)
+            .unwrap();
+        e.set_spatial_enhancement(false).unwrap();
+        e.set_direct_objects(true).unwrap();
+        e.set_directional_hrtf(true);
+        e.set_output_volume(1., true);
+        e.set_master_preamp_db(0.).unwrap();
+        e.disable_fast_objects = !fast;
+        e.direct_mix = 1.;
+        e.output_active = true;
+        e.paused = false;
+        e.set_listening_profile(settings).unwrap();
+        let frames = 96_000;
+        let input: Vec<f32> = (0..frames)
+            .map(|i| {
+                let t = std::f32::consts::TAU * i as f32 / 48_000.;
+                0.0002 * ((40. * t).sin() + (1000. * t).sin() + (8000. * t).sin())
+            })
+            .collect();
+        for index in 0..8 {
+            let mut source = Source {
+                kind: SourceKind::Object,
+                object_id: Some(index),
+                position: [
+                    -0.8 + index as f32 * 0.2,
+                    0.7,
+                    if index % 2 == 0 { 0.2 } else { -0.2 },
+                ],
+                gain: 1.,
+                target_gain: 1.,
+                availability: 1.,
+                availability_target: 1.,
+                ..Default::default()
+            };
+            source.samples.write(0, 0, &input);
+            let id = format!("object:{index}");
+            e.sources.insert(id.clone(), source);
+            e.route_source_now(&id, 0).unwrap();
+        }
+        let mut pcm = vec![0.; frames * 2];
+        for block in pcm.chunks_mut(173 * 2) {
+            e.render_into(block, 2);
+        }
+        assert_eq!(e.peak_guard.diagnostic_gain(), 1.);
+        (pcm, e.fast_object_blocks)
+    }
+    fn render_plain_fast_scene(
+        fast: bool,
+        compatible: bool,
+    ) -> (Vec<f32>, u64, bool) {
+        let mut e = Engine::new(48_000, 2);
+        e.set_layout(vbap::LayoutId::Dolby7_1_4).unwrap();
+        e.replace_hrtf(hrtf::NativeHrtfSet::synthetic(24, 96, 768).unwrap(), 0.)
+            .unwrap();
+        e.set_binaural_enabled(false);
+        e.set_spatial_enhancement(false).unwrap();
+        e.set_direct_objects(true).unwrap();
+        e.set_directional_hrtf(true);
+        e.set_output_volume(1., true);
+        e.set_master_preamp_db(0.).unwrap();
+        e.disable_fast_objects = !fast;
+        e.direct_mix = 1.;
+        e.output_active = true;
+        e.paused = false;
+        e.set_listening_profile(super::Settings {
+            diffuse_field_tuning: true,
+            per_source_diffuse_field: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let frames = 4_800;
+        let input: Vec<f32> = (0..frames)
+            .map(|i| {
+                let t = std::f32::consts::TAU * i as f32 / 48_000.;
+                0.0002 * ((440. * t).sin() + (1320. * t).sin())
+            })
+            .collect();
+        for index in 0..8 {
+            let mut source = Source {
+                kind: SourceKind::Object,
+                object_id: Some(index),
+                position: [-0.7 + index as f32 * 0.2, 0.8, 0.],
+                gain: 1.,
+                target_gain: 1.,
+                availability: 1.,
+                availability_target: 1.,
+                ..Default::default()
+            };
+            source.samples.write(0, 0, &input);
+            let id = format!("object:{index}");
+            e.sources.insert(id.clone(), source);
+            e.route_source_now(&id, 0).unwrap();
+        }
+        if compatible {
+            let carried = vec![0.02_f32; frames];
+            let mut plain = compatible_pcm::CompatiblePcm::new();
+            plain.write(0, 0, &[carried.clone(), carried]);
+            e.compatible_pcm = Some(plain);
+        }
+        let mut pcm = vec![0.; frames * 2];
+        for block in pcm.chunks_mut(173 * 2) {
+            e.render_into(block, 2);
+        }
+        let consumed = e
+            .compatible_pcm
+            .as_ref()
+            .is_some_and(|plain| !plain.has_at(0) && !plain.has_at(frames as u64 - 1));
+        (pcm, e.fast_object_blocks, consumed)
     }
     fn render(gain: f32, fast: bool) -> Vec<f32> {
         render_settings(
@@ -505,5 +640,625 @@ mod renderer_tests {
                 }
             }
         }
+    }
+    #[test]
+    fn per_source_diffuse_field_applies_once_and_matches_the_fixed_static_transfer() {
+        for fast in [false, true] {
+            let baseline = render_settings(Default::default(), fast);
+            let global = render_settings(
+                super::Settings {
+                    diffuse_field_tuning: true,
+                    ..Default::default()
+                },
+                fast,
+            );
+            let local = render_settings(
+                super::Settings {
+                    diffuse_field_tuning: true,
+                    per_source_diffuse_field: true,
+                    ..Default::default()
+                },
+                fast,
+            );
+            for (hz, expected_db) in [(40., -2.698), (1000., 0.530), (8000., 2.049)] {
+                for ear in 0..2 {
+                    let local_db = 20. * (tone(&local, hz, ear) / tone(&baseline, hz, ear)).log10();
+                    let global_db = 20. * (tone(&global, hz, ear) / tone(&baseline, hz, ear)).log10();
+                    assert!(
+                        (local_db - expected_db).abs() < 0.15,
+                        "fast={fast} hz={hz} ear={ear} expected={expected_db} actual={local_db}"
+                    );
+                    assert!(
+                        (local_db - global_db).abs() < 0.03,
+                        "per-source layer double-filtered or diverged from the global layer: fast={fast} hz={hz} ear={ear} local={local_db} global={global_db}"
+                    );
+                }
+            }
+        }
+    }
+    #[test]
+    fn per_source_diffuse_field_fast_object_path_matches_the_fixed_transfer_once() {
+        let baseline = render_fast_object_scene(Default::default(), false);
+        let general = render_fast_object_scene(
+            super::Settings {
+                diffuse_field_tuning: true,
+                per_source_diffuse_field: true,
+                ..Default::default()
+            },
+            false,
+        );
+        let (fast, fast_blocks) = render_fast_object_scene(
+            super::Settings {
+                diffuse_field_tuning: true,
+                per_source_diffuse_field: true,
+                ..Default::default()
+            },
+            true,
+        );
+        assert!(fast_blocks > 0, "eight-object scene did not enter the fast path");
+        for (name, pcm) in [("baseline", &baseline.0), ("general", &general.0), ("fast", &fast)] {
+            let peak = pcm.iter().map(|v| v.abs()).fold(0.0_f32, f32::max);
+            assert!(peak > 1e-6, "{name} scene was silent: peak={peak}");
+        }
+        for (hz, expected_db) in [(40., -2.698), (1000., 0.530), (8000., 2.049)] {
+            for ear in 0..2 {
+                let general_db =
+                    20. * (tone(&general.0, hz, ear) / tone(&baseline.0, hz, ear)).log10();
+                let fast_db =
+                    20. * (tone(&fast, hz, ear) / tone(&baseline.0, hz, ear)).log10();
+                assert!(
+                    (general_db - expected_db).abs() < 0.15,
+                    "hz={hz} ear={ear} expected={expected_db} actual={general_db}"
+                );
+                assert!(
+                    (fast_db - general_db).abs() < 0.03,
+                    "fast path double-filtered or diverged: hz={hz} ear={ear} fast={fast_db} general={general_db}"
+                );
+            }
+        }
+    }
+    #[test]
+    fn per_source_plain_mode_keeps_fast_objects_and_consumes_carried_pcm() {
+        let (general, general_blocks, general_consumed) =
+            render_plain_fast_scene(false, true);
+        let (fast, fast_blocks, fast_consumed) = render_plain_fast_scene(true, true);
+        assert_eq!(general_blocks, 0);
+        assert_eq!(
+            fast_blocks, 0,
+            "fast objects must return to the general mixer while filtered plain PCM is required"
+        );
+        assert!(general_consumed && fast_consumed);
+        let peak = general.iter().map(|v| v.abs()).fold(0.0_f32, f32::max);
+        assert!(peak > 1e-5, "plain per-source scene lost all fast objects");
+        let error = fast
+            .iter()
+            .zip(&general)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            error < 1e-7,
+            "plain per-source output changed with the fast-path switch: {error}"
+        );
+    }
+    #[test]
+    fn per_source_plain_moving_object_updates_pan_inside_a_render_block() {
+        let mut e = Engine::new(48_000, 2);
+        e.set_layout(vbap::LayoutId::Dolby7_1_4).unwrap();
+        e.replace_hrtf(hrtf::NativeHrtfSet::synthetic(24, 96, 768).unwrap(), 0.)
+            .unwrap();
+        e.set_binaural_enabled(false);
+        e.set_spatial_enhancement(false).unwrap();
+        e.set_output_volume(1., true);
+        e.set_master_preamp_db(0.).unwrap();
+        e.output_active = true;
+        e.paused = false;
+        e.set_listening_profile(super::Settings {
+            diffuse_field_tuning: true,
+            per_source_diffuse_field: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let frames = 2_048;
+        let input: Vec<f32> = (0..frames)
+            .map(|i| (std::f32::consts::TAU * 440. * i as f32 / 48_000.).sin() * 0.01)
+            .collect();
+        let mut source = Source {
+            kind: SourceKind::Object,
+            object_id: Some(1),
+            position: [-0.8, 0.8, 0.],
+            gain: 1.,
+            target_gain: 1.,
+            availability: 1.,
+            availability_target: 1.,
+            ..Default::default()
+        };
+        source.spatial_events.insert(
+            100,
+            SpatialEvent {
+                position: [0.8, 0.8, 0.],
+                spread: 0.,
+                extent: [0.; 3],
+                diffuse: 0.,
+                horizontal_only: false,
+                zone_exclusion: Default::default(),
+                distance_m: None,
+                distance_infinite: false,
+                depth_only: false,
+                ramp: 200,
+            },
+        );
+        source.samples.write(0, 0, &input);
+        e.sources.insert("obj:1".into(), source);
+        e.route_source_now("obj:1", 0).unwrap();
+        let mut output = vec![0.; frames * 2];
+        e.render_into(&mut output, 2);
+        let peak = output.iter().map(|v| v.abs()).fold(0.0_f32, f32::max);
+        assert!(peak > 1e-6, "plain moving-object scene was silent: peak={peak}");
+        let energy = |range: std::ops::Range<usize>, ear: usize| {
+            output[range.start * 2..range.end * 2]
+                .chunks_exact(2)
+                .map(|frame| f64::from(frame[ear]).powi(2))
+                .sum::<f64>()
+        };
+        let early_left = energy(1_280..1_340, 0);
+        let early_right = energy(1_280..1_340, 1);
+        let late_left = energy(1_680..1_880, 0);
+        let late_right = energy(1_680..1_880, 1);
+        assert!(
+            early_left > early_right * 4.0,
+            "left-origin object was not left-dominant: left={early_left} right={early_right}"
+        );
+        assert!(
+            late_right > late_left * 4.0 && late_right > early_right * 4.0,
+            "plain moving object stayed frozen at its block-start pan: early={early_right} lateRight={late_right} lateLeft={late_left}"
+        );
+    }
+    #[test]
+    fn per_source_plain_includes_distance_processing_before_mixing() {
+        let render = |distance_m: Option<f32>| {
+            let mut e = Engine::new(48_000, 2);
+            e.set_layout(vbap::LayoutId::Dolby7_1_4).unwrap();
+            e.replace_hrtf(hrtf::NativeHrtfSet::synthetic(24, 96, 768).unwrap(), 0.)
+                .unwrap();
+            e.set_binaural_enabled(false);
+            e.set_spatial_enhancement(false).unwrap();
+            e.set_output_volume(1., true);
+            e.set_master_preamp_db(0.).unwrap();
+            e.output_active = true;
+            e.paused = false;
+            e.set_listening_profile(super::Settings {
+                diffuse_field_tuning: true,
+                per_source_diffuse_field: true,
+                ..Default::default()
+            })
+            .unwrap();
+            let frames = 9_600;
+            let input: Vec<f32> = (0..frames)
+                .map(|i| (std::f32::consts::TAU * 440. * i as f32 / 48_000.).sin() * 0.01)
+                .collect();
+            let mut source = Source {
+                kind: SourceKind::Object,
+                object_id: Some(2),
+                position: [-0.7, 0.8, 0.],
+                distance_m,
+                gain: 1.,
+                target_gain: 1.,
+                availability: 1.,
+                availability_target: 1.,
+                ..Default::default()
+            };
+            source.samples.write(0, 0, &input);
+            e.sources.insert("obj:2".into(), source);
+            e.route_source_now("obj:2", 0).unwrap();
+            let mut output = vec![0.; frames * 2];
+            for block in output.chunks_mut(173 * 2) {
+                e.render_into(block, 2);
+            }
+            output[4_800 * 2..]
+                .iter()
+                .map(|sample| f64::from(*sample).powi(2))
+                .sum::<f64>()
+                .sqrt()
+        };
+        let near = render(None);
+        let far = render(Some(4.0));
+        let ratio = far / near;
+        assert!(
+            (ratio - 0.25).abs() < 0.03,
+            "per-source plain path omitted distance gain: ratio={ratio}"
+        );
+    }
+    #[test]
+    fn per_source_bypass_keeps_compatible_pcm_and_consumes_it_at_the_codec_clock() {
+        let mut e = Engine::new(48_000, 2);
+        e.set_layout(vbap::LayoutId::Dolby7_1_4).unwrap();
+        e.replace_hrtf(hrtf::NativeHrtfSet::synthetic(24, 96, 768).unwrap(), 0.)
+            .unwrap();
+        e.set_binaural_enabled(false);
+        e.set_spatial_enhancement(false).unwrap();
+        e.set_output_volume(1., true);
+        e.set_master_preamp_db(0.).unwrap();
+        e.set_listening_profile(super::Settings {
+            diffuse_field_tuning: true,
+            per_source_diffuse_field: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let frames = 4_800;
+        let carried = vec![0.02_f32; frames];
+        let mut plain = compatible_pcm::CompatiblePcm::new();
+        plain.write(0, 0, &[carried.clone(), carried]);
+        e.compatible_pcm = Some(plain);
+        e.authored.enabled = true;
+        e.output_active = true;
+        e.paused = false;
+        let mut output = vec![0.; frames * 2];
+        for block in output.chunks_mut(173 * 2) {
+            e.render_into(block, 2);
+        }
+        let peak = output.iter().map(|v| v.abs()).fold(0.0_f32, f32::max);
+        assert!(peak > 0.01, "authored bypass replaced compatible PCM with empty plain sum");
+        assert!(
+            e.compatible_pcm
+                .as_ref()
+                .is_some_and(|plain| !plain.has_at(0) && !plain.has_at(frames as u64 - 1)),
+            "per-source mode skipped compatible PCM consumption"
+        );
+    }
+    fn render_plain(set: &hrtf::NativeHrtfSet, settings: super::Settings) -> Vec<f32> {
+        let mut e = Engine::new(48000, 2);
+        e.set_layout(vbap::LayoutId::Dolby7_1_4).unwrap();
+        e.replace_hrtf(set.clone(), 0.0).unwrap();
+        e.set_binaural_enabled(false);
+        e.set_spatial_enhancement(false).unwrap();
+        e.set_output_volume(1., true);
+        e.set_master_preamp_db(0.).unwrap();
+        e.output_active = true;
+        e.paused = false;
+        e.set_listening_profile(settings).unwrap();
+        let frames = 48000;
+        let input: Vec<f32> = (0..frames)
+            .map(|i| {
+                let t = std::f32::consts::TAU * i as f32 / 48000.;
+                0.002 * ((40. * t).sin() + (1000. * t).sin() + (8000. * t).sin())
+            })
+            .collect();
+        for (id, label) in [("bed:0", "FrontLeft"), ("bed:1", "FrontRight")] {
+            let mut source = Source {
+                kind: SourceKind::Bed,
+                bed_label: Some(label.into()),
+                gain: 1.,
+                target_gain: 1.,
+                availability: 1.,
+                availability_target: 1.,
+                ..Default::default()
+            };
+            source.samples.write(0, 0, &input);
+            e.sources.insert(id.into(), source);
+            e.route_source_now(id, 0).unwrap();
+        }
+        let mut pcm = vec![0.; frames * 2];
+        for block in pcm.chunks_mut(173 * 2) {
+            e.render_into(block, 2);
+        }
+        pcm
+    }
+    #[test]
+    fn per_source_diffuse_field_applies_to_plain_bed_channels() {
+        let set = hrtf::NativeHrtfSet::synthetic(24, 96, 768).unwrap();
+        let plain_tone = |pcm: &[f32], hz: f64, ear: usize| {
+            let (mut re, mut im) = (0., 0.);
+            for (i, p) in pcm[12000 * 2..].chunks_exact(2).enumerate() {
+                let t = std::f64::consts::TAU * hz * i as f64 / 48000.;
+                re += f64::from(p[ear]) * t.cos();
+                im += f64::from(p[ear]) * t.sin();
+            }
+            re.hypot(im)
+        };
+        let baseline = render_plain(&set, Default::default());
+        let global = render_plain(&set, super::Settings {
+            diffuse_field_tuning: true,
+            ..Default::default()
+        });
+        let local = render_plain(&set, super::Settings {
+            diffuse_field_tuning: true,
+            per_source_diffuse_field: true,
+            ..Default::default()
+        });
+        for (hz, expected_db) in [(40., -2.698), (1000., 0.530), (8000., 2.049)] {
+            let db = |pcm: &[f32]| 20. * (plain_tone(pcm, hz, 0) / plain_tone(&baseline, hz, 0)).log10();
+            let local_db = db(&local);
+            let global_db = db(&global);
+            assert!(
+                (local_db - expected_db).abs() < 0.15,
+                "hz={hz} expected={expected_db} local={local_db} global={global_db}"
+            );
+            assert!(
+                (local_db - global_db).abs() < 0.03,
+                "hz={hz} local={local_db} global={global_db}"
+            );
+        }
+    }
+    #[test]
+    fn per_source_mode_hands_off_without_stacking_final_and_source_filters() {
+        let mut e = Engine::new(48000, 2);
+        e.set_output_profile_bank(output_device::Bank::identity(23))
+            .unwrap();
+        e.set_listening_profile(super::Settings {
+            diffuse_field_tuning: true,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            e.diffuse_field.current(),
+            output_device::Profile::DiffuseFieldReference
+        );
+        e.output_active = true;
+        e.paused = false;
+        e.sample_pos = 4800;
+
+        e.set_listening_profile(super::Settings {
+            diffuse_field_tuning: true,
+            per_source_diffuse_field: true,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            e.diffuse_field.target(),
+            output_device::Profile::Reference,
+            "enabling per-source mode must fade out the final layer first"
+        );
+        assert!(!e.per_source_diffuse_field_target);
+        for _ in 0..3000 {
+            e.diffuse_field.process([0.01, 0.01]);
+        }
+        assert_eq!(
+            e.diffuse_field.current(),
+            output_device::Profile::Reference
+        );
+        e.reconcile_diffuse_field_mode(false).unwrap();
+        assert!(e.per_source_diffuse_field_target);
+        assert!(
+            e.per_source_diffuse_field_ramp_in,
+            "a live handoff must fade existing sources into their filters"
+        );
+
+        let mut source = Source {
+            diffuse_field: output_device::MonoProcessor::default(),
+            ..Default::default()
+        };
+        source.diffuse_field.prepare(48000, true).unwrap();
+        assert_eq!(source.diffuse_field.mix(), 1.0);
+        e.sources.insert("bed:0".into(), source);
+
+        e.set_listening_profile(super::Settings {
+            diffuse_field_tuning: true,
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(!e.per_source_diffuse_field_target);
+        assert_eq!(
+            e.diffuse_field.target(),
+            output_device::Profile::Reference,
+            "the final layer must wait until source filters are dry"
+        );
+        e.sources
+            .get_mut("bed:0")
+            .unwrap()
+            .diffuse_field
+            .prepare(48000, false)
+            .unwrap();
+        for _ in 0..3000 {
+            e.sources
+                .get_mut("bed:0")
+                .unwrap()
+                .diffuse_field
+                .process(0.01);
+        }
+        assert_eq!(e.sources["bed:0"].diffuse_field.mix(), 0.0);
+        e.reconcile_diffuse_field_mode(false).unwrap();
+        assert_eq!(
+            e.diffuse_field.target(),
+            output_device::Profile::DiffuseFieldReference
+        );
+        assert_eq!(e.output_device.revisions(), (23, 23));
+    }
+    #[test]
+    fn per_source_mode_cancels_an_in_progress_global_fade_without_double_filtering() {
+        let mut e = Engine::new(48_000, 2);
+        e.set_listening_profile(super::Settings {
+            diffuse_field_tuning: true,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            e.diffuse_field.current(),
+            output_device::Profile::DiffuseFieldReference
+        );
+        e.output_active = true;
+        e.paused = false;
+        e.sample_pos = 4_800;
+        e.set_listening_profile(super::Settings {
+            diffuse_field_tuning: true,
+            per_source_diffuse_field: true,
+            ..Default::default()
+        })
+        .unwrap();
+        for i in 0..100 {
+            e.diffuse_field.process([(i as f32 * 0.03).sin() * 0.01; 2]);
+        }
+        assert_eq!(
+            e.diffuse_field.target(),
+            output_device::Profile::Reference
+        );
+        e.set_listening_profile(super::Settings {
+            diffuse_field_tuning: true,
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(!e.per_source_diffuse_field_target);
+        assert_eq!(
+            e.diffuse_field.target(),
+            output_device::Profile::DiffuseFieldReference,
+            "cancelling per-source mode must reverse the global fade"
+        );
+        for _ in 0..3_000 {
+            e.diffuse_field.process([0.01, 0.01]);
+        }
+        assert_eq!(
+            e.diffuse_field.current(),
+            output_device::Profile::DiffuseFieldReference
+        );
+    }
+    #[test]
+    fn disabling_the_parent_fades_active_source_filters_to_dry_without_global_overlap() {
+        let mut e = Engine::new(48_000, 2);
+        e.set_layout(vbap::LayoutId::Dolby7_1_4).unwrap();
+        e.replace_hrtf(hrtf::NativeHrtfSet::synthetic(24, 96, 768).unwrap(), 0.)
+            .unwrap();
+        e.set_binaural_enabled(false);
+        e.set_listening_profile(super::Settings {
+            diffuse_field_tuning: true,
+            per_source_diffuse_field: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let mut source = Source {
+            kind: SourceKind::Bed,
+            bed_label: Some("FrontLeft".into()),
+            ..Default::default()
+        };
+        source.diffuse_field.prepare(48_000, true).unwrap();
+        e.sources.insert("bed:left".into(), source);
+        e.output_active = true;
+        e.paused = false;
+        e.sample_pos = 4_800;
+
+        e.set_listening_profile(super::Settings::default()).unwrap();
+        assert!(!e.per_source_diffuse_field_target);
+        assert_eq!(
+            e.diffuse_field.current(),
+            output_device::Profile::Reference,
+            "disabling the parent must not activate the final filter while sources are wet"
+        );
+        assert_eq!(
+            e.diffuse_field.target(),
+            output_device::Profile::Reference
+        );
+
+        let mut output = vec![0.; 2_400 * 2];
+        e.render_into(&mut output, 2);
+        assert_eq!(e.sources["bed:left"].diffuse_field.mix(), 0.0);
+        assert_eq!(
+            e.diffuse_field.current(),
+            output_device::Profile::Reference
+        );
+    }
+    #[test]
+    fn live_per_source_handoff_fades_existing_sources_in_from_dry() {
+        let mut e = Engine::new(48_000, 2);
+        e.set_layout(vbap::LayoutId::Dolby7_1_4).unwrap();
+        e.replace_hrtf(hrtf::NativeHrtfSet::synthetic(24, 96, 768).unwrap(), 0.)
+            .unwrap();
+        e.set_binaural_enabled(false);
+        e.set_spatial_enhancement(false).unwrap();
+        e.set_output_volume(1., true);
+        e.set_master_preamp_db(0.).unwrap();
+        e.set_listening_profile(super::Settings {
+            diffuse_field_tuning: true,
+            ..Default::default()
+        })
+        .unwrap();
+        e.output_active = true;
+        e.paused = false;
+        e.sample_pos = 4_800;
+        let input: Vec<f32> = (0..8_000)
+            .map(|i| (std::f32::consts::TAU * 440. * i as f32 / 48_000.).sin() * 0.001)
+            .collect();
+        let mut source = Source {
+            kind: SourceKind::Bed,
+            bed_label: Some("FrontLeft".into()),
+            gain: 1.,
+            target_gain: 1.,
+            availability: 1.,
+            availability_target: 1.,
+            ..Default::default()
+        };
+        source.samples.write(4_800, 4_800, &input);
+        e.sources.insert("bed:left".into(), source);
+        e.route_source_now("bed:left", 0).unwrap();
+        e.set_listening_profile(super::Settings {
+            diffuse_field_tuning: true,
+            per_source_diffuse_field: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let mut fade_out = vec![0.; 2_400 * 2];
+        e.render_into(&mut fade_out, 2);
+        assert_eq!(
+            e.diffuse_field.current(),
+            output_device::Profile::Reference
+        );
+        assert_eq!(e.sources["bed:left"].diffuse_field.mix(), 0.0);
+        let mut fade_in = vec![0.; convolution::DEFAULT_PARTITION * 2];
+        e.render_into(&mut fade_in, 2);
+        let mix = e.sources["bed:left"].diffuse_field.mix();
+        assert!(
+            mix > 0.0 && mix < 1.0,
+            "live handoff jumped to the source filter instead of ramping in: {mix}"
+        );
+    }
+    #[test]
+    fn suspended_and_removed_sources_release_per_source_filters_during_real_render() {
+        let mut e = Engine::new(48_000, 2);
+        e.set_layout(vbap::LayoutId::Dolby7_1_4).unwrap();
+        e.replace_hrtf(hrtf::NativeHrtfSet::synthetic(24, 96, 768).unwrap(), 0.)
+            .unwrap();
+        e.set_binaural_enabled(false);
+        e.set_spatial_enhancement(false).unwrap();
+        e.set_listening_profile(super::Settings {
+            diffuse_field_tuning: true,
+            per_source_diffuse_field: true,
+            ..Default::default()
+        })
+        .unwrap();
+        for (id, suspended, remove_at) in [
+            ("suspended", true, None),
+            ("removed", false, Some(0)),
+            ("active", false, None),
+        ] {
+            let mut source = Source {
+                kind: SourceKind::Bed,
+                bed_label: Some("FrontLeft".into()),
+                suspended,
+                remove_at,
+                ..Default::default()
+            };
+            source.diffuse_field.prepare(48_000, true).unwrap();
+            e.sources.insert(id.into(), source);
+        }
+        e.output_active = true;
+        e.paused = false;
+        e.sample_pos = 173;
+        e.set_listening_profile(super::Settings {
+            diffuse_field_tuning: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let mut output = vec![0.; 4_800 * 2];
+        for block in output.chunks_mut(173 * 2) {
+            e.render_into(block, 2);
+        }
+        assert!(
+            e.sources
+                .values()
+                .all(|source| source.diffuse_field.mix() == 0.0),
+            "an inactive source left the per-source fade stuck"
+        );
+        assert_eq!(
+            e.diffuse_field.target(),
+            output_device::Profile::DiffuseFieldReference,
+            "global diffuse field did not recover after inactive sources released"
+        );
     }
 }

@@ -852,6 +852,9 @@ pub struct Source {
     fast_mixed: bool,
     near_target: [f32; 2],
     samples: pcm_ring::AbsolutePcmRing,
+    /// Per-channel/per-object diffuse-field filter. Lazy so test and protocol
+    /// constructions that never enable this mode pay no coefficient setup.
+    diffuse_field: output_device::MonoProcessor,
     kind: SourceKind,
     /// Canonical decoder bed label retained so a layout change can re-resolve it.
     bed_label: Option<String>,
@@ -931,6 +934,7 @@ impl Default for Source {
             perf_mix_ns: 0,
             perf_mix_samples: 0,
             samples: pcm_ring::AbsolutePcmRing::new(MAX_PENDING_SAMPLES),
+            diffuse_field: output_device::MonoProcessor::default(),
             bass_split: None,
             direct: None,
             continuous: None,
@@ -1353,6 +1357,13 @@ pub struct Engine {
     headphone: headphone::HeadphoneCompensation,
     output_device: output_device::Processor,
     diffuse_field: output_device::Processor,
+    /// Native transition target. Per-source filtering only starts after the
+    /// final-mix diffuse-field layer has faded completely to Reference.
+    per_source_diffuse_field_target: bool,
+    /// A live handoff from the final layer must fade each existing source
+    /// into its independent filter. Session-start enablement starts wet
+    /// immediately because there is no prior output state to crossfade from.
+    per_source_diffuse_field_ramp_in: bool,
     profile_monitor_baseline: Option<monitor::Settings>,
     profile_monitor_active: bool,
     block_offset: usize,
@@ -1373,6 +1384,38 @@ pub struct Engine {
 }
 
 impl Engine {
+    fn plain_source_gains(
+        source: &Source,
+        layout: vbap::LayoutId,
+        speaker_levels: &[f32; vbap::MAX_BUS_COUNT],
+    ) -> [f32; 2] {
+        if let Some(label) = source.bed_label.as_deref() {
+            let mut gains = plain_downmix::gains(label);
+            if let Some(index) = vbap::speakers(layout)
+                .iter()
+                .position(|speaker| speaker.name == label)
+            {
+                let level = speaker_levels[index];
+                gains[0] *= level;
+                gains[1] *= level;
+            }
+            return gains;
+        }
+        // Fold the already rendered speaker route. It carries head tracking,
+        // horizontal constraints, extent/diffusion, exclusion zones, Dolby
+        // warp and the realtime motion envelope, so plain output cannot drift
+        // to a separate block-start pan calculation.
+        let mut stereo = [0.0; 2];
+        for (index, speaker) in vbap::speakers(layout).iter().enumerate() {
+            let gains = plain_downmix::gains(speaker.name);
+            let level = speaker_levels[index];
+            let route = source.bus_gains[index];
+            stereo[0] += route * level * gains[0];
+            stereo[1] += route * level * gains[1];
+        }
+        stereo
+    }
+
     fn set_speaker_monitor(&mut self, names: Vec<String>, focus: Vec<String>) {
         self.speaker_mutes = if !focus.is_empty() { Vec::new() } else { names };
         self.focused_speakers = focus;
@@ -1548,6 +1591,8 @@ impl Engine {
                 .expect("bypass headphone FIR must be valid"),
             output_device: output_device::Processor::new(sample_rate),
             diffuse_field: output_device::Processor::new(sample_rate),
+            per_source_diffuse_field_target: false,
+            per_source_diffuse_field_ramp_in: false,
             profile_monitor_baseline: None,
             profile_monitor_active: false,
             block_offset: 0,
@@ -2184,20 +2229,94 @@ impl Engine {
         Ok(())
     }
     pub fn spatial_layer_gain_db(&self) -> f32 { self.spatial_layer.db }
+    /// Keep the final-mix and per-source fixed filters mutually exclusive.
+    /// Switching modes first fades one layer fully out, then fades the other
+    /// in; no sample is intentionally filtered twice during the handoff.
+    fn reconcile_diffuse_field_mode(&mut self, immediate: bool) -> Result<(), String> {
+        let listening = self.listening.settings();
+        let parent = listening.diffuse_field_tuning;
+        let per_source = parent && listening.per_source_diffuse_field;
+        if !parent {
+            self.per_source_diffuse_field_target = false;
+            self.per_source_diffuse_field_ramp_in = false;
+            if immediate {
+                for source in self.sources.values_mut() {
+                    source.diffuse_field.disable_immediately();
+                }
+            }
+            self.diffuse_field
+                .set(output_device::Profile::Reference, immediate)?;
+            return Ok(());
+        }
+        if !output_device::supports_diffuse_field(self.output_sample_rate) {
+            return Err("invalid output-device sample rate".into());
+        }
+        if per_source {
+            if self.diffuse_field.current() != output_device::Profile::Reference
+                || self.diffuse_field.target() != output_device::Profile::Reference
+            {
+                self.per_source_diffuse_field_target = false;
+                let reversed = !immediate
+                    && self.diffuse_field.current()
+                    == output_device::Profile::Reference
+                    && self.diffuse_field.target()
+                        == output_device::Profile::DiffuseFieldReference
+                    && self.diffuse_field.reverse_transition();
+                if !reversed {
+                    self.diffuse_field
+                        .set(output_device::Profile::Reference, immediate)?;
+                }
+            } else {
+                if immediate {
+                    self.per_source_diffuse_field_ramp_in = false;
+                } else if !self.per_source_diffuse_field_target {
+                    self.per_source_diffuse_field_ramp_in = true;
+                }
+                self.per_source_diffuse_field_target = true;
+            }
+            return Ok(());
+        }
+        self.per_source_diffuse_field_target = false;
+        self.per_source_diffuse_field_ramp_in = false;
+        for source in self.sources.values_mut() {
+            let inactive = source.suspended
+                || source
+                    .remove_at
+                    .is_some_and(|remove_at| remove_at <= self.sample_pos);
+            if immediate || inactive {
+                source.diffuse_field.disable_immediately();
+            }
+        }
+        if self
+            .sources
+            .values()
+            .all(|source| source.diffuse_field.mix() == 0.0)
+        {
+            let reversed = !immediate
+                && self.diffuse_field.current()
+                == output_device::Profile::DiffuseFieldReference
+                && self.diffuse_field.target() == output_device::Profile::Reference
+                && self.diffuse_field.reverse_transition();
+            if !reversed {
+                self.diffuse_field
+                    .set(output_device::Profile::DiffuseFieldReference, immediate)?;
+            }
+        }
+        Ok(())
+    }
     pub fn set_listening_profile(&mut self, settings: listening_profile::Settings) -> Result<(), String> {
         let settings=settings.validate()?;
         if self.authored.enabled { return Err("文件调优播放不允许覆盖试听参数".into()); }
-        let profile = if settings.diffuse_field_tuning {
-            output_device::Profile::DiffuseFieldReference
-        } else {
-            output_device::Profile::Reference
-        };
-        self.diffuse_field.set(
-            profile,
-            !self.output_active || self.paused || self.sample_pos == 0,
-        )?;
+        if settings.diffuse_field_tuning
+            && !output_device::supports_diffuse_field(self.output_sample_rate)
+        {
+            return Err("invalid output-device sample rate".into());
+        }
         self.listening.set(settings)?;
         self.auxiliary_balance.listening=settings;
+        self.reconcile_diffuse_field_mode(
+            !self.output_active || self.paused || self.sample_pos == 0,
+        )?;
         Ok(())
     }
     /// Source-local directional contrast. The approved common 4 kHz shelf is
@@ -2691,7 +2810,22 @@ impl Engine {
         auto_sky_directional: bool,
         effective_direct: bool,
         near_active: bool,
+        diffuse_field_rate: u32,
+        per_source_diffuse_field: bool,
+        diffuse_field_ramp_in: bool,
     ) {
+        let source_was_dry = source.diffuse_field.mix() == 0.0;
+        let prepared = source
+            .diffuse_field
+            .prepare(diffuse_field_rate, per_source_diffuse_field);
+        if prepared.is_err() {
+            // Public settings validation rejects unsupported rates before this
+            // path. Keep release rendering dry if an internal caller violates
+            // that contract instead of panicking on the audio thread.
+            source.diffuse_field.disable_immediately();
+        } else if diffuse_field_ramp_in && source_was_dry {
+            source.diffuse_field.begin_fade_in();
+        }
         // Codec-provided metres enable the same dry-reference path as the
         // manual near-field switch. Applying the correction to the full BRIR
         // would also filter room residuals and alter the authored ambience.
@@ -2865,6 +2999,8 @@ impl Engine {
             auxiliary_gains: &self.auxiliary_balance.gains,
             temporal: self.auxiliary_balance.temporal_control(),
             downmix_trims: &self.downmix_trims,
+            diffuse_field_bypass: self.authored.enabled
+                || (self.cinema.monitor.hardware.enabled && !self.profile_monitor_active),
         };
         let mut sources: Vec<_> = self.sources.values_mut().filter(|s| eligible(s)).collect();
         for source in &mut sources {
@@ -2950,6 +3086,7 @@ impl Engine {
         if self.paused || !self.output_active || self.bus_renderer.is_none() {
             return;
         }
+        let _ = self.reconcile_diffuse_field_mode(false);
         // A final throttled pose may never be followed by another message:
         // mobile providers suppress unchanged orientations. Consume the latest
         // accepted pose on the render worker at a convolution-block boundary.
@@ -3006,6 +3143,14 @@ impl Engine {
         } else {
             2
         };
+        let plain_needed = !self.binaural_enabled
+            || self.plain_warmup > 0
+            || self.binaural_mix < 1.0;
+        let speaker_targets: [f32; vbap::MAX_BUS_COUNT] = std::array::from_fn(|bus| {
+            vbap::speakers(self.layout)
+                .get(bus)
+                .map_or(1.0, |speaker| self.speaker_target(speaker.name))
+        });
         // Apply fixed-channel rebinding at the codec clock, not when a host
         // decodes a future compatibility frame ahead of playback.
         for source in self.sources.values_mut() {
@@ -3017,35 +3162,77 @@ impl Engine {
                 Self::set_source_route(source, route, 0);
             }
         }
-        let flat_gains: HashMap<_, _> = if !self.binaural_enabled || self.binaural_mix < 1.0 {
-            let ids: Vec<_> = self.sources.iter().filter(|(_, s)| s.remove_at.is_none_or(|at| at > self.sample_pos)).map(|(id,_)| id.clone()).collect();
-            let matrix: Vec<[f32;2]> = ids.iter().map(|id| {
-                let source=&self.sources[id];
-                if let Some(label)=source.bed_label.as_deref() { return plain_downmix::gains(label); }
-                // Formats without a carried compatibility bed first render
-                // their scene into the fixed speaker layout, then fold it.
-                let buses=self.vbap.pan(source.position,source.spread);
-                let mut stereo=[0.0;2];
-                for (index,speaker) in vbap::speakers(self.layout).iter().enumerate() {
-                    let gains=plain_downmix::gains(speaker.name);
-                    stereo[0]+=buses[index]*gains[0];stereo[1]+=buses[index]*gains[1];
-                }
-                stereo
-            }).collect();
-            ids.into_iter().zip(matrix).collect()
-        } else { HashMap::new() };
+        let render_frames = output.len() / channels;
+        let block_end = self.sample_pos.saturating_add(render_frames as u64);
+        let speaker_levels_dynamic = self
+            .speaker_levels
+            .iter()
+            .zip(speaker_targets)
+            .any(|(level, target)| {
+                (*level - target).abs() > 1e-6 || (*level - 1.0).abs() > 1e-6
+            });
+        let plain_dynamic: std::collections::HashSet<_> = if plain_needed {
+            self.sources
+                .iter()
+                .filter_map(|(id, source)| {
+                    (speaker_levels_dynamic
+                        || source.motion.is_some()
+                        || source
+                            .spatial_events
+                            .range(self.sample_pos..block_end)
+                            .next()
+                            .is_some()
+                        || source
+                            .bed_events
+                            .range(self.sample_pos..block_end)
+                            .next()
+                            .is_some()
+                        || self
+                            .downmix_trims
+                            .changes_during(self.sample_pos, block_end))
+                    .then(|| id.clone())
+                })
+                .collect()
+        } else {
+            std::collections::HashSet::new()
+        };
+        let flat_gains: HashMap<_, _> = if plain_needed {
+            self.sources
+                .iter()
+                .filter(|(_, source)| {
+                    source
+                        .remove_at
+                        .is_none_or(|at| at > self.sample_pos)
+                })
+                .map(|(id, source)| {
+                    (
+                        id.clone(),
+                        Self::plain_source_gains(
+                            source,
+                            self.layout,
+                            &self.speaker_levels,
+                        ),
+                    )
+                })
+                .collect()
+        } else {
+            HashMap::new()
+        };
         let mut underruns = 0_u64;
         let stage_started = Instant::now();
         let vbap = self.vbap.clone();
         let head_pose = self.head_pose;
         let normalize_direct_routes = self.direct_route_normalization();
         let presentation_active=self.spatial_presentation_active();
+        let diffuse_field_bypass =
+            self.authored.enabled || (self.cinema.monitor.hardware.enabled && !self.profile_monitor_active);
+        let per_source_diffuse_in_use = self.per_source_diffuse_field_target
+            || self
+                .sources
+                .values()
+                .any(|source| source.diffuse_field.mix() > 0.0);
+        let use_per_source_plain = per_source_diffuse_in_use && !diffuse_field_bypass;
         if let Some(bus)=&mut self.bus_renderer {bus.set_presentation(presentation_active,self.authored.enabled||self.cinema.monitor.hardware.enabled);}
-        let speaker_targets: [f32; vbap::MAX_BUS_COUNT] = std::array::from_fn(|bus| {
-            vbap::speakers(self.layout)
-                .get(bus)
-                .map_or(1.0, |speaker| self.speaker_target(speaker.name))
-        });
         let lfe_target = self.speaker_target("LFE");
         let near_active = !self.bed_compatibility && self.near_field.enabled
             && (!self.cinema.monitor.hardware.enabled || self.directional_hrtf);
@@ -3076,6 +3263,9 @@ impl Engine {
                 auto_sky_directional,
                 base_effective_direct || auto_sky_directional,
                 near_active,
+                self.output_sample_rate,
+                self.per_source_diffuse_field_target,
+                self.per_source_diffuse_field_ramp_in,
             );
             if performance::enabled() {
                 if let Some(c) = &mut source.continuous {
@@ -3090,6 +3280,7 @@ impl Engine {
                 }
             }
         }
+        self.per_source_diffuse_field_ramp_in = false;
         self.front_common.prepare_reflection_tracking(&mut self.sources,
             self.sample_pos+(convolution::DEFAULT_PARTITION-self.block_offset)as u64);
         if self.block_offset == 0 {
@@ -3101,7 +3292,9 @@ impl Engine {
         // A complete carried plain block lets the scene keep its exact fast path while Off.
         let compatible_block = self.compatible_pcm.as_ref()
             .is_some_and(|plain| plain.available(self.sample_pos,output.len()/channels));
-        if self.binaural_enabled || compatible_block {
+        if (self.binaural_enabled || compatible_block)
+            && !(use_per_source_plain && plain_needed)
+        {
             self.mix_continuous_objects(output.len() / channels, speaker_targets, effective_direct, near_active);
         } else {
             for source in self.sources.values_mut() { source.fast_mixed = false; }
@@ -3212,6 +3405,7 @@ impl Engine {
                     Self::set_source_route(source, route, 0);
                 }
                 if source.remove_at.is_some_and(|remove_at| at >= remove_at) {
+                    source.diffuse_field.disable_immediately();
                     continue;
                 }
                 // Mute/unmute events must land even while suspended: an unmute
@@ -3242,6 +3436,9 @@ impl Engine {
                                 auto_sky,
                                 base_effective_direct || auto_sky,
                                 near_active,
+                                self.output_sample_rate,
+                                self.per_source_diffuse_field_target,
+                                false,
                             );
                         }
                     }
@@ -3393,22 +3590,33 @@ impl Engine {
                     && source.spatial_events.is_empty()
                 {
                     source.suspended = true;
+                    source.diffuse_field.reset_history();
                 }
-                let flat_sample = raw.unwrap_or(0.0) * source.availability * source.gain * if source.muted { 0.0 } else { 1.0 };
-                if let Some(gains) = flat_gains.get(perf_id) {
-                    plain_sum[0] += flat_sample * gains[0];
-                    plain_sum[1] += flat_sample * gains[1];
-                }
-                let mut sample = raw.unwrap_or(0.0)
+                let dry_source = raw.unwrap_or(0.0)
                     * source.availability
                     * source.gain
-                    * Self::distance_gain(source)
                     * if source.muted { 0.0 } else { 1.0 };
+                let filtered_source = source.diffuse_field.process(dry_source);
+                let source_sample = if diffuse_field_bypass { dry_source } else { filtered_source };
+                let mut sample = source_sample * Self::distance_gain(source);
                 sample *= dolby_trim_render::source_gain(&self.downmix_trims, source, self.layout, at);
                 sample *= self.spatial_layer.source_gain(source, at);
                 sample = auxiliary_balance::process_source_detail(source, sample, at,
                     self.auxiliary_balance.gains[block_index], &mut self.auxiliary_reference[block_index],
                     self.output_sample_rate, &vbap,Some(self.auxiliary_balance.temporal_control()),block_index);
+                if plain_needed {
+                    let gains = if plain_dynamic.contains(perf_id) {
+                        Self::plain_source_gains(
+                            source,
+                            self.layout,
+                            &self.speaker_levels,
+                        )
+                    } else {
+                        flat_gains.get(perf_id).copied().unwrap_or([0.0; 2])
+                    };
+                    plain_sum[0] += sample * gains[0];
+                    plain_sum[1] += sample * gains[1];
+                }
                 let original_sample = sample;
                 if presentation_active&&!source.muted&&source.auxiliary_weight>0.0&&source.lfe_gain==0.0&&source.lfe_target==0.0 {
                     if block_index==0 {source.envelopment_route=bus_renderer::route_zoned(&vbap,source.render_position(),None,0.0,1.0,source.horizontal_only,&source.zone_exclusion);}
@@ -3708,8 +3916,18 @@ impl Engine {
                 self.output_clarity[ear].process(equalized[ear]) * self.spatial_preamp.gain());
             let equalized = if !self.authored.enabled && !self.cinema.monitor.hardware.enabled { self.listening.process(equalized) } else { equalized };
             let plain = self.plain_delay[block_index];
-            self.plain_delay[block_index] = self.compatible_pcm.as_mut()
-                .and_then(|plain| plain.take(at)).unwrap_or(plain_sum);
+            // Always consume carried compatibility PCM at the codec clock.
+            // Skipping take() would leave its read cache behind and could
+            // restore stale slots when the ring later wraps.
+            let carried_plain = self
+                .compatible_pcm
+                .as_mut()
+                .and_then(|plain| plain.take(at));
+            self.plain_delay[block_index] = if use_per_source_plain {
+                plain_sum
+            } else {
+                carried_plain.unwrap_or(plain_sum)
+            };
             let target = if self.binaural_enabled || self.plain_warmup > 0 { 1.0 } else { 0.0 };
             self.plain_warmup = self.plain_warmup.saturating_sub(1);
             self.binaural_mix += (target - self.binaural_mix).clamp(-1.0 / 480.0, 1.0 / 480.0);
@@ -3725,7 +3943,7 @@ impl Engine {
             // monitoring bypasses their result, so leaving the bypass cannot resume
             // from stale filter history.
             let device_corrected=self.diffuse_field.process(device_corrected);
-            let device_corrected=if self.authored.enabled || (self.cinema.monitor.hardware.enabled && !self.profile_monitor_active) {equalized} else {device_corrected};
+            let device_corrected=if diffuse_field_bypass {equalized} else {device_corrected};
             let guarded = self.process_final_output(device_corrected);
             if channels >= 2 {
                 frame[0] = guarded[0];

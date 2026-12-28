@@ -16,5 +16,9 @@ impl CompatiblePcm {
         let left=self.ears[0].take(at);let right=self.ears[1].take(at);
         left.zip(right).map(|(l,r)|[l,r])
     }
+    #[cfg(test)]
+    pub(crate) fn has_at(&self, at: u64) -> bool {
+        self.ears.iter().all(|ring| ring.has_at(at))
+    }
     pub fn clear(&mut self) { for ring in &mut self.ears {ring.clear();} self.coverage=Default::default(); }
 }

@@ -17,11 +17,19 @@ pub type Controls = (
 /// fallback for an out-of-order/stale event so legacy seek semantics remain
 /// unchanged.
 fn take_due<T>(events: &mut std::collections::BTreeMap<u64, T>, at: u64) -> Option<T> {
-    match events.first_key_value().map(|(timestamp, _)| *timestamp) {
-        Some(timestamp) if timestamp == at => events.pop_first().map(|(_, event)| event),
-        Some(timestamp) if timestamp > at => None,
-        None => None,
-        Some(_) => events.remove(&at),
+    while events
+        .first_key_value()
+        .is_some_and(|(timestamp, _)| *timestamp < at)
+    {
+        events.pop_first();
+    }
+    if events
+        .first_key_value()
+        .is_some_and(|(timestamp, _)| *timestamp == at)
+    {
+        events.pop_first().map(|(_, event)| event)
+    } else {
+        None
     }
 }
 
@@ -43,6 +51,7 @@ pub struct Context<'a> {
     pub(crate) auxiliary_gains: &'a [f32; convolution::DEFAULT_PARTITION],
     pub(crate) temporal: crate::temporal_detail::Control<'a>,
     pub(crate) downmix_trims: &'a crate::dolby_trim_render::Timeline,
+    pub diffuse_field_bypass: bool,
 }
 #[derive(Clone, Copy, Default)]
 pub struct Frame {
@@ -189,6 +198,7 @@ fn mix_source(
         let at = ctx.start + offset as u64;
         let block_index = ctx.offset + offset;
         if source.remove_at.is_some_and(|remove_at| at >= remove_at) {
+            source.diffuse_field.disable_immediately();
             Engine::record_fast_activity(source, at + 1, &mut buffer.activity);
             continue;
         }
@@ -336,12 +346,15 @@ fn mix_source(
             && source.spatial_events.is_empty()
         {
             source.suspended = true;
+            source.diffuse_field.reset_history();
         }
-        let mut sample = raw.unwrap_or(0.0)
+        let dry_source = raw.unwrap_or(0.0)
             * source.availability
             * source.gain
-            * Engine::distance_gain(source)
             * if source.muted { 0.0 } else { 1.0 };
+        let filtered_source = source.diffuse_field.process(dry_source);
+        let source_sample = if ctx.diffuse_field_bypass { dry_source } else { filtered_source };
+        let mut sample = source_sample * Engine::distance_gain(source);
         sample *= crate::dolby_trim_render::source_gain(ctx.downmix_trims, source, ctx.layout, at);
         sample *= ctx.spatial_layer.source_gain(source, at);
         sample = crate::auxiliary_balance::process_source_detail(source, sample, at,
@@ -491,5 +504,24 @@ fn mix_source(
         }
         Engine::advance_source_envelopes(source, 1);
         Engine::record_fast_activity(source, at + 1, &mut buffer.activity);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::take_due;
+
+    #[test]
+    fn stale_events_do_not_block_later_due_events() {
+        let mut events = std::collections::BTreeMap::from([
+            (90, "stale"),
+            (120, "due"),
+            (150, "future"),
+        ]);
+        assert_eq!(take_due(&mut events, 100), None);
+        assert_eq!(events.keys().copied().collect::<Vec<_>>(), vec![120, 150]);
+        assert_eq!(take_due(&mut events, 120), Some("due"));
+        assert_eq!(take_due(&mut events, 121), None);
+        assert_eq!(events.keys().copied().collect::<Vec<_>>(), vec![150]);
     }
 }

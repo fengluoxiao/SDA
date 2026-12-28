@@ -215,7 +215,7 @@ final class SdaPlayer {
  func saveListeningProfile(_ json: String) throws {
   guard let data=json.data(using:.utf8), let object=try JSONSerialization.jsonObject(with:data) as? [String:Any],
    Set(["rear","height","bassDb","trebleDb"]).isSubset(of:Set(object.keys)),
-   Set(object.keys).isSubset(of:Set(["rear","height","bassDb","trebleDb","diffuseFieldTuning"])) else { throw SdaError.message("试听参数超出范围") }
+   Set(object.keys).isSubset(of:Set(["rear","height","bassDb","trebleDb","diffuseFieldTuning","perSourceDiffuseField"])) else { throw SdaError.message("试听参数超出范围") }
   func number(_ key:String)->Double? {
    guard let raw=object[key], CFGetTypeID(raw as CFTypeRef) != CFBooleanGetTypeID(), let value=raw as? NSNumber else { return nil }
    return value.doubleValue
@@ -228,7 +228,13 @@ final class SdaPlayer {
    guard CFGetTypeID(raw as CFTypeRef)==CFBooleanGetTypeID(), let value=raw as? Bool else { throw SdaError.message("试听参数超出范围") }
    diffuseFieldTuning=value
   } else { diffuseFieldTuning=false }
-  let normalized:[String:Any]=["rear":rear,"height":height,"bassDb":bassDb,"trebleDb":trebleDb,"diffuseFieldTuning":diffuseFieldTuning]
+  let perSourceDiffuseField: Bool
+  if let raw=object["perSourceDiffuseField"] {
+   guard CFGetTypeID(raw as CFTypeRef)==CFBooleanGetTypeID(), let value=raw as? Bool else { throw SdaError.message("试听参数超出范围") }
+   perSourceDiffuseField=value
+  } else { perSourceDiffuseField=false }
+  guard !perSourceDiffuseField || diffuseFieldTuning else { throw SdaError.message("逐声源扩散场需要先开启完全扩散场调音") }
+  let normalized:[String:Any]=["rear":rear,"height":height,"bassDb":bassDb,"trebleDb":trebleDb,"diffuseFieldTuning":diffuseFieldTuning,"perSourceDiffuseField":perSourceDiffuseField]
   let normalizedJSON=String(data:try JSONSerialization.data(withJSONObject:normalized),encoding:.utf8)!
   if handle != nil && systemSpatial == nil { _ = try command("listeningProfile", ["json":normalizedJSON]) }
   prefs.set(normalizedJSON,forKey:"sda.listeningProfile")
@@ -257,7 +263,7 @@ final class SdaPlayer {
   }
   return ["alacStereoUpmix":prefs.bool(forKey:"sda.alacStereoUpmix"), "systemSpatialStereo":prefs.bool(forKey:"sda.systemSpatialStereo"), "systemSpatial360RA":prefs.bool(forKey:"sda.systemSpatial360RA"), "systemSpatial360RAActive":systemSpatial != nil, "layout": layout, "hrtfSet": "dense",
    "hrtfWetWeight": 0.0, "spatialCueDb": spatialCueDb(),
-   "listeningProfile": prefs.string(forKey:"sda.listeningProfile") ?? #"{"rear":1,"height":1,"bassDb":0,"trebleDb":0}"#,
+   "listeningProfile": prefs.string(forKey:"sda.listeningProfile") ?? #"{"rear":1,"height":1,"bassDb":0,"trebleDb":0,"diffuseFieldTuning":false,"perSourceDiffuseField":false}"#,
    "spatialEnhancementEnabled": prefs.bool(forKey:"sda.spatialEnhancement"),
    "headTrackingEnabled": prefs.bool(forKey:"sda.headTracking"),
    "binauralEnabled": prefs.object(forKey:"sda.binauralEnabled") ?? true,

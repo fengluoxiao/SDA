@@ -103,12 +103,20 @@ fn render(
     only: Option<usize>,
     chunk: usize,
 ) -> (Vec<f32>, Value) {
-    render_policy(set,layout,codec,fast,extended,signal,only,chunk,false)
+    render_policy(set,layout,codec,fast,extended,signal,only,chunk,false,false)
 }
 
 fn render_policy(set:&hrtf::NativeHrtfSet,layout:vbap::LayoutId,codec:&str,fast:bool,
-    extended:bool,signal:Signal,only:Option<usize>,chunk:usize,dry_extent:bool)->(Vec<f32>,Value) {
+    extended:bool,signal:Signal,only:Option<usize>,chunk:usize,dry_extent:bool,
+    per_source_diffuse_field:bool)->(Vec<f32>,Value) {
     let mut e = engine(set, layout, codec, fast, extended);
+    if per_source_diffuse_field {
+        e.set_listening_profile(listening_profile::Settings {
+            diffuse_field_tuning: true,
+            per_source_diffuse_field: true,
+            ..Default::default()
+        }).unwrap();
+    }
     for index in 0..SOURCES {
         if only.is_some_and(|selected| index != selected) { continue; }
         let mut s = source(index, extended);
@@ -121,8 +129,28 @@ fn render_policy(set:&hrtf::NativeHrtfSet,layout:vbap::LayoutId,codec:&str,fast:
         e.sources.insert(key.clone(), s);
         e.route_source_now(&key, 0).unwrap();
     }
+    let initial_positions: HashMap<_, _> = e.sources.iter().filter_map(|(id, source)| {
+        source.object_id.is_some_and(|object_id| object_id < 121)
+            .then(|| (id.clone(), source.position))
+    }).collect();
+    let mut moved_objects = std::collections::HashSet::new();
+    let mut motion_blocks = 0_u64;
     let mut out = vec![0.0; FRAMES * 2];
-    for block in out.chunks_mut(chunk * 2) { e.render_into(block, 2); }
+    for block in out.chunks_mut(chunk * 2) {
+        e.render_into(block, 2);
+        for (id, source) in &e.sources {
+            if source.object_id.is_some_and(|object_id| object_id < 121) {
+                if source.motion.is_some() {
+                    motion_blocks += 1;
+                }
+                if initial_positions.get(id).is_some_and(|initial| *initial != source.position) {
+                    moved_objects.insert(id.clone());
+                }
+            }
+        }
+    }
+    let mut moved_objects: Vec<_> = moved_objects.into_iter().collect();
+    moved_objects.sort();
     assert_eq!(e.sample_pos, FRAMES as u64, "native source clock stalled");
     assert!(out.iter().all(|x| x.is_finite()));
     assert_eq!(e.output_dynamics.gain_db(), 0.0, "nonlinear output gain invalidates the oracle");
@@ -135,8 +163,22 @@ fn render_policy(set:&hrtf::NativeHrtfSet,layout:vbap::LayoutId,codec:&str,fast:
     }
     let peak = out.iter().map(|x| x.abs()).fold(0.0f32, f32::max);
     let tail_energy = out[14_336 * 2..].iter().map(|v| f64::from(*v).powi(2)).sum::<f64>();
+    let mut motion: Vec<_> = e.sources.iter().filter(|(_, source)| {
+        source.object_id.is_some_and(|id| id < 121)
+    }).map(|(id, source)| json!({
+        "id": id,
+        "position": source.position,
+        "extent": source.extent,
+        "spread": source.spread,
+        "diffuse": source.diffuse,
+        "gain": source.gain,
+        "motionActive": source.motion.is_some(),
+        "pendingGainEvents": source.gain_events.len(),
+    })).collect::<Vec<_>>();
+    motion.sort_by(|left, right| left["id"].as_str().cmp(&right["id"].as_str()));
     (out, json!({"peak":peak,"tailEnergy":tail_energy,"sourceMajorBlocks":e.fast_object_blocks,
-        "routeUpdates":e.route_update_count,"clock":e.sample_pos}))
+        "routeUpdates":e.route_update_count,"clock":e.sample_pos,"motion":motion,
+        "motionBlocks":motion_blocks,"movedObjects":moved_objects}))
 }
 
 #[test]
@@ -147,17 +189,70 @@ fn fused_shared_extent_is_independent_through_native_mixers_and_codec_labels() {
     for layout in [vbap::LayoutId::Dolby7_1_4,vbap::LayoutId::Sony360Ra13] {
         let mut oracle=vec![0.0;FRAMES*2];
         for index in 0..ACTIVE {
-            let (solo,_)=render_policy(&set,layout,"adm",false,true,Signal::Independent,Some(index),257,true);
+            let (solo,_)=render_policy(&set,layout,"adm",false,true,Signal::Independent,Some(index),257,true,false);
             for (total,value)in oracle.iter_mut().zip(solo){*total+=value;}
         }
         for (codec,fast,chunk)in [("adm",false,173),("eac3",true,1024),("truehd",true,257),
             ("mpegh",true,1024),("av3a",true,257),("ac4",true,173),("iamf",true,257),("dts",true,1024),("sdar",true,257)] {
-            let (actual,state)=render_policy(&set,layout,codec,fast,true,Signal::Independent,None,chunk,true);
+            let (actual,state)=render_policy(&set,layout,codec,fast,true,Signal::Independent,None,chunk,true,false);
             assert_eq!(state["sourceMajorBlocks"].as_u64().unwrap()>0,fast);
             let error=compare(&actual,&oracle);
             assert!(error["maximumAbsoluteError"].as_f64().unwrap()<2e-6,"{codec}: {error}");
             assert!(error["relativeRmsError"].as_f64().unwrap()<1e-4,"{codec}: {error}");
         }
+    }
+}
+
+#[test]
+fn per_source_diffuse_field_preserves_moving_objects_in_both_native_mixers() {
+    let set = hrtf::NativeHrtfSet::synthetic(24, 96, 768).unwrap();
+    for layout in [vbap::LayoutId::Dolby7_1_4, vbap::LayoutId::Sony360Ra13] {
+        let (general, general_state) = render_policy(
+            &set, layout, "adm", false, true, Signal::Independent, None, 257, true, true,
+        );
+        let (source_major, source_major_state) = render_policy(
+            &set, layout, "adm", true, true, Signal::Independent, None, 1024, true, true,
+        );
+        assert!(
+            source_major_state["sourceMajorBlocks"].as_u64().unwrap() > 0,
+            "per-source diffuse field did not exercise the source-major object mixer"
+        );
+        assert_eq!(
+            general_state["routeUpdates"], source_major_state["routeUpdates"],
+            "per-source filtering changed moving-object route updates"
+        );
+        assert_eq!(
+            general_state["motion"], source_major_state["motion"],
+            "per-source filtering changed an object's position, extent or gain trajectory"
+        );
+        assert!(
+            general_state["motionBlocks"].as_u64().unwrap() > 0
+                && source_major_state["motionBlocks"].as_u64().unwrap() > 0,
+            "moving-object test did not observe motion while rendering"
+        );
+        assert_eq!(
+            general_state["movedObjects"], source_major_state["movedObjects"],
+            "per-source filtering changed which objects moved during rendering"
+        );
+        assert_eq!(
+            source_major_state["movedObjects"].as_array().unwrap().len(),
+            ACTIVE,
+            "active moving objects did not advance inside the render path"
+        );
+        for object in source_major_state["motion"].as_array().unwrap() {
+            assert_eq!(object["motionActive"], false);
+            assert_eq!(object["pendingGainEvents"], 0);
+            assert!((object["gain"].as_f64().unwrap() - 0.3).abs() < 1e-6);
+        }
+        let error = compare(&source_major, &general);
+        assert!(
+            error["maximumAbsoluteError"].as_f64().unwrap() < 2e-6,
+            "{layout:?}: {error}"
+        );
+        assert!(
+            error["relativeRmsError"].as_f64().unwrap() < 1e-4,
+            "{layout:?}: {error}"
+        );
     }
 }
 
@@ -222,22 +317,31 @@ fn object_codec_labels_do_not_change_the_same_decoded_spatial_scene() {
 #[test]
 fn an_unexcited_object_has_no_other_objects_audio_or_tail() {
     let set = hrtf::NativeHrtfSet::synthetic(24, 96, 768).unwrap();
-    let mut e = engine(&set, vbap::LayoutId::Dolby7_1_4, "adm", true, true);
-    for index in 0..SOURCES {
-        let mut s = source(index, true);
-        s.samples.write(0, 0, &pcm(index, Signal::Correlated));
-        let key = format!("obj:{}", 100 + index * 7);
-        e.sources.insert(key.clone(), s);
-        e.route_source_now(&key, 0).unwrap();
-    }
-    let mut block = [0.0; convolution::DEFAULT_PARTITION * 2];
-    for _ in 0..FRAMES / convolution::DEFAULT_PARTITION {
-        e.render_into(&mut block, 2);
-        for index in ACTIVE..SOURCES {
-            let s = &e.sources[&format!("obj:{}", 100 + index * 7)];
-            let continuous = s.continuous.as_ref().expect("fixture did not enter per-object rendering");
-            assert!(continuous.frames.iter().all(|frame| frame.input == 0.0 && frame.output == [0.0; 2]),
-                "unexcited object {index} acquired another object's convolution history");
+    for per_source_diffuse_field in [false, true] {
+        let mut e = engine(&set, vbap::LayoutId::Dolby7_1_4, "adm", true, true);
+        if per_source_diffuse_field {
+            e.set_listening_profile(listening_profile::Settings {
+                diffuse_field_tuning: true,
+                per_source_diffuse_field: true,
+                ..Default::default()
+            }).unwrap();
+        }
+        for index in 0..SOURCES {
+            let mut s = source(index, true);
+            s.samples.write(0, 0, &pcm(index, Signal::Correlated));
+            let key = format!("obj:{}", 100 + index * 7);
+            e.sources.insert(key.clone(), s);
+            e.route_source_now(&key, 0).unwrap();
+        }
+        let mut block = [0.0; convolution::DEFAULT_PARTITION * 2];
+        for _ in 0..FRAMES / convolution::DEFAULT_PARTITION {
+            e.render_into(&mut block, 2);
+            for index in ACTIVE..SOURCES {
+                let s = &e.sources[&format!("obj:{}", 100 + index * 7)];
+                let continuous = s.continuous.as_ref().expect("fixture did not enter per-object rendering");
+                assert!(continuous.frames.iter().all(|frame| frame.input == 0.0 && frame.output == [0.0; 2]),
+                    "perSource={per_source_diffuse_field}: unexcited object {index} acquired another object's diffuse-field or convolution history");
+            }
         }
     }
 }
