@@ -86,17 +86,26 @@ pub const XM5_PREAMP_DB: f32 = -2.0;
 
 /// Fixed diffuse-field reference correction derived from the official HE 1
 /// manual's p.54 residual curve against the ideal diffuse-field reference.
-/// The manual's HE 1 residual is inverted here: this layer targets the ideal
-/// zero-deviation line rather than reproducing HE 1's own remaining tilt.
-/// It is device-independent and is not a per-headphone measurement.
+/// The manual's HE 1 residual is inverted here and fitted across all 22
+/// published 100 Hz–12.5 kHz third-octave points by a stable 12-section RBJ
+/// cascade. It is a generic reference preset, not a per-headphone measurement
+/// or calibration.
 pub const DIFFUSE_FIELD_REFERENCE_PREAMP_DB: f32 = 0.0;
-pub const DIFFUSE_FIELD_REFERENCE_BANDS: [(sda_headphone::Kind, f32, f32, f32); 5] = [
-    (sda_headphone::Kind::LowShelf, 170.0, 0.65, -2.7),
-    (sda_headphone::Kind::Peaking, 320.0, 0.60, -0.8),
-    (sda_headphone::Kind::Peaking, 3000.0, 0.45, 1.8),
-    (sda_headphone::Kind::Peaking, 8500.0, 0.80, 1.7),
-    (sda_headphone::Kind::HighShelf, 11500.0, 0.70, -3.0),
+pub const DIFFUSE_FIELD_REFERENCE_BANDS: [(sda_headphone::Kind, f32, f32, f32); 12] = [
+    (sda_headphone::Kind::LowShelf, 121.83, 0.850, -2.492),
+    (sda_headphone::Kind::Peaking, 180.00, 0.701, -1.186),
+    (sda_headphone::Kind::Peaking, 431.27, 0.829, -1.391),
+    (sda_headphone::Kind::Peaking, 774.20, 1.250, 2.000),
+    (sda_headphone::Kind::Peaking, 1040.21, 1.250, -2.000),
+    (sda_headphone::Kind::Peaking, 1416.00, 1.250, 1.707),
+    (sda_headphone::Kind::Peaking, 2588.91, 1.200, 0.840),
+    (sda_headphone::Kind::Peaking, 3800.00, 0.600, 0.123),
+    (sda_headphone::Kind::Peaking, 5063.02, 1.250, 2.400),
+    (sda_headphone::Kind::Peaking, 6306.80, 1.250, -1.640),
+    (sda_headphone::Kind::Peaking, 8754.02, 1.250, 2.200),
+    (sda_headphone::Kind::Peaking, 14172.28, 0.550, -1.150),
 ];
+pub const DIFFUSE_FIELD_REFERENCE_STAGE_COUNT: usize = DIFFUSE_FIELD_REFERENCE_BANDS.len();
 
 fn diffuse_field_stages(rate: u32) -> Result<Vec<FixedBiquad>, String> {
     DIFFUSE_FIELD_REFERENCE_BANDS
@@ -107,21 +116,17 @@ fn diffuse_field_stages(rate: u32) -> Result<Vec<FixedBiquad>, String> {
         .collect()
 }
 
-fn diffuse_field_array(rate: u32) -> Result<[FixedBiquad; 5], String> {
-    let [
-        (k0, f0, q0, g0),
-        (k1, f1, q1, g1),
-        (k2, f2, q2, g2),
-        (k3, f3, q3, g3),
-        (k4, f4, q4, g4),
-    ] = DIFFUSE_FIELD_REFERENCE_BANDS;
-    Ok([
-        FixedBiquad::new(rate, f0, q0, g0, k0)?,
-        FixedBiquad::new(rate, f1, q1, g1, k1)?,
-        FixedBiquad::new(rate, f2, q2, g2, k2)?,
-        FixedBiquad::new(rate, f3, q3, g3, k3)?,
-        FixedBiquad::new(rate, f4, q4, g4, k4)?,
-    ])
+fn diffuse_field_array(
+    rate: u32,
+) -> Result<[FixedBiquad; DIFFUSE_FIELD_REFERENCE_STAGE_COUNT], String> {
+    DIFFUSE_FIELD_REFERENCE_BANDS
+        .iter()
+        .map(|&(kind, frequency_hz, q, gain_db)| {
+            FixedBiquad::new(rate, frequency_hz, q, gain_db, kind)
+        })
+        .collect::<Result<Vec<_>, _>>()?
+        .try_into()
+        .map_err(|_| "invalid diffuse-field stage count".into())
 }
 
 pub(crate) fn supports_diffuse_field(rate: u32) -> bool {
@@ -137,7 +142,7 @@ pub(crate) fn supports_diffuse_field(rate: u32) -> bool {
 /// pays no per-source biquad cost. The 50 ms dry/wet ramp is owned here;
 /// callers only supply the source-rate PCM and a boolean target.
 pub(crate) struct MonoProcessor {
-    filters: Option<[FixedBiquad; 5]>,
+    filters: Option<[FixedBiquad; DIFFUSE_FIELD_REFERENCE_STAGE_COUNT]>,
     rate: u32,
     mix: f32,
     target: bool,
@@ -581,7 +586,10 @@ mod tests {
     fn diffuse_field_reference_is_a_generic_fixed_transfer_without_preamp_attenuation() {
         for rate in [44100, 48000, 96000] {
             let bank = Bank::new(Profile::DiffuseFieldReference, rate).unwrap();
-            assert_eq!(bank.filters.as_ref().unwrap()[0].len(), 5);
+            assert_eq!(
+                bank.filters.as_ref().unwrap()[0].len(),
+                DIFFUSE_FIELD_REFERENCE_STAGE_COUNT
+            );
             assert_eq!(bank.gain, 1.0);
             let filters = bank.filters.unwrap();
             let response_at = |f: f64| {
@@ -607,16 +615,19 @@ mod tests {
                 maximum = maximum.max(db);
             }
             assert!(
-                (-3.0..=-2.0).contains(&minimum),
-                "diffuse-field reference low-end correction changed at {rate}: {minimum} dB"
+                (-3.0..=-2.5).contains(&minimum),
+                "diffuse-field reference full-band minimum changed at {rate}: {minimum} dB"
             );
             assert!(
-                (1.5..=2.5).contains(&maximum),
+                (1.8..=2.2).contains(&maximum),
                 "diffuse-field reference peak changed at {rate}: {maximum} dB"
             );
-            for (hz, expected_db, tolerance) in
-                [(40., -2.698, 0.12), (1000., 0.530, 0.12), (8000., 2.049, 0.15)]
-            {
+            for (hz, expected_db, tolerance) in [
+                (40., -2.683, 0.12),
+                (1000., 0.073, 0.12),
+                (8000., 1.363, 0.15),
+                (20000., -0.365, 0.35),
+            ] {
                 let response = response_at(hz);
                 let actual_db = 20.0 * response[0].hypot(response[1]).log10();
                 assert!(
@@ -625,6 +636,58 @@ mod tests {
                 );
             }
         }
+    }
+    #[test]
+    fn diffuse_field_reference_fits_all_published_he1_points() {
+        let rate = 48000;
+        let bank = Bank::new(Profile::DiffuseFieldReference, rate).unwrap();
+        let filters = bank.filters.as_ref().unwrap();
+        let response_db = |f: f64| {
+            let response = filters[0].iter().fold([f64::from(bank.gain), 0.0], |a, s| {
+                let b = s.frequency_response(rate, f);
+                [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]]
+            });
+            20.0 * response[0].hypot(response[1]).log10()
+        };
+        let targets = [
+            (100.0, -2.76),
+            (125.0, -2.24),
+            (160.0, -1.69),
+            (200.0, -1.69),
+            (250.0, -1.69),
+            (315.0, -1.26),
+            (400.0, -1.69),
+            (500.0, -0.62),
+            (630.0, -0.26),
+            (800.0, 0.84),
+            (1000.0, -0.26),
+            (1250.0, 0.84),
+            (1600.0, 1.39),
+            (2000.0, 1.39),
+            (2500.0, 1.67),
+            (3150.0, 1.67),
+            (4000.0, 1.67),
+            (5000.0, 2.28),
+            (6300.0, 0.90),
+            (8000.0, 1.56),
+            (10000.0, 0.90),
+            (12500.0, -0.62),
+        ];
+        let errors = targets
+            .into_iter()
+            .map(|(hz, target)| response_db(hz) - target)
+            .collect::<Vec<_>>();
+        let rms = (errors.iter().map(|error| error * error).sum::<f64>() / errors.len() as f64)
+            .sqrt();
+        let maximum = errors.iter().map(|error| error.abs()).fold(0.0, f64::max);
+        assert!(
+            rms < 0.23,
+            "diffuse-field reference left the full HE 1 curve: RMS={rms} dB"
+        );
+        assert!(
+            maximum < 0.38,
+            "diffuse-field reference left a HE 1 point: max={maximum} dB"
+        );
     }
     #[test]
     fn diffuse_field_reference_can_be_enabled_and_disabled_without_changing_the_ear_delay() {

@@ -10,10 +10,11 @@ pub struct Settings {
     pub height: f32,
     pub bass_db: f32,
     pub treble_db: f32,
-    /// Optional device-independent diffuse-field reference layer (derived
-    /// from the published HE 1 measurement). Kept in this small preference
-    /// document so every host can persist and restore it through the existing
-    /// native command.
+    /// Optional device-independent diffuse-field reference layer fitted across
+    /// the HE 1 manual's full published residual curve. It is not a
+    /// per-headphone calibration. Kept in this small preference document so
+    /// every host can persist and restore it through the existing native
+    /// command.
     pub diffuse_field_tuning: bool,
     /// Apply the same fixed diffuse-field transfer independently to every bed
     /// channel and object. Requires `diffuse_field_tuning`; turning the parent
@@ -629,7 +630,7 @@ mod renderer_tests {
                 },
                 fast,
             );
-            for (hz, expected_db) in [(40., -2.698), (1000., 0.530), (8000., 2.049)] {
+            for (hz, expected_db) in [(40., -2.683), (1000., 0.073), (8000., 1.363)] {
                 for ear in 0..2 {
                     let db = 20.
                         * (tone(&tuned, hz, ear) / tone(&baseline, hz, ear)).log10();
@@ -660,7 +661,7 @@ mod renderer_tests {
                 },
                 fast,
             );
-            for (hz, expected_db) in [(40., -2.698), (1000., 0.530), (8000., 2.049)] {
+            for (hz, expected_db) in [(40., -2.683), (1000., 0.073), (8000., 1.363)] {
                 for ear in 0..2 {
                     let local_db = 20. * (tone(&local, hz, ear) / tone(&baseline, hz, ear)).log10();
                     let global_db = 20. * (tone(&global, hz, ear) / tone(&baseline, hz, ear)).log10();
@@ -700,7 +701,7 @@ mod renderer_tests {
             let peak = pcm.iter().map(|v| v.abs()).fold(0.0_f32, f32::max);
             assert!(peak > 1e-6, "{name} scene was silent: peak={peak}");
         }
-        for (hz, expected_db) in [(40., -2.698), (1000., 0.530), (8000., 2.049)] {
+        for (hz, expected_db) in [(40., -2.683), (1000., 0.073), (8000., 1.363)] {
             for ear in 0..2 {
                 let general_db =
                     20. * (tone(&general.0, hz, ear) / tone(&baseline.0, hz, ear)).log10();
@@ -965,7 +966,7 @@ mod renderer_tests {
             per_source_diffuse_field: true,
             ..Default::default()
         });
-        for (hz, expected_db) in [(40., -2.698), (1000., 0.530), (8000., 2.049)] {
+        for (hz, expected_db) in [(40., -2.683), (1000., 0.073), (8000., 1.363)] {
             let db = |pcm: &[f32]| 20. * (plain_tone(pcm, hz, 0) / plain_tone(&baseline, hz, 0)).log10();
             let local_db = db(&local);
             let global_db = db(&global);
