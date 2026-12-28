@@ -162,6 +162,7 @@ assert build["lyricTranslationDefaultEnabled"] is True
 assert build["spatialPresentationAlgorithm"] == "microturn-precedence-envelopment-v1"
 assert build["spatialPresentationPersistentAudioCache"] is False
 assert build["nativeDispatchStackRegression"]["passed"] is False
+assert build["nativeDispatchStackRegression"]["executed"] is False
 assert build["devicePlaybackTested"] is False
 assert build["appVersion"] == config["version"]
 assert str(build["appBuildNumber"]) == config["ios"]["buildNumber"]
@@ -172,7 +173,7 @@ assert required_diffuse_field_sources <= set(build["sources"]), (
 )
 
 for name in ("lib.rs", "near_field.rs", "authored.rs", "protocol.rs", "object_mixer.rs",
-             "head_motion.rs", "spatial_presentation.rs", "directional.rs", "source_extent.rs", "bus_renderer.rs",
+             "head_motion.rs", "spatial_presentation.rs", "directional.rs", "triangle_support.rs", "source_extent.rs", "bus_renderer.rs",
              "spatial.rs", "convolution.rs", "headphone.rs", "render_command.rs", "perceptual_masking.rs", "bed_export.rs"):
     relative = "apps/native-renderer/src/" + name
     assert build["sources"][relative] == hashlib.sha256((root / relative).read_bytes()).hexdigest(), relative

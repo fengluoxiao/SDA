@@ -183,8 +183,8 @@ final class SystemSpatial360 {
    inputFinished:inputFinished)
  }
  var preparingAudio: Bool { needsStartupWork }
- // Fallback analysis consumed this decoder's history. Recreate playback before
- // submitting PCM; import preparation uses a separate decoder context.
+ // Fallback preanalysis consumed this decoder's history. Recreate playback
+ // before submitting PCM; import-time analysis uses its own decoder context.
  func restartAfterMeasurement(_ value: String, decodeReply: (UnsafeMutablePointer<CChar>?) throws -> Any) throws {
   guard !started, enqueued == 0 else { throw SdaError.message("响度分析不能重置已开始的播放") }
   sda_ios_speakers_close(decoder)

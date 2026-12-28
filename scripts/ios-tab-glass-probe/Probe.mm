@@ -13,6 +13,8 @@
   BOOL _bottomAccessoryHidden;
   BOOL _tabBarHidden;
   BOOL _nativePrepared;
+  BOOL _nativeOnly;
+  NSInteger _bridgeAcknowledgements;
   NSInteger _generation;
   NSInteger _settledIndex;
   NSInteger _lateWrites;
@@ -33,7 +35,8 @@
 - (instancetype)initWithController:(UITabBarController *)controller {
   if (self = [super init]) {
     _controller = controller;_controller.delegate = self;
-    _nativePrepared = [NSProcessInfo.processInfo.arguments containsObject:@"--native-prepared"];
+    _nativeOnly = [NSProcessInfo.processInfo.arguments containsObject:@"--native-only"];
+    _nativePrepared = _nativeOnly || [NSProcessInfo.processInfo.arguments containsObject:@"--native-prepared"];
     _events = [NSMutableArray new];_ticks = [NSMutableArray new];
     _bottomAccessoryHidden = YES;_settledIndex = 0;_phase = @"launch";
     _bottomAccessoryWrapperView = [SDAProbeAccessoryContent new];
@@ -56,12 +59,13 @@
 }
 - (void)report:(NSString *)event {
   [_events addObject:@{@"generation":@(_generation),@"event":event,@"phase":_phase,@"time":@(CACurrentMediaTime()),@"selected":@(_controller.selectedIndex),@"accessory":@(_controller.bottomAccessory!=nil)}];
-  _status.text = [NSString stringWithFormat:@"selected=%lu;accessory=%d;settled=%ld;lateWrites=%ld;earlyWrites=%ld",(unsigned long)_controller.selectedIndex,_controller.bottomAccessory!=nil,(long)_settledIndex,(long)_lateWrites,(long)_earlyWrites];
+  _status.text = [NSString stringWithFormat:@"selected=%lu;accessory=%d;settled=%ld;lateWrites=%ld;earlyWrites=%ld;bridgeAcks=%ld",(unsigned long)_controller.selectedIndex,_controller.bottomAccessory!=nil,(long)_settledIndex,(long)_lateWrites,(long)_earlyWrites,(long)_bridgeAcknowledgements];
   [_controller.view.window bringSubviewToFront:_status];
-  NSDictionary *report = @{@"nativePrepared":@(_nativePrepared),@"lateWrites":@(_lateWrites),@"earlyWrites":@(_earlyWrites),@"events":_events,@"mainRunLoopTicks":_ticks};
+  NSDictionary *report = @{@"nativePrepared":@(_nativePrepared),@"nativeOnly":@(_nativeOnly),@"bridgeAcknowledgements":@(_bridgeAcknowledgements),@"lateWrites":@(_lateWrites),@"earlyWrites":@(_earlyWrites),@"events":_events,@"mainRunLoopTicks":_ticks};
   NSData *data = [NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted error:nil];
   NSURL *directory = [[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
-  [data writeToURL:[directory URLByAppendingPathComponent:_nativePrepared?@"probe-playback-exit-native.json":@"probe-playback-exit-late.json"] atomically:YES];
+  NSString *filename = _nativeOnly ? @"probe-playback-exit-native-only.json" : _nativePrepared ? @"probe-playback-exit-native.json" : @"probe-playback-exit-late.json";
+  [data writeToURL:[directory URLByAppendingPathComponent:filename] atomically:YES];
 }
 /* PREPARATION_METHOD */
 /* VISIBILITY_METHOD */
@@ -80,8 +84,11 @@
   // Model the React onTabSelected -> page render -> bottomAccessoryHidden prop
   // round trip. Both modes receive the same acknowledgement; the prepared mode
   // must already have applied the accessory inside UIKit's selection transaction.
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.12*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+  // Independent experiment: native-only does not schedule, execute or await
+  // the simulated JS acknowledgement. Selection/accessory work is unchanged.
+  if (!_nativeOnly) dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.12*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
     if (generation!=self->_generation) return;
+    ++self->_bridgeAcknowledgements;
     self->_phase = @"bridge-acknowledgement";self->_bottomAccessoryHidden = target==0;
     [self applyBottomAccessoryVisibility];[self report:@"bridge-acknowledged"];
   });
