@@ -18,9 +18,10 @@ import sharedRenderProfile from "../ios-experiments/active.json";
 import { isPresetSelected } from "./ios-ui-model";
 import { PLAYBACK_MODES, PLAYBACK_MODE_LABELS } from "../../web/src/playbackOrder";
 import { DIFFUSE_FIELD_DESCRIPTION, DIFFUSE_FIELD_DETAIL, DIFFUSE_FIELD_LABEL, withDiffuseFieldTuning } from "./listening-profile";
+import { IOS_SETTINGS_TABS, type IOSSettingsTabId } from "./settings-tabs";
 
 const hasView = (name: string) => !!(globalThis as any).expo?.getViewConfig?.("ExpoUI", name);
-export const hasNativeIOSSettings = !!swiftUI && ["HostView", "FormView", "SectionView", "ToggleView", "PickerView", "TextView", "Button", "HStackView", "VStackView"].every(hasView);
+export const hasNativeIOSSettings = !!swiftUI && ["HostView", "FormView", "SectionView", "ToggleView", "PickerView", "TextView", "Button", "HStackView", "VStackView", "TabView", "Tab"].every(hasView);
 
 // Use the same UIKit settings stack in Expo Go and the standalone app.
 // The transition stack hides its own bar; native pages own their headers.
@@ -174,6 +175,24 @@ function IOSSettingsCompatibilityPage({ player, theme, onClose }: {
 
 function NativeSettingsForm({ player: p, onClose }: { player: PlayerProps; onClose(): void }) {
   const appTheme = useAppTheme();
+  if (!swiftUI) return null;
+  const { TabView } = swiftUI;
+  const { background, tabViewStyle, tint } = require("@expo/ui/swift-ui/modifiers") as typeof import("@expo/ui/swift-ui/modifiers");
+  return <TabView defaultSelection="device" modifiers={[
+    tabViewStyle({ type: "automatic" }),
+    tint(appTheme.accent),
+    background(PlatformColor("systemGroupedBackground"), { ignoresSafeAreaEdges: "all" }),
+  ]}>
+    {IOS_SETTINGS_TABS.map(tab => <TabView.Tab key={tab.id} value={tab.id} label={tab.label} systemImage={tab.symbol}>
+      <NativeSettingsPage category={tab.id} player={p} onClose={onClose} />
+    </TabView.Tab>)}
+  </TabView>;
+}
+
+function NativeSettingsPage({ player: p, onClose, category }: {
+  player: PlayerProps; onClose(): void; category: IOSSettingsTabId;
+}) {
+  const appTheme = useAppTheme();
   const navigationPreferences = useNavigationPreferences();
   const display = sceneDisplayCapabilities();
   const { width } = useWindowDimensions();
@@ -195,7 +214,8 @@ function NativeSettingsForm({ player: p, onClose }: { player: PlayerProps; onClo
     // The native navigation bar owns the scroll-edge appearance in both orientations.
     background(PlatformColor("systemGroupedBackground"), { ignoresSafeAreaEdges: "all" }),
   ]}>
-    <IOSOutputDeviceSettings />
+    {category === "device" && <><IOSOutputDeviceSettings /></>}
+    {category === "playback" && <>
     <Section title="播放操作">
       <HStack spacing={12}>
         <Button label="重新播放" systemImage="arrow.counterclockwise" onPress={() => { onClose(); p.play(); }} modifiers={[buttonStyle("borderless"), frame({ maxWidth: width, minHeight: 44 }), disabled(p.busy || !p.selectedUri)]} />
@@ -216,6 +236,8 @@ function NativeSettingsForm({ player: p, onClose }: { player: PlayerProps; onClo
         {PLAYBACK_MODES.map(mode => <Text key={mode} modifiers={[tag(mode)]}>{PLAYBACK_MODE_LABELS[mode]}</Text>)}
       </Picker>
     </Section>
+    </>}
+    {category === "sound" && <>
     <Section title="杜比全景声" footer={<Text>{JOC_SPARSE_DESCRIPTION}</Text>}>
       <Toggle label={JOC_SPARSE_LABEL} isOn={p.jocSparsePredictorRestart} onIsOnChange={p.setJocSparsePredictorRestart} modifiers={[tint(appTheme.accent), disabled(p.busy||p.authoredPlayback===true)]} />
     </Section>
@@ -243,6 +265,8 @@ function NativeSettingsForm({ player: p, onClose }: { player: PlayerProps; onClo
         {[0, -3, -6, -9, -12].map(db => <Text key={db} modifiers={[tag(String(db))]}>{`${db} dB${db === -6 ? " · 默认" : ""}`}</Text>)}
       </Picker>
     </Section>}
+    </>}
+    {category === "interface" && <>
     {Platform.OS === "ios" && !Platform.isPad && <Section title="界面布局" footer={<Text>竖屏使用平板布局，横屏只改为模糊背景，封面保持原样；关闭恢复原有样式。</Text>}>
       <Toggle label="平板风格界面" isOn={navigationPreferences.tabletPortraitLayout} onIsOnChange={navigationPreferences.setTabletPortraitLayout} />
     </Section>}
@@ -263,6 +287,8 @@ function NativeSettingsForm({ player: p, onClose }: { player: PlayerProps; onClo
     <Section title="主题色">
       <Picker label="角色代表色" selection={appTheme.id} onSelectionChange={(value: string) => { if (validTheme(value)) appTheme.setTheme(value); }} modifiers={[pickerStyle("menu")]}>{CHARACTER_THEMES.map(t => <Text key={t.id} modifiers={[tag(t.id)]}>{t.name}</Text>)}</Picker>
     </Section>
+    </>}
+    {category === "system" && <>
     <Section title="应用与输出">
       <Text>外观 · 跟随系统</Text>
       <Text>{"音频输出：" + (p.playing ? p.renderingStatus : "等待播放")}</Text>
@@ -270,6 +296,7 @@ function NativeSettingsForm({ player: p, onClose }: { player: PlayerProps; onClo
       <Button label="关于 SDA" systemImage="info.circle" onPress={() => Alert.alert("SDA", "Spatial Decoder Atelier\n本机空间音频播放器")} />
     </Section>
     <RemoteDiagnosticsSettings />
+    </>}
   </Form>;
 }
 

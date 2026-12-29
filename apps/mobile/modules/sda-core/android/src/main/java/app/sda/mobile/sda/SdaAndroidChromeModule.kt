@@ -32,6 +32,9 @@ import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.outlined.Chat
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Settings
@@ -84,6 +87,21 @@ import expo.modules.kotlin.views.ExpoView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+private data class ChromeTabItem(val id: String, val label: String, val symbol: String)
+
+private fun parseChromeTabItems(raw: String): List<ChromeTabItem> = runCatching {
+    val array = JSONArray(raw)
+    val items = mutableListOf<ChromeTabItem>()
+    for (index in 0 until minOf(array.length(), 5)) {
+        val entry = array.optJSONObject(index) ?: continue
+        val id = entry.optString("id").trim()
+        val label = entry.optString("label").trim()
+        val symbol = entry.optString("symbol").trim()
+        if (id.isNotEmpty() && label.isNotEmpty()) items += ChromeTabItem(id, label, symbol)
+    }
+    items
+}.getOrDefault(emptyList())
+
 class SdaAndroidChromeModule : Module() {
     override fun definition() = ModuleDefinition {
         Name("SdaAndroidChrome")
@@ -99,14 +117,15 @@ class SdaAndroidChromeModule : Module() {
         }
         View(SdaAndroidChromeView::class) {
             Events("onSelect", "onExpand", "onPlayback", "onToggle", "onSpatialSelect", "onThemeSelect", "onThemeDismiss")
-            Prop("presentation") { view: SdaAndroidChromeView, value: String -> view.presentation = if (value in listOf("bottom", "rail", "mini", "header", "toggle", "button", "theme-anchor")) value else "bottom" }
+            Prop("presentation") { view: SdaAndroidChromeView, value: String -> view.presentation = if (value in listOf("bottom", "rail", "mini", "header", "toggle", "button", "theme-anchor", "category-tabs")) value else "bottom" }
             Prop("preserveAccentColor") { view: SdaAndroidChromeView, value: Boolean -> view.preserveAccentColor = value }
             Prop("tabBarWidth") { view: SdaAndroidChromeView, value: Float -> view.tabBarWidth = if (value.isFinite()) value.coerceIn(160f, 480f) else 264f }
+            Prop("tabItems") { view: SdaAndroidChromeView, value: String -> view.tabItems = value }
             Prop("topInset") { view: SdaAndroidChromeView, value: Float -> view.topInset = value.coerceAtLeast(0f) }
             Prop("checked") { view: SdaAndroidChromeView, value: Boolean -> view.checked = value }
             Prop("blurred") { view: SdaAndroidChromeView, value: Boolean -> view.blurred = value }
             Prop("headerAction") { view: SdaAndroidChromeView, value: Boolean -> view.headerAction = value }
-            Prop("selected") { view: SdaAndroidChromeView, value: Int -> view.selected = value.coerceIn(0, 2) }
+            Prop("selected") { view: SdaAndroidChromeView, value: Int -> view.selected = value.coerceIn(0, 4) }
             Prop("accentColorValue") { view: SdaAndroidChromeView, value: String -> view.accentColor = runCatching { Color(android.graphics.Color.parseColor(value)) }.getOrDefault(Color(0xFF7799CC)) }
             Prop("glassDark") { view: SdaAndroidChromeView, value: Boolean? -> view.glassDark = value }
             Prop("dark") { view: SdaAndroidChromeView, value: Boolean -> view.dark = value }
@@ -159,6 +178,8 @@ class SdaAndroidChromeView(context: Context, appContext: AppContext) : ExpoView(
     var headerAction by mutableStateOf(true)
     var presentation by mutableStateOf("bottom")
     var selected by mutableIntStateOf(0)
+    private val safeSelected get() = selected.coerceIn(0, if (presentation == "category-tabs") 4 else 2)
+    var tabItems by mutableStateOf("[]")
     var accentColor by mutableStateOf(Color(0xFF7799CC))
     var dark by mutableStateOf(false)
     var glassDark by mutableStateOf<Boolean?>(null)
@@ -400,7 +421,7 @@ class SdaAndroidChromeView(context: Context, appContext: AppContext) : ExpoView(
         val muted = if (dark) Color(0xFFA0A0A8) else Color(0xFF74747C)
         val accent = accentColor
         val navigationSurface = liquidGlassSurfaceColor(glassDark ?: dark)
-        val showMini = hasTrack && selected != 0 && presentation != "rail"
+        val showMini = hasTrack && safeSelected != 0 && presentation != "rail"
         val cover by produceState<ImageBitmap?>(null, coverUri) {
             value = null
             if (coverUri.isNotBlank()) {
@@ -520,18 +541,59 @@ class SdaAndroidChromeView(context: Context, appContext: AppContext) : ExpoView(
             }
             return
         }
+        if (presentation == "category-tabs") {
+            val items = remember(tabItems) { parseChromeTabItems(tabItems) }
+            if (items.isEmpty()) return
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            val tabsLeft = ((width - with(density) { tabBarWidth.dp.toPx() }) / 2f).coerceAtLeast(0f)
+            val tabsBackdrop = backgroundAt(with(density) { 8.dp.toPx() }, left = tabsLeft)
+            val tabLabelSize = with(density) { 10.dp.toSp() }
+            val tabLabelLineHeight = with(density) { 12.dp.toSp() }
+            val currentSelected = safeSelected.coerceIn(0, items.lastIndex)
+            val selection = remember { { safeSelected } }
+            val icons = items.map { item ->
+                when (item.symbol) {
+                    "speaker.fill" -> Icons.Default.Headphones
+                    "play.fill" -> Icons.Default.PlayCircle
+                    "speaker.wave.2.fill" -> Icons.Default.GraphicEq
+                    "list.bullet" -> Icons.Default.Palette
+                    "gearshape" -> Icons.Default.Settings
+                    else -> Icons.Default.MusicNote
+                }
+            }
+            Column(Modifier.fillMaxSize().padding(top = 8.dp, bottom = 10.dp)) {
+                LiquidBottomTabs(selectedTabIndex = selection, onTabSelected = { index ->
+                    val safeIndex = index.coerceIn(0, items.lastIndex)
+                    if (safeIndex != currentSelected) onSelect(mapOf("index" to safeIndex))
+                }, backdrop = tabsBackdrop, tabsCount = items.size, dark = dark, accentColor = accent, height = 56.dp,
+                    preserveAccentColor = preserveAccentColor,
+                    modifier = Modifier.align(Alignment.CenterHorizontally).widthIn(max = tabBarWidth.dp).fillMaxWidth().height(56.dp)
+                        .drawWithContent { backgroundRevision; drawContent() }) {
+                    items.forEachIndexed { index, item ->
+                        LiquidBottomTab(onClick = { if (currentSelected != index) onSelect(mapOf("index" to index)) },
+                            modifier = Modifier.semantics { this.selected = currentSelected == index }) {
+                            Icon(icons[index], null, Modifier.size(23.dp), tint = if (currentSelected == index) accent else ink)
+                            Text(item.label, fontSize = tabLabelSize, lineHeight = tabLabelLineHeight, fontWeight = FontWeight.Medium,
+                                style = androidx.compose.ui.text.TextStyle(platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false)),
+                                color = if (currentSelected == index) accent else ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+            return
+        }
         if (presentation == "rail") {
-            val selection = remember { { selected } }
+            val selection = remember { { safeSelected } }
             LiquidSideTabs(selectedTabIndex = selection, onTabSelected = { index ->
-                if (index != selected) onSelect(mapOf("index" to index))
+                if (index != safeSelected) onSelect(mapOf("index" to index))
             }, backdrop = backgroundAt(0f), tabsCount = 3, dark = dark, accentColor = accent, preserveAccentColor = preserveAccentColor,
                 modifier = Modifier.fillMaxSize().drawWithContent { backgroundRevision; drawContent() }) {
                 val labels = listOf("播放", "资料库", "空间")
                 val icons = listOf(Icons.Default.PlayCircle, Icons.Default.LibraryMusic, Icons.Default.ViewInAr)
                 labels.forEachIndexed { index, label ->
-                    LiquidSideTab(onClick = { if (selected != index) onSelect(mapOf("index" to index)) },
-                        modifier = Modifier.semantics { this.selected = this@SdaAndroidChromeView.selected == index }) {
-                        Icon(icons[index], label, Modifier.size(23.dp), tint = if (selected == index) accent else ink)
+                    LiquidSideTab(onClick = { if (safeSelected != index) onSelect(mapOf("index" to index)) },
+                        modifier = Modifier.semantics { this.selected = this@SdaAndroidChromeView.safeSelected == index }) {
+                        Icon(icons[index], label, Modifier.size(23.dp), tint = if (safeSelected == index) accent else ink)
                     }
                 }
             }
@@ -567,20 +629,20 @@ class SdaAndroidChromeView(context: Context, appContext: AppContext) : ExpoView(
             // an sp size again; body text keeps the user's system scaling.
             val tabLabelSize = with(androidx.compose.ui.platform.LocalDensity.current) { 10.dp.toSp() }
             val tabLabelLineHeight = with(androidx.compose.ui.platform.LocalDensity.current) { 12.dp.toSp() }
-            val selection = remember { { selected } }
+            val selection = remember { { safeSelected } }
             LiquidBottomTabs(selectedTabIndex = selection, onTabSelected = { index ->
-                if (index != selected) onSelect(mapOf("index" to index))
+                if (index != safeSelected) onSelect(mapOf("index" to index))
             }, backdrop = tabsBackdrop, tabsCount = 3, dark = dark, accentColor = accent, height = 56.dp, preserveAccentColor = preserveAccentColor,
                 modifier = Modifier.align(Alignment.CenterHorizontally).widthIn(max = tabBarWidth.dp).fillMaxWidth().height(56.dp).drawWithContent { backgroundRevision; drawContent() }) {
                     val labels = listOf("播放", "资料库", "空间")
                     val icons = listOf(Icons.Default.PlayCircle, Icons.Default.LibraryMusic, Icons.Default.ViewInAr)
-                    val currentSelected = selected
+                    val currentSelected = safeSelected
                     labels.forEachIndexed { index, label ->
                         LiquidBottomTab(onClick = { if (currentSelected != index) onSelect(mapOf("index" to index)) }, modifier = Modifier.semantics { this.selected = currentSelected == index }) {
-                            Icon(icons[index], null, Modifier.size(23.dp), tint = if (selected == index) accent else ink)
+                            Icon(icons[index], null, Modifier.size(23.dp), tint = if (currentSelected == index) accent else ink)
                             Text(label, fontSize = tabLabelSize, lineHeight = tabLabelLineHeight, fontWeight = FontWeight.Medium,
                                 style = androidx.compose.ui.text.TextStyle(platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false)),
-                                color = if (selected == index) accent else ink, maxLines = 1)
+                                color = if (currentSelected == index) accent else ink, maxLines = 1)
                         }
                     }
             }

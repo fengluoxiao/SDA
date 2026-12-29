@@ -2,15 +2,17 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { androidMaterialTheme } from "./android-material-theme";
 import { useAppTheme } from "./app-theme";
 import React from "react";
-import { Platform, type NativeSyntheticEvent, type StyleProp, type ViewStyle } from "react-native";
+import { Platform, Pressable, StyleSheet, Text, View, type NativeSyntheticEvent, type StyleProp, type ViewStyle } from "react-native";
 import { requireNativeView } from "expo";
 import type { PlayerProps } from "./RemotePlayer";
 import { ANDROID_BOTTOM_TAB_WIDTH, androidChromeState, androidHeaderLayout, isAndroidTabIndex } from "./android-chrome-model";
+import { AndroidSymbol } from "./AndroidSymbol";
 
 interface ChromeProps {
   preserveAccentColor?: boolean; tabBarWidth?: number; selected?: number; dark: boolean; title?: string; artist?: string; coverUri?: string;
   accentColorValue?: string; hasTrack?: boolean; playing?: boolean; busy?: boolean; backgroundColorValue?: string;
-  presentation?: "bottom" | "rail" | "mini" | "header" | "toggle" | "button";
+  presentation?: "bottom" | "rail" | "mini" | "header" | "toggle" | "button" | "category-tabs";
+  tabItems?: string;
   topInset?: number; checked?: boolean; blurred?: boolean; headerAction?: boolean; backButton?: boolean;
   style: StyleProp<ViewStyle>;
   onSelect?(event: NativeSyntheticEvent<{ index: number }>): void;
@@ -22,6 +24,16 @@ const NativeChrome = Platform.OS === "android" && (globalThis as any).expo?.modu
   ? (requireNativeView as unknown as <P>(name: string) => React.ComponentType<P>)<ChromeProps>("SdaAndroidChrome")
   : null;
 export const hasAndroidChrome = NativeChrome !== null;
+
+export const ANDROID_SETTINGS_TABS = [
+  { id: "device", label: "设备", symbol: "speaker.fill" },
+  { id: "playback", label: "播放", symbol: "play.fill" },
+  { id: "sound", label: "声音", symbol: "speaker.wave.2.fill" },
+  { id: "interface", label: "界面", symbol: "list.bullet" },
+  { id: "system", label: "系统", symbol: "gearshape" },
+] as const;
+export type AndroidSettingsTabId = (typeof ANDROID_SETTINGS_TABS)[number]["id"];
+export const ANDROID_SETTINGS_TAB_BAR_HEIGHT = 74;
 
 export function AndroidChrome({ player, selected, onSelect, dark, backgroundColor, presentation = "bottom" }: {
   player: PlayerProps; selected: number; onSelect(index: number): void; dark: boolean; backgroundColor: string; presentation?: "bottom" | "mini";
@@ -42,6 +54,37 @@ export function AndroidChrome({ player, selected, onSelect, dark, backgroundColo
     backgroundColorValue={backgroundColor} style={{ width: "100%", height: presentation === "mini" ? 48 : state.height, ...(compact ? { maxWidth: ANDROID_BOTTOM_TAB_WIDTH, alignSelf: "center" as const } : {}) }}
     onSelect={event => { if (isAndroidTabIndex(event.nativeEvent.index)) onSelect(event.nativeEvent.index); }} onExpand={() => onSelect(0)}
     onPlayback={() => player.playing ? player.togglePause() : player.play()} />;
+}
+
+export function AndroidSettingsTabs({ selected, onSelect, dark, accent, backgroundColor }: {
+  selected: number; onSelect(index: number): void; dark: boolean; accent: string; backgroundColor: string;
+}) {
+  const { id } = useAppTheme();
+  const palette = androidMaterialTheme(id, dark);
+  const safeSelected = Number.isInteger(selected) ? Math.min(Math.max(selected, 0), ANDROID_SETTINGS_TABS.length - 1) : 0;
+  const choose = (index: number) => {
+    if (index >= 0 && index < ANDROID_SETTINGS_TABS.length && index !== safeSelected) onSelect(index);
+  };
+  if (NativeChrome) return <NativeChrome presentation="category-tabs" tabItems={JSON.stringify(ANDROID_SETTINGS_TABS)} selected={safeSelected}
+    dark={dark} accentColorValue={accent} backgroundColorValue={backgroundColor}
+    style={{ width: "100%", height: ANDROID_SETTINGS_TAB_BAR_HEIGHT, maxWidth: ANDROID_BOTTOM_TAB_WIDTH, alignSelf: "center" }}
+    onSelect={event => {
+      const index = event.nativeEvent?.index;
+      if (Number.isInteger(index) && index >= 0 && index < ANDROID_SETTINGS_TABS.length) choose(index);
+    }} />;
+  return <View style={s.settingsTabBar}>
+    <View style={[s.settingsTabs, { backgroundColor: palette.panel, borderColor: palette.line }]}>
+      {ANDROID_SETTINGS_TABS.map((tab, index) => {
+        const active = index === safeSelected;
+        return <Pressable key={tab.id} accessibilityRole="tab" accessibilityLabel={tab.label} accessibilityState={{ selected: active }}
+          onPress={() => choose(index)} android_ripple={{ color: dark ? "#ffffff18" : "#7799CC18" }}
+          style={[s.settingsTab, active && { backgroundColor: palette.container }]}>
+          <AndroidSymbol name={tab.symbol} size={22} color={active ? accent : palette.ink} />
+          <Text numberOfLines={1} style={[s.settingsTabLabel, { color: active ? accent : palette.ink }]}>{tab.label}</Text>
+        </Pressable>;
+      })}
+    </View>
+  </View>;
 }
 
 // A real vertical Compose layout: upright icons, vertical hit targets and the
@@ -79,3 +122,10 @@ export function AndroidGlassAction({ title, onPress, dark, accent }: {
   return NativeChrome ? <NativeChrome presentation="button" title={title} onExpand={onPress} dark={dark}
     accentColorValue={accent} style={{ width: 76, height: 44 }} /> : null;
 }
+
+const s = StyleSheet.create({
+  settingsTabBar: { width: "100%", height: ANDROID_SETTINGS_TAB_BAR_HEIGHT, maxWidth: ANDROID_BOTTOM_TAB_WIDTH, alignSelf: "center", paddingTop: 8, paddingBottom: 10 },
+  settingsTabs: { flex: 1, flexDirection: "row", padding: 4, borderWidth: StyleSheet.hairlineWidth, borderRadius: 28, overflow: "hidden" },
+  settingsTab: { flex: 1, minWidth: 0, borderRadius: 24, alignItems: "center", justifyContent: "center", gap: 2 },
+  settingsTabLabel: { fontSize: 10, lineHeight: 12, fontWeight: "500" },
+});

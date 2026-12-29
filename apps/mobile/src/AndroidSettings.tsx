@@ -4,14 +4,17 @@ import { showListeningCalibration } from "./listening-calibration";
 import { sceneDisplayCapabilities } from "./scene-display";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { androidHeaderLayout } from "./android-chrome-model";
-import { AndroidGlassToggle, AndroidPageHeader, hasAndroidChrome } from "./AndroidChrome";
+import {
+  ANDROID_SETTINGS_TABS, ANDROID_SETTINGS_TAB_BAR_HEIGHT, AndroidGlassToggle, AndroidPageHeader,
+  AndroidSettingsTabs, hasAndroidChrome, type AndroidSettingsTabId,
+} from "./AndroidChrome";
 import { useNavigationPreferences } from "./navigation-preferences";
 import { supportsEmbeddedMotionArtwork } from "./motion-artwork-capability";
 import renderExperiment from "../ios-experiments/active.json";
 import { androidMaterialTheme } from "./android-material-theme";
 import { CHARACTER_THEMES, useAppTheme } from "./app-theme";
 import React from "react";
-import { Alert, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
+import { Alert, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View, type ScrollViewInstance } from "react-native";
 import type { PlayerProps } from "./RemotePlayer";
 import { AndroidSymbol } from "./AndroidSymbol";
 import { AndroidThemeMenu } from "./AndroidThemeMenu";
@@ -54,6 +57,8 @@ export function AndroidSettings({ player: p, dark, onClose, phoneLayoutOptions =
     } catch (error) { Alert.alert("远程诊断", error instanceof Error ? error.message : String(error)); }
   };
   const [scrolled, setScrolled] = React.useState(false);
+  const [activeTab, setActiveTab] = React.useState<AndroidSettingsTabId>("device");
+  const scrollRef = React.useRef<ScrollViewInstance>(null);
   const [selection, setSelection] = React.useState<null | { title: string; options: { id: string; label: string }[]; selected: string; choose(id: string): void }>(null);
   const c = androidMaterialTheme(appTheme.id, dark);
   const preset = renderingPresets.find(profile => isPresetSelected(p, profile));
@@ -90,12 +95,24 @@ export function AndroidSettings({ player: p, dark, onClose, phoneLayoutOptions =
     <AndroidSymbol name={symbol} size={19} color={destructive ? c.error : c.onContainer} />
     <Text style={{ color: destructive ? c.error : c.onContainer, fontSize: 14, fontWeight: "500" }}>{label}</Text>
   </Pressable>;
+  const category = (id: AndroidSettingsTabId, children: React.ReactNode) => <View style={{ display: activeTab === id ? "flex" : "none" }}>{children}</View>;
+  const selectTab = (index: number) => {
+    const tab = ANDROID_SETTINGS_TABS[index];
+    if (tab && tab.id !== activeTab) setActiveTab(tab.id);
+  };
+  React.useEffect(() => {
+    scrollRef.current?.scrollTo({ y: 0, animated: false });
+    setScrolled(false);
+  }, [activeTab]);
   return <View style={[StyleSheet.absoluteFill, { backgroundColor: c.bg }]} accessibilityViewIsModal>
     {!hasAndroidChrome && <View style={[s.header, { backgroundColor: c.bg }]}>
       <View style={s.back}><AndroidGlassSettingsButton back onPress={onClose} /></View>
       <Text accessibilityRole="header" style={[s.headerTitle, { color: c.ink }]}>设置</Text>
     </View>}
-    <ScrollView showsVerticalScrollIndicator scrollEventThrottle={32} onScroll={event => setScrolled(event.nativeEvent.contentOffset.y > 1)} contentContainerStyle={[s.content, hasAndroidChrome && { paddingTop: header.height, paddingBottom: 32 + insets.bottom }]} scrollIndicatorInsets={{ top: hasAndroidChrome ? header.height : 0, bottom: insets.bottom }}>
+    <ScrollView ref={scrollRef} showsVerticalScrollIndicator scrollEventThrottle={32} onScroll={event => setScrolled(event.nativeEvent.contentOffset.y > 1)}
+      contentContainerStyle={[s.content, hasAndroidChrome && { paddingTop: header.height }, { paddingBottom: 32 + insets.bottom + ANDROID_SETTINGS_TAB_BAR_HEIGHT }]}
+      scrollIndicatorInsets={{ top: hasAndroidChrome ? header.height : 0, bottom: insets.bottom + ANDROID_SETTINGS_TAB_BAR_HEIGHT }}>
+      {category("device", <>
       {section("当前输出设备", <>
         <View style={s.row}><View style={s.copy}>{text(headphone.state?.route.name || "等待原生耳机配置模块", false, s.title)}
           {text(`${headphone.state?.route.uid.startsWith("session:") ? "会话标识" : "设备 ID"}：${headphone.state?.route.uid || "暂无"}`, true, s.subtitle)}</View></View>
@@ -128,6 +145,8 @@ export function AndroidSettings({ player: p, dark, onClose, phoneLayoutOptions =
           <View style={s.row}>{text(headphoneDebug.state.connected ? "已连接 · 手机参数只读" : "等待电脑连接", true, s.subtitle)}</View>
         </>}
       </>, "电脑按手机 IP 连接；复制连接信息，在电脑耳机适配页粘贴并在手机允许。电脑编辑，手机只读试听。未写入的预览在断线、换耳机或进入后台时恢复正式配置。")}
+      </>)}
+      {category("playback", <>
       {section("播放操作", <View style={s.actions}>
         {action("重新播放", "arrow.counterclockwise", p.play, p.busy || !p.selectedUri)}
         {action("停止播放", "stop.fill", p.stop, p.busy || !p.playing, true)}
@@ -140,6 +159,8 @@ export function AndroidSettings({ player: p, dark, onClose, phoneLayoutOptions =
         {menu("播放模式", PLAYBACK_MODE_LABELS[p.playbackMode], PLAYBACK_MODES.map(id => ({ id, label: PLAYBACK_MODE_LABELS[id] })), p.playbackMode,
           id => { if (PLAYBACK_MODES.includes(id as typeof p.playbackMode)) p.setPlaybackMode(id as typeof p.playbackMode); })}
       </>, p.authoredPlayback?"当前 SDAR 由文件混音参数控制，已写入音频的处理不重复执行。":"节目参考只衰减；已识别的空间节目另含 +1.8 dB 输出校准，仍受峰值保护。Audio Vivid 在导入时完成整曲响度分析，播放、定位和重复播放使用同一参考。")}
+      </>)}
+      {category("sound", <>
       {section("声音增强", <>{menu("耳机与个人试听校准", "四步试听与前后对比", [{id:"start",label:"开始试听"}], "", () => showListeningCalibration(p), audioDisabled || !p.setListeningProfile)}{separator()}{toggle(DIFFUSE_FIELD_LABEL, p.listeningProfile?.diffuseFieldTuning === true, setDiffuseFieldTuning, audioDisabled || !p.setListeningProfile, DIFFUSE_FIELD_DETAIL)}{separator()}{toggle("空间平衡", p.authoredPlayback?false:p.spatialEnhancementEnabled, p.setSpatialEnhancement, audioDisabled)}</>,
         `根据位置与可用余量调整空间细节，分离直达声与反射、保留声源宽高，并增强环境包围感。开启头部追踪后补偿转头响应延迟；仅对 SDA 共享渲染生效，可配合音量平衡。${DIFFUSE_FIELD_DESCRIPTION}`)}
       {section("360 Reality Audio", <View style={s.row}><View style={s.copy}>{text("系统空间音频", false, s.title)}{text("Android 系统多声道输出尚未接通", true, s.subtitle)}</View></View>,
@@ -152,6 +173,8 @@ export function AndroidSettings({ player: p, dark, onClose, phoneLayoutOptions =
       {renderExperiment.spatialCues !== false && section("空间线索强度", menu("辅助空间效果", `${p.spatialCueDb} dB`, [0, -3, -6, -9, -12].map(db => ({ id: String(db), label: `${db} dB${db === -6 ? " · 默认" : ""}` })), String(p.spatialCueDb),
         id => p.setSpatialCueDb(Number(id)), p.spatialCueBusy || p.busy),
         "仅调节额外空间线索，不改变主音量或干声增益。播放中平滑切换，已缓冲的声音播放完后生效。")}
+      </>)}
+      {category("interface", <>
       {phoneLayoutOptions && section("界面布局", toggle("平板风格界面", navigation.tabletPortraitLayout, navigation.setTabletPortraitLayout, false), "竖屏使用平板布局，横屏只改为模糊背景，封面保持原样；关闭恢复原有样式。")}
       {section("导航栏", <>
         {toggle("横屏侧边导航栏", navigation.landscapeSideTabs, navigation.setLandscapeSideTabs, false)}
@@ -161,6 +184,8 @@ export function AndroidSettings({ player: p, dark, onClose, phoneLayoutOptions =
       </>, "横屏时将导航栏放在侧边；默认在右边，竖屏仍使用底部导航栏。")}
       {section("空间视图", <>{toggle("炫彩风格", navigation.immersiveSpace, navigation.setImmersiveSpace, false)}{toggle("纸盒 VR", navigation.cardboard.enabled, enabled => navigation.setCardboard({ ...navigation.cardboard, enabled }), false, "空间全屏时横屏双眼显示，支持回中和镜片校准")}{toggle("显示声道音箱", navigation.showChannelSpeakers, navigation.setShowChannelSpeakers, false, "显示原有音箱模型，帮助辨认声道方位")}{toggle("120fps 空间视图", display.supports120 && navigation.space120Fps, navigation.setSpace120Fps, !display.supports120, display.supports120 ? "支持的设备可请求 120Hz，实际刷新率由系统决定" : "此设备或当前版本仅支持 60fps 空间视图")}</>, "在空间标签页使用 柔光背景与彩色声源标记；保留旋转、缩放和对象显示操作。") }
       {section("主题色", <AndroidThemeMenu dark={dark} onFallbackOpen={() => setSelection({ title: "主题色", options: CHARACTER_THEMES.map(item => ({ id: item.id, label: item.name })), selected: appTheme.id, choose: id => { const theme = CHARACTER_THEMES.find(item => item.id === id); if (theme) appTheme.setTheme(theme.id); } })} />)}
+      </>)}
+      {category("system", <>
       {section("应用与输出", <>
         <View style={s.row}>{text("外观 · 跟随系统", false, s.title)}</View>{separator()}
         <View style={s.row}><View style={s.copy}>{text("音频输出：" + (p.playing ? p.renderingStatus : "等待播放"), false, s.output)}{text("48 kHz · 浮点 PCM · 双声道", true, s.subtitle)}</View></View>{separator()}
@@ -175,7 +200,12 @@ export function AndroidSettings({ player: p, dark, onClose, phoneLayoutOptions =
           {diagnosticsEnabled && !!diagnosticsAddresses && text("本机地址：" + diagnosticsAddresses, true, s.subtitle)}
         </View></View>
       </>, "开启后，通过手机的 Tailscale 或局域网 IP 访问 8765 端口的 /diagnostics。仅提供播放状态、姿态与性能数据，不含音频、歌名或文件路径；每次启动默认关闭。")}
+      </>)}
     </ScrollView>
+    <View pointerEvents="box-none" style={[s.tabDock, { bottom: insets.bottom }]}>
+      <AndroidSettingsTabs selected={ANDROID_SETTINGS_TABS.findIndex(tab => tab.id === activeTab)} onSelect={selectTab}
+        dark={dark} accent={c.primary} backgroundColor={c.bg} />
+    </View>
     {hasAndroidChrome && <AndroidPageHeader title="设置" dark={dark} backgroundColor={c.bg} scrolled={scrolled} onAction={onClose} back style={{ position: "absolute", top: 0 }} />}
     <Modal transparent statusBarTranslucent navigationBarTranslucent visible={selection !== null} animationType="fade" onRequestClose={() => setSelection(null)}>
       <View style={s.scrim}>
@@ -204,6 +234,7 @@ const s = StyleSheet.create({
   value: { flexShrink: 1, flexDirection: "row", alignItems: "center", gap: 5 }, valueText: { fontSize: 16, lineHeight: 22, flexShrink: 1 },
   actions: { flexDirection: "row", gap: 12, paddingHorizontal: 24 }, action: { flex: 1, minHeight: 48, borderRadius: 24, borderWidth: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8 },
   output: { fontSize: 16, lineHeight: 22 }, about: { flexDirection: "row", alignItems: "center", gap: 8 },
+  tabDock: { position: "absolute", left: 0, right: 0, paddingHorizontal: 16, zIndex: 2 },
   scrim: { flex: 1, justifyContent: "center", paddingHorizontal: 28, backgroundColor: "rgba(0,0,0,.32)" }, dialog: { borderRadius: 28, maxHeight: "70%", overflow: "hidden" },
   radio: { width: 20, height: 20, borderRadius: 10, borderWidth: 2, alignItems: "center", justifyContent: "center" }, radioDot: { width: 10, height: 10, borderRadius: 5 },
   cancel: { minHeight: 48, alignSelf: "flex-end", justifyContent: "center", paddingHorizontal: 24, marginBottom: 8 },

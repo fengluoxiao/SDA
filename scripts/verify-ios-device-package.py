@@ -182,7 +182,7 @@ for name in ("MotionArtworkBackdrop.swift", "MotionArtworkMask.swift", "SdaMotio
     relative = "apps/mobile/modules/sda-core/ios/" + name
     assert build["sources"][relative] == hashlib.sha256((root / relative).read_bytes()).hexdigest(), relative
 
-for name in ("IOSPlayer.tsx", "IOSNativeSettings.tsx", "AndroidSettings.tsx", "navigation-preferences.tsx", "SideNavigationDock.tsx", "motion-artwork-header.ts", "PortraitLyricsPager.tsx", "LyricsDisplayControls.tsx", "lyric-karaoke.ts", "AndroidSymbol.tsx", "AndroidGlassSettingsButton.tsx", "use-drag-slider.ts", "use-progress-scrubber.ts", "PlayerVolumeSlider.tsx"):
+for name in ("IOSPlayer.tsx", "IOSNativeSettings.tsx", "settings-tabs.ts", "AndroidSettings.tsx", "AndroidChrome.tsx", "navigation-preferences.tsx", "SideNavigationDock.tsx", "motion-artwork-header.ts", "PortraitLyricsPager.tsx", "LyricsDisplayControls.tsx", "lyric-karaoke.ts", "AndroidSymbol.tsx", "AndroidGlassSettingsButton.tsx", "use-drag-slider.ts", "use-progress-scrubber.ts", "PlayerVolumeSlider.tsx"):
     relative = "apps/mobile/src/" + name
     assert build["sources"][relative] == hashlib.sha256((root / relative).read_bytes()).hexdigest(), relative
 
