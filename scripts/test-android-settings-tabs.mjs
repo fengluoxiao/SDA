@@ -32,7 +32,7 @@ assert.equal(allSectionTitles.length, Object.values(sections).flat().length, "ev
 assert.equal(new Set(allSectionTitles).size, allSectionTitles.length, "settings sections must not be duplicated across categories");
 
 for (const callback of [
-  "p.play", "p.stop", "p.setVolumeBalance", "p.setAppleLoudness", "p.setPlaybackMode",
+  "p.play", "p.stop", "p.setVolumeBalance", "p.setAppleLoudness",
   "p.setSpatialEnhancement", "p.setAlacStereoUpmix", "p.setRenderingPreset", "p.setSpatialCueDb",
   "p.setListeningProfile", "navigation.setOnlineLyricsEnabled", "navigation.setMotionArtwork",
   "navigation.setHideMotionArtworkHeader", "navigation.setTabletPortraitLayout", "navigation.setLandscapeSideTabs",
@@ -43,6 +43,7 @@ for (const callback of [
 ]) {
   assert.ok(settings.includes(callback), `missing preserved settings callback ${callback}`);
 }
+assert.doesNotMatch(settings, /播放模式|setPlaybackMode/);
 
 assert.match(settings, /display: activeTab === id \? "flex" : "none"/);
 assert.match(settings, /paddingBottom: 32 \+ insets\.bottom \+ ANDROID_SETTINGS_TAB_BAR_HEIGHT/);

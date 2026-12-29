@@ -33,6 +33,7 @@ for (const id of categories) {
   assert.equal(body.includes("<IOSOutputDeviceSettings"), id === "device", "output device settings must only appear in device");
   assert.equal(body.includes("<RemoteDiagnosticsSettings"), id === "system", "remote diagnostics must only appear in system");
 }
+assert.doesNotMatch(source, /播放模式|setPlaybackMode/);
 
 const result = await build({
   entryPoints: ["apps/mobile/src/IOSNativeSettings.tsx"],

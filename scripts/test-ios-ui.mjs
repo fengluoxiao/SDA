@@ -45,7 +45,8 @@ assert.doesNotMatch(ui, /hasNativeIOSNavigation/);
 assert.match(settings, /IOSGlassIconButton\(\{ onPress, symbol: "gearshape", label: "更多设置" \}\)/);
 assert.match(settings, /systemName=\{symbol\} size=\{iconSize\}/);
 assert.match(settings, /<Form modifiers=\{\[[\s\S]*?tint\(appTheme.accent\)/);
-for (const callback of ['setVolumeBalance', 'setPlaybackMode', 'setSystemSpatial360RA', 'setRenderingPreset', 'setRendering']) assert.ok(settings.includes('p.' + callback));
+for (const callback of ['setVolumeBalance', 'setSystemSpatial360RA', 'setRenderingPreset', 'setRendering']) assert.ok(settings.includes('p.' + callback));
+assert.doesNotMatch(settings, /播放模式|setPlaybackMode/);
 assert.match(ui, /settings && !hasNativeIOSSettings/);
 assert.match(settings, /getViewConfig/);
 assert.match(settings, /if \(nativeScreens\)/);
@@ -366,6 +367,14 @@ console.log('Transport symbol checks passed: real double-triangle SF Symbols in 
 // Mode remains a real action in the existing player's more menu.
 assert.match(ui, /播放模式：/);
 assert.match(ui, /p.setPlaybackMode\(followingPlaybackMode\(p.playbackMode\)\)/);
+const compatibilitySettings=ui.slice(ui.indexOf('{settings && !hasNativeIOSSettings'));
+assert.doesNotMatch(compatibilitySettings, /播放模式|setPlaybackMode/);
+const remote=readFileSync('apps/mobile/src/RemotePlayer.tsx','utf8');
+const remoteSettingsStart=remote.indexOf('<Modal transparent visible={settings}');
+assert.notEqual(remoteSettingsStart,-1);
+const remoteSettings=remote.slice(remoteSettingsStart,remote.indexOf('</Modal>',remoteSettingsStart));
+assert.doesNotMatch(remoteSettings, /播放模式|setPlaybackMode/);
+assert.match(remote, /播放模式：\$\{PLAYBACK_MODE_LABELS\[p\.playbackMode\]\}/);
 assert.match(ui, /<IOSPlaybackSymbol playing=\{playing\} color=\{pc.ink\} size=\{38\}/);
 console.log('Home transport checks passed: original callbacks, more-menu mode, library queue navigation');
 

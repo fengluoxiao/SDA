@@ -6,7 +6,7 @@ import { AppThemeProvider, CHARACTER_THEMES, useAppTheme } from "./app-theme";
 import { SafeAreaProvider, SafeAreaView as InsetSafeAreaView, initialWindowMetrics } from "react-native-safe-area-context";
 import materialSchemes from "./android-material-schemes.json";
 import renderExperiment from "../ios-experiments/active.json";
-import { PLAYBACK_MODES, followingPlaybackMode, PLAYBACK_MODE_LABELS, type PlaybackMode } from "../../web/src/playbackOrder";
+import { followingPlaybackMode, PLAYBACK_MODE_LABELS, type PlaybackMode } from "../../web/src/playbackOrder";
 import renderingPresets from "../rendering-presets.json";
 import React, { useMemo, useRef, useState } from "react";
 import { Alert, Animated, Image, Modal, PanResponder, Pressable, Platform, ScrollView, StatusBar, StyleSheet, Switch, Text, View, useColorScheme, useWindowDimensions } from "react-native";
@@ -335,12 +335,6 @@ function LegacyRemotePlayer(p: PlayerProps) {
           <View style={[s.settingsCard, { backgroundColor: c.panel }]}>
             <View style={s.settingRow}><View style={s.settingCopy}>{label("音量平衡", false, s.settingTitle)}{label("节目参考只衰减，保持声部比例；指定空间格式另含 +1.8 dB 输出校准，仍受输出保护", true, s.settingDescription)}</View><Switch accessibilityLabel="音量平衡" trackColor={{ false: c.line, true: c.accent }} thumbColor="#ffffff" value={p.authoredPlayback?false:p.volumeBalanceEnabled} disabled={p.busy||p.authoredPlayback} onValueChange={p.setVolumeBalance} /></View>
             <View style={[s.settingRow,{opacity:!p.volumeBalanceEnabled||p.authoredPlayback||p.busy?0.45:1}]}><View style={s.settingCopy}>{label("对齐 Apple 响度", false, s.settingTitle)}{label("音量平衡开启时额外增加 1.5 dB", true, s.settingDescription)}</View><Switch accessibilityLabel="对齐 Apple 响度" trackColor={{ false: c.line, true: c.accent }} thumbColor="#ffffff" value={p.volumeBalanceEnabled&&!p.authoredPlayback&&p.appleLoudnessEnabled} disabled={p.busy||!p.volumeBalanceEnabled||p.authoredPlayback} onValueChange={p.setAppleLoudness} /></View>
-          </View>
-          {label("播放模式", true, s.groupTitle)}
-          <View style={[s.settingsCard, { backgroundColor: c.panel }]}>
-            {PLAYBACK_MODES.map(mode => <Pressable key={mode} accessibilityRole="radio" accessibilityLabel={PLAYBACK_MODE_LABELS[mode]} accessibilityState={{ checked: p.playbackMode === mode }} onPress={() => p.setPlaybackMode(mode)} style={s.settingRow}>
-              {label(PLAYBACK_MODE_LABELS[mode], false, s.settingTitle)}{label(p.playbackMode === mode ? "●" : "○", false, { color: c.accent, fontSize: 20 })}
-            </Pressable>)}
           </View>
           {label("声音增强", true, s.groupTitle)}
           <View style={[s.settingsCard, { backgroundColor: c.panel }]}>

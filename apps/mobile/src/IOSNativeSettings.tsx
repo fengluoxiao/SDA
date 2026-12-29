@@ -16,7 +16,6 @@ import { JOC_SPARSE_LABEL, JOC_SPARSE_DESCRIPTION } from "./joc-settings";
 import renderingPresets from "../rendering-presets.json";
 import sharedRenderProfile from "../ios-experiments/active.json";
 import { isPresetSelected } from "./ios-ui-model";
-import { PLAYBACK_MODES, PLAYBACK_MODE_LABELS } from "../../web/src/playbackOrder";
 import { DIFFUSE_FIELD_DESCRIPTION, DIFFUSE_FIELD_DETAIL, DIFFUSE_FIELD_LABEL, withDiffuseFieldTuning } from "./listening-profile";
 import { IOS_SETTINGS_TABS, type IOSSettingsTabId } from "./settings-tabs";
 
@@ -232,9 +231,6 @@ function NativeSettingsPage({ player: p, onClose, category }: {
     <Section title="播放" footer={<Text>{p.authoredPlayback?"当前 SDAR 由文件混音参数控制，已写入音频的处理不重复执行。":"节目参考只衰减；已识别的空间节目另含 +1.8 dB 输出校准，仍受峰值保护。360RA 直接使用前级衰减，无需等待响度扫描。开启“对齐 Apple 响度”时额外增加 1.5 dB。"}</Text>}>
       <Toggle label="音量平衡" isOn={p.authoredPlayback?false:p.volumeBalanceEnabled} onIsOnChange={p.setVolumeBalance} modifiers={[tint(appTheme.accent), disabled(p.busy||p.authoredPlayback===true)]} />
       <Toggle label="对齐 Apple 响度" isOn={p.volumeBalanceEnabled&&!p.authoredPlayback&&p.appleLoudnessEnabled} onIsOnChange={p.setAppleLoudness} modifiers={[tint(appTheme.accent), disabled(p.busy||!p.volumeBalanceEnabled||p.authoredPlayback===true)]} />
-      <Picker label="播放模式" selection={p.playbackMode} onSelectionChange={p.setPlaybackMode} modifiers={[pickerStyle("menu")]}>
-        {PLAYBACK_MODES.map(mode => <Text key={mode} modifiers={[tag(mode)]}>{PLAYBACK_MODE_LABELS[mode]}</Text>)}
-      </Picker>
     </Section>
     </>}
     {category === "sound" && <>
