@@ -11,7 +11,7 @@ use std::{
     io::{self, Read, Write},
     sync::{
         Arc, RwLock,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -1102,9 +1102,10 @@ pub struct RuntimeTelemetry {
     pub output_device_performance_mode: std::sync::atomic::AtomicI32,
     /// Applied renderer state, published for mobile UI/diagnostics (not requested settings).
     pub hrtf_ready: AtomicBool,
-    /// Renderer-applied diffuse-field selection, read by the control thread
-    /// before it prepares replacement spatial-cue banks.
-    pub diffuse_field_tuning: AtomicBool,
+    /// Renderer-applied diffuse-field selection (`0` off, `1` global,
+    /// `2` per-source), read as one atomic value by the control thread before
+    /// it prepares replacement spatial-cue banks.
+    pub diffuse_field_mode: AtomicU8,
     pub direct_object_hrtf: AtomicBool,
     pub directional_hrtf: AtomicBool,
     pub near_field_enabled: AtomicBool,
@@ -1315,10 +1316,16 @@ impl RuntimeTelemetry {
         );
         self.hrtf_ready
             .store(engine.active_hrtf_set.is_some(), Ordering::Release);
-        self.diffuse_field_tuning.store(
-            engine.listening.settings().diffuse_field_tuning,
-            Ordering::Release,
-        );
+        let listening = engine.listening.settings();
+        let diffuse_field_mode = if !listening.diffuse_field_tuning {
+            0
+        } else if listening.per_source_diffuse_field {
+            2
+        } else {
+            1
+        };
+        self.diffuse_field_mode
+            .store(diffuse_field_mode, Ordering::Release);
         self.direct_object_hrtf
             .store(engine.direct_objects, Ordering::Release);
         self.directional_hrtf
@@ -2068,15 +2075,22 @@ impl Engine {
         self.active_hrtf_set = Some(set);
     }
 
-    fn set_hrtf_diffuse_field(&mut self, enabled: bool) -> Result<bool, String> {
+    fn set_hrtf_diffuse_field_mode(
+        &mut self,
+        enabled: bool,
+        per_source: bool,
+    ) -> Result<bool, String> {
         let Some(current) = self.active_hrtf_set.as_ref() else {
             return Ok(false);
         };
-        if current.diffuse_field_enabled() == enabled {
+        let per_source = enabled && per_source;
+        if current.diffuse_field_enabled() == enabled
+            && current.per_source_diffuse_field_enabled() == per_source
+        {
             return Ok(false);
         }
         let mut candidate = current.clone();
-        if !candidate.set_diffuse_field_enabled(enabled)? {
+        if !candidate.set_diffuse_field_mode(enabled, per_source)? {
             // Publisher-equalized banks already contain their diffuse-field
             // correction. Persist the preference without rebuilding the graph.
             self.publish_hrtf_set(candidate);
@@ -2098,6 +2112,12 @@ impl Engine {
             .is_some_and(hrtf::NativeHrtfSet::diffuse_field_enabled)
     }
 
+    pub fn hrtf_per_source_diffuse_field_enabled(&self) -> bool {
+        self.active_hrtf_set
+            .as_ref()
+            .is_some_and(hrtf::NativeHrtfSet::per_source_diffuse_field_enabled)
+    }
+
     fn configure_shared_front_presentation(&mut self, shared: bool) -> Result<(), String> {
         self.front_common.enabled = shared && self.spatial_enhancement_enabled;
         if shared {
@@ -2109,7 +2129,11 @@ impl Engine {
     }
 
     pub fn replace_hrtf(&mut self, mut set: hrtf::NativeHrtfSet, wet: f32) -> Result<(), String> {
-        set.set_diffuse_field_enabled(self.listening.settings().diffuse_field_tuning)?;
+        let settings = self.listening.settings();
+        set.set_diffuse_field_mode(
+            settings.diffuse_field_tuning,
+            settings.per_source_diffuse_field,
+        )?;
         set.configure_cinema(self.cinema.clone(), self.room_profile.clone());
         set.configure_spatial_cues(self.layout)?;
         let wet = set.effective_wet(wet);
@@ -2773,7 +2797,10 @@ impl Engine {
         if self.authored.enabled {
             return Err("文件调优播放不允许覆盖试听参数".into());
         }
-        self.set_hrtf_diffuse_field(settings.diffuse_field_tuning)?;
+        self.set_hrtf_diffuse_field_mode(
+            settings.diffuse_field_tuning,
+            settings.per_source_diffuse_field,
+        )?;
         self.listening.set(settings)?;
         self.auxiliary_balance.listening = settings;
         Ok(())

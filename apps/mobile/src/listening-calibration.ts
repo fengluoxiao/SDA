@@ -8,7 +8,7 @@ export function showListeningCalibration(p: PlayerProps) {
   const calibrationDefaults = {
     ...DEFAULT_LISTENING_PROFILE,
     diffuseFieldTuning: original.diffuseFieldTuning,
-    perSourceDiffuseField: false,
+    perSourceDiffuseField: original.diffuseFieldTuning && original.perSourceDiffuseField,
   };
   let candidate = { ...original }, comparing = false, saving = false;
   const steps: { key: keyof ListeningProfile; title: string; copy: string; values: number[]; names: string[] }[] = [

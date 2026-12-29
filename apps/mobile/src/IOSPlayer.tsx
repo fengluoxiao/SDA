@@ -39,7 +39,7 @@ import { Alert, Animated, BackHandler, Image, Platform, PlatformColor, Pressable
 import { SafeAreaProvider, SafeAreaView, SafeAreaInsetsContext, initialWindowMetrics } from "react-native-safe-area-context";
 import { followingPlaybackMode, PLAYBACK_MODE_LABELS } from "../../web/src/playbackOrder";
 import renderingPresets from "../rendering-presets.json";
-import { DIFFUSE_FIELD_DESCRIPTION, DIFFUSE_FIELD_DETAIL, DIFFUSE_FIELD_LABEL, withDiffuseFieldTuning } from "./listening-profile";
+import { DIFFUSE_FIELD_DESCRIPTION, DIFFUSE_FIELD_DETAIL, DIFFUSE_FIELD_LABEL, PER_SOURCE_DIFFUSE_FIELD_DESCRIPTION, PER_SOURCE_DIFFUSE_FIELD_DETAIL, PER_SOURCE_DIFFUSE_FIELD_LABEL, withDiffuseFieldTuning, withPerSourceDiffuseField } from "./listening-profile";
 import type { PlayerProps } from "./RemotePlayer";
 import { MobileObjectScene } from "./MobileObjectScene";
 import { hasNativeIOSChrome, IOSGlassTabs, IOSMaterialSurface } from "./IOSNativeChrome";
@@ -301,7 +301,7 @@ function ThemedPlayer(p: PlayerProps) {
   // The presence of SdaEngine/SdaGlass must never select a different design.
   const icon = (symbol: string, name: string, action: () => void, disabled = false, size = 44, fallback = "•") => <Pressable accessibilityRole="button" accessibilityLabel={name} disabled={disabled} onPress={action} style={[s.icon, { width: size, height: size, backgroundColor: Platform.OS === "android" && immersiveHome && !settings ? "rgba(255,255,255,.14)" : c.panel, opacity: disabled ? .35 : 1 }]}>{Platform.OS === "android" ? <Symbol name={symbol} fallback={fallback} size={22} color={immersiveHome && !settings ? pc.ink : c.ink} /> : label(fallback, false, { fontSize: 22 })}</Pressable>;
   const divider = () => <View style={[s.divider, { backgroundColor: c.line }]} />;
-  const toggle = (name: string, description: string, value: boolean, onValueChange: (enabled: boolean) => void, disabled = false) => <View style={s.settingRow}>
+  const toggle = (name: string, description: string, value: boolean, onValueChange: (enabled: boolean) => void, disabled = false, dimmed = false) => <View style={[s.settingRow, dimmed && { opacity: .45 }]}>
     <View style={s.settingCopy}>{label(name, false, s.settingTitle)}{!!description && label(description, true, s.settingHint)}</View>
     <Switch accessibilityLabel={name} value={value} onValueChange={onValueChange} disabled={disabled} trackColor={{ false: c.line, true: c.accent }} />
   </View>;
@@ -310,6 +310,11 @@ function ThemedPlayer(p: PlayerProps) {
     if (!p.setListeningProfile) return;
     void p.setListeningProfile(withDiffuseFieldTuning(p.listeningProfile, enabled))
       .catch(error => Alert.alert("扩散场调音未应用", error instanceof Error ? error.message : String(error)));
+  };
+  const setPerSourceDiffuseField = (enabled: boolean) => {
+    if (!p.setListeningProfile) return;
+    void p.setListeningProfile(withPerSourceDiffuseField(p.listeningProfile, enabled))
+      .catch(error => Alert.alert("逐声道／对象扩散场未应用", error instanceof Error ? error.message : String(error)));
   };
   const cover = (size: number) => p.metadata.coverUri
     ? <Image source={{ uri: p.metadata.coverUri }} resizeMode="cover" accessibilityLabel={(p.metadata.album || title) + " 封面"} style={{ width: size, height: size, borderRadius: size > 100 ? 18 : 8 }} />
@@ -570,6 +575,8 @@ function ThemedPlayer(p: PlayerProps) {
             {actionRow("ear", "耳机与个人试听校准", "四步试听", () => showListeningCalibration(p), p.busy || !!p.authoredPlayback || p.systemSpatial360RAActive || !p.setListeningProfile)}
             {divider()}
             {toggle(DIFFUSE_FIELD_LABEL, `${DIFFUSE_FIELD_DETAIL}。${DIFFUSE_FIELD_DESCRIPTION}`, p.listeningProfile?.diffuseFieldTuning === true, setDiffuseFieldTuning, p.busy || !!p.authoredPlayback || p.systemSpatial360RAActive || !p.setListeningProfile)}
+            {divider()}
+            {toggle(PER_SOURCE_DIFFUSE_FIELD_LABEL, `${PER_SOURCE_DIFFUSE_FIELD_DETAIL}。${PER_SOURCE_DIFFUSE_FIELD_DESCRIPTION}`, p.listeningProfile?.diffuseFieldTuning === true && p.listeningProfile?.perSourceDiffuseField === true, setPerSourceDiffuseField, p.busy || !!p.authoredPlayback || p.systemSpatial360RAActive || !p.setListeningProfile || p.listeningProfile?.diffuseFieldTuning !== true, p.listeningProfile?.diffuseFieldTuning !== true)}
             {divider()}
             {toggle("空间平衡", "按位置平滑调整辅助声部，保留前方基准电平；可单独开启或配合音量平衡", p.spatialEnhancementEnabled, p.setSpatialEnhancement, p.busy || p.systemSpatial360RAActive)}
           </View>

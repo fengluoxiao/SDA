@@ -28,9 +28,13 @@ test("legacy profiles remain readable with per-source processing off", () => {
   assert.deepEqual(read(legacyFour), defaults);
 });
 
-test("retired per-source processing is accepted and normalized off", () => {
+test("per-source processing requires diffuse-field tuning", () => {
   assert.deepEqual(
     validate({ ...legacyFour, diffuseFieldTuning: true, perSourceDiffuseField: true }),
+    { ...legacyFour, diffuseFieldTuning: true, perSourceDiffuseField: true },
+  );
+  assert.deepEqual(
+    validate({ ...legacyFour, diffuseFieldTuning: true, perSourceDiffuseField: false }),
     { ...legacyFour, diffuseFieldTuning: true, perSourceDiffuseField: false },
   );
   assert.deepEqual(

@@ -11,9 +11,8 @@ function validate(value){
   if(value[k]!==undefined&&typeof value[k]!=="boolean")throw Error("试听参数无效");
  }
  const diffuseFieldTuning=value.diffuseFieldTuning===true;
- // Accept the retired per-source preference so old profiles still load, but
- // never carry it into the current per-ear HRTF diffuse-field path.
- return {rear:value.rear,height:value.height,bassDb:value.bassDb,trebleDb:value.trebleDb,diffuseFieldTuning,perSourceDiffuseField:false};
+ const perSourceDiffuseField=diffuseFieldTuning&&value.perSourceDiffuseField===true;
+ return {rear:value.rear,height:value.height,bassDb:value.bassDb,trebleDb:value.trebleDb,diffuseFieldTuning,perSourceDiffuseField};
 }
 function read(value){try{return validate(value);}catch{return {...defaults};}}
 module.exports={defaults,validate,read};

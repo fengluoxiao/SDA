@@ -21,7 +21,7 @@ import { AndroidThemeMenu } from "./AndroidThemeMenu";
 import { AndroidGlassSettingsButton } from "./AndroidGlassSettingsButton";
 import { isPresetSelected } from "./ios-ui-model";
 import renderingPresets from "../rendering-presets.json";
-import { DIFFUSE_FIELD_DESCRIPTION, DIFFUSE_FIELD_DETAIL, DIFFUSE_FIELD_LABEL, withDiffuseFieldTuning } from "./listening-profile";
+import { DIFFUSE_FIELD_DESCRIPTION, DIFFUSE_FIELD_DETAIL, DIFFUSE_FIELD_LABEL, PER_SOURCE_DIFFUSE_FIELD_DESCRIPTION, PER_SOURCE_DIFFUSE_FIELD_DETAIL, PER_SOURCE_DIFFUSE_FIELD_LABEL, withDiffuseFieldTuning, withPerSourceDiffuseField } from "./listening-profile";
 const compose: typeof import("@expo/ui/jetpack-compose") | null = Platform.OS === "android" && (globalThis as any).expo?.modules?.ExpoUI
   ? require("@expo/ui/jetpack-compose") : null;
 
@@ -67,6 +67,11 @@ export function AndroidSettings({ player: p, dark, onClose, phoneLayoutOptions =
     if (!p.setListeningProfile) return;
     void p.setListeningProfile(withDiffuseFieldTuning(p.listeningProfile, enabled))
       .catch(error => Alert.alert("扩散场调音未应用", error instanceof Error ? error.message : String(error)));
+  };
+  const setPerSourceDiffuseField = (enabled: boolean) => {
+    if (!p.setListeningProfile) return;
+    void p.setListeningProfile(withPerSourceDiffuseField(p.listeningProfile, enabled))
+      .catch(error => Alert.alert("逐声道／对象扩散场未应用", error instanceof Error ? error.message : String(error)));
   };
   const text = (value: string, muted = false, style: object = {}) => <Text style={[{ color: muted ? c.muted : c.ink }, style]}>{value}</Text>;
   const separator = () => null;
@@ -158,8 +163,8 @@ export function AndroidSettings({ player: p, dark, onClose, phoneLayoutOptions =
       </>, p.authoredPlayback?"当前 SDAR 由文件混音参数控制，已写入音频的处理不重复执行。":"节目参考只衰减；已识别的空间节目另含 +1.8 dB 输出校准，仍受峰值保护。Audio Vivid 在导入时完成整曲响度分析，播放、定位和重复播放使用同一参考。")}
       </>)}
       {category("sound", <>
-      {section("声音增强", <>{menu("耳机与个人试听校准", "四步试听与前后对比", [{id:"start",label:"开始试听"}], "", () => showListeningCalibration(p), audioDisabled || !p.setListeningProfile)}{separator()}{toggle(DIFFUSE_FIELD_LABEL, p.listeningProfile?.diffuseFieldTuning === true, setDiffuseFieldTuning, audioDisabled || !p.setListeningProfile, DIFFUSE_FIELD_DETAIL)}{separator()}{toggle("空间平衡", p.authoredPlayback?false:p.spatialEnhancementEnabled, p.setSpatialEnhancement, audioDisabled)}</>,
-        `根据位置与可用余量调整空间细节，分离直达声与反射、保留声源宽高，并增强环境包围感。开启头部追踪后补偿转头响应延迟；仅对 SDA 共享渲染生效，可配合音量平衡。${DIFFUSE_FIELD_DESCRIPTION}`)}
+      {section("声音增强", <>{menu("耳机与个人试听校准", "四步试听与前后对比", [{id:"start",label:"开始试听"}], "", () => showListeningCalibration(p), audioDisabled || !p.setListeningProfile)}{separator()}{toggle(DIFFUSE_FIELD_LABEL, p.listeningProfile?.diffuseFieldTuning === true, setDiffuseFieldTuning, audioDisabled || !p.setListeningProfile, DIFFUSE_FIELD_DETAIL)}{separator()}{toggle(PER_SOURCE_DIFFUSE_FIELD_LABEL, p.listeningProfile?.diffuseFieldTuning === true && p.listeningProfile?.perSourceDiffuseField === true, setPerSourceDiffuseField, audioDisabled || !p.setListeningProfile || p.listeningProfile?.diffuseFieldTuning !== true, PER_SOURCE_DIFFUSE_FIELD_DETAIL)}{separator()}{toggle("空间平衡", p.authoredPlayback?false:p.spatialEnhancementEnabled, p.setSpatialEnhancement, audioDisabled)}</>,
+        `根据位置与可用余量调整空间细节，分离直达声与反射、保留声源宽高，并增强环境包围感。开启头部追踪后补偿转头响应延迟；仅对 SDA 共享渲染生效，可配合音量平衡。${DIFFUSE_FIELD_DESCRIPTION}${PER_SOURCE_DIFFUSE_FIELD_DESCRIPTION}`)}
       {section("360 Reality Audio", <View style={s.row}><View style={s.copy}>{text("系统空间音频", false, s.title)}{text("Android 系统多声道输出尚未接通", true, s.subtitle)}</View></View>,
         "360RA 文件仍可通过 SDA Spatial 双耳渲染播放。此项不是 Apple 系统空间音频的等价实现。")}
       {section("ALAC 立体声", toggle("立体声上混 · 7.1.4", p.alacStereoUpmix, p.setAlacStereoUpmix, audioDisabled),

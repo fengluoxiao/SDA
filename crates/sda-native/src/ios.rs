@@ -591,7 +591,9 @@ mod tests {
             unsafe { sda_ios_string_free(pointer) };
             value
         };
-        for diffuse_field in [false, true] {
+        for (diffuse_field, per_source_diffuse_field) in
+            [(false, false), (true, false), (true, true)]
+        {
             let mut error = std::ptr::null_mut();
             let update = unsafe {
                 sda_ios_prepare_cues(
@@ -599,10 +601,14 @@ mod tests {
                     layout.as_ptr(),
                     0.5011872,
                     diffuse_field,
+                    per_source_diffuse_field,
                     &mut error,
                 )
             };
-            assert!(!update.is_null(), "cue preparation rejected diffuse={diffuse_field}");
+            assert!(
+                !update.is_null(),
+                "cue preparation rejected diffuse={diffuse_field}, per_source={per_source_diffuse_field}"
+            );
             assert!(error.is_null());
             unsafe { sda_ios_free_cues(update) };
 
@@ -614,12 +620,13 @@ mod tests {
                     reference_id.as_ptr(),
                     0.5011872,
                     diffuse_field,
+                    per_source_diffuse_field,
                     &mut error,
                 )
             };
             assert!(
                 !update.is_null(),
-                "reference preparation rejected diffuse={diffuse_field}"
+                "reference preparation rejected diffuse={diffuse_field}, per_source={per_source_diffuse_field}"
             );
             assert!(error.is_null());
             unsafe { sda_ios_free_cues(update) };
@@ -636,6 +643,7 @@ mod tests {
                     layout_pointer,
                     0.5011872,
                     true,
+                    true,
                     &mut error,
                 )
             };
@@ -651,6 +659,7 @@ mod tests {
                 layout.as_ptr(),
                 reference_id.as_ptr(),
                 0.5011872,
+                true,
                 true,
                 &mut error,
             )
@@ -871,7 +880,7 @@ mod tests {
                 for gain in [1.0, 0.5011872, 0.25118864] {
                     let layout = CString::new("7.1.4").unwrap();
                     let mut error = std::ptr::null_mut();
-                    let update = unsafe { sda_ios_prepare_cues(cue_path.as_ptr(), layout.as_ptr(), gain, false, &mut error) };
+                    let update = unsafe { sda_ios_prepare_cues(cue_path.as_ptr(), layout.as_ptr(), gain, false, false, &mut error) };
                     assert!(!update.is_null(), "cue preparation failed");
                     unsafe { value(sda_ios_apply_cues(h, update)); sda_ios_free_cues(update); }
                 }
@@ -1414,14 +1423,16 @@ pub unsafe extern "C" fn sda_ios_prepare_cues(
     layout: *const c_char,
     gain: f32,
     diffuse_field_tuning: bool,
+    per_source_diffuse_field: bool,
     error: *mut *mut c_char,
 ) -> *mut std::ffi::c_void {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        sda_native_renderer::live_spatial_cues::PreparedCueUpdate::load_with_diffuse_field(
+        sda_native_renderer::live_spatial_cues::PreparedCueUpdate::load_with_diffuse_field_mode(
             unsafe { text(path)? },
             unsafe { text(layout)? },
             gain,
             diffuse_field_tuning,
+            per_source_diffuse_field,
         )
     })).unwrap_or_else(|_| Err("cue preparation panic".into()));
     match result {
@@ -1436,15 +1447,17 @@ pub unsafe extern "C" fn sda_ios_prepare_reference(
     id: *const c_char,
     gain: f32,
     diffuse_field_tuning: bool,
+    per_source_diffuse_field: bool,
     error: *mut *mut c_char,
 ) -> *mut std::ffi::c_void {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        sda_native_renderer::live_spatial_cues::PreparedCueUpdate::load_reference_with_diffuse_field(
+        sda_native_renderer::live_spatial_cues::PreparedCueUpdate::load_reference_with_diffuse_field_mode(
             unsafe { text(path)? },
             unsafe { text(layout)? },
             unsafe { text(id)? },
             gain,
             diffuse_field_tuning,
+            per_source_diffuse_field,
         )
     })).unwrap_or_else(|_| Err("reference-room preparation panic".into()));
     match result {

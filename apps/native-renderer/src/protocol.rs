@@ -696,13 +696,14 @@ fn handle_command(
             set,
             gain,
         } => {
-            let diffuse_field_tuning = state.listening.settings().diffuse_field_tuning;
+            let listening = state.listening.settings();
             let result = prepare_reference_monitor(
                 &set,
                 &layout,
                 &id,
                 gain,
-                diffuse_field_tuning,
+                listening.diffuse_field_tuning,
+                listening.per_source_diffuse_field,
             )
             .and_then(|update| state.apply_spatial_cue_update(update));
             telemetry.publish_rendering_state(state);
@@ -1676,15 +1677,18 @@ fn read_frame(
                     // thread. The renderer publishes the applied DFE selection
                     // atomically; a racing update is rejected as stale by
                     // apply_spatial_cue_update instead of blocking audio.
-                    let diffuse_field_tuning = telemetry
-                        .diffuse_field_tuning
+                    let diffuse_field_mode = telemetry
+                        .diffuse_field_mode
                         .load(Ordering::Acquire);
+                    let diffuse_field_tuning = diffuse_field_mode != 0;
+                    let per_source_diffuse_field = diffuse_field_mode == 2;
                     match prepare_reference_monitor(
                         set,
                         layout,
                         id,
                         *gain,
                         diffuse_field_tuning,
+                        per_source_diffuse_field,
                     ) {
                         Ok(update) => {
                             if !enqueue(
@@ -1879,17 +1883,19 @@ fn prepare_reference_monitor(
     id: &str,
     gain: f32,
     diffuse_field_tuning: bool,
+    per_source_diffuse_field: bool,
 ) -> Result<crate::live_spatial_cues::PreparedCueUpdate, String> {
     if !matches!(set, "hrtf" | "hrtf-dense") {
         return Err("Reference monitor requires the shared HRTF profile".into());
     }
     let path = Engine::hrtf_root().join(set).join("hrtf-set.json");
-    crate::live_spatial_cues::PreparedCueUpdate::load_reference_with_diffuse_field(
+    crate::live_spatial_cues::PreparedCueUpdate::load_reference_with_diffuse_field_mode(
         &path.to_string_lossy(),
         layout,
         id,
         gain,
         diffuse_field_tuning,
+        per_source_diffuse_field,
     )
 }
 
@@ -2957,7 +2963,11 @@ impl Engine {
     ) -> Result<(), String> {
         settings.validate()?;
         let settings = settings.for_render();
-        candidate.set_diffuse_field_enabled(self.listening.settings().diffuse_field_tuning)?;
+        let listening = self.listening.settings();
+        candidate.set_diffuse_field_mode(
+            listening.diffuse_field_tuning,
+            listening.per_source_diffuse_field,
+        )?;
         candidate.configure_cinema(settings.clone(), room.clone());
         candidate.configure_spatial_cues(self.layout)?;
         let wet = candidate.effective_wet(wet);

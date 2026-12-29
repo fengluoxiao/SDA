@@ -6,6 +6,7 @@ pub struct PreparedCueUpdate {
     layout: vbap::LayoutId,
     wet: f32,
     reference_update: bool,
+    per_source_diffuse_field: bool,
 }
 impl PreparedCueUpdate {
     pub fn reference_monitor_id(&self) -> Option<&'static str> {
@@ -39,6 +40,24 @@ impl PreparedCueUpdate {
         gain: f32,
         diffuse_field_tuning: bool,
     ) -> Result<Self, String> {
+        Self::load_reference_with_diffuse_field_mode(
+            path,
+            layout,
+            id,
+            gain,
+            diffuse_field_tuning,
+            false,
+        )
+    }
+
+    pub fn load_reference_with_diffuse_field_mode(
+        path: &str,
+        layout: &str,
+        id: &str,
+        gain: f32,
+        diffuse_field_tuning: bool,
+        per_source_diffuse_field: bool,
+    ) -> Result<Self, String> {
         if !id.is_empty() && id != crate::reference_room::ID {
             return Err("Unknown reference monitor".into());
         }
@@ -47,7 +66,8 @@ impl PreparedCueUpdate {
         if !id.is_empty() && !set.uses_shared_measured_response() {
             return Err("Reference monitor requires the shared HRTF profile".into());
         }
-        set.set_diffuse_field_enabled(diffuse_field_tuning)?;
+        let per_source_diffuse_field = diffuse_field_tuning && per_source_diffuse_field;
+        set.set_diffuse_field_mode(diffuse_field_tuning, per_source_diffuse_field)?;
         set.set_spatial_cue_gain(gain)?;
         let profile = if id.is_empty() {
             None
@@ -75,6 +95,7 @@ impl PreparedCueUpdate {
             layout,
             wet,
             reference_update: true,
+            per_source_diffuse_field,
         })
     }
 
@@ -90,9 +111,26 @@ impl PreparedCueUpdate {
         gain: f32,
         diffuse_field_tuning: bool,
     ) -> Result<Self, String> {
+        Self::load_with_diffuse_field_mode(
+            path,
+            layout,
+            gain,
+            diffuse_field_tuning,
+            false,
+        )
+    }
+
+    pub fn load_with_diffuse_field_mode(
+        path: &str,
+        layout: &str,
+        gain: f32,
+        diffuse_field_tuning: bool,
+        per_source_diffuse_field: bool,
+    ) -> Result<Self, String> {
         let layout = vbap::LayoutId::parse(layout).ok_or("unknown layout")?;
         let mut set = NativeHrtfSet::load_calibrated(std::path::Path::new(path))?;
-        set.set_diffuse_field_enabled(diffuse_field_tuning)?;
+        let per_source_diffuse_field = diffuse_field_tuning && per_source_diffuse_field;
+        set.set_diffuse_field_mode(diffuse_field_tuning, per_source_diffuse_field)?;
         set.set_spatial_cue_gain(gain)?;
         if set.uses_shared_measured_response() {
             set.reserve_speaker_taps(crate::reference_room::FILTER_CAPACITY);
@@ -108,6 +146,7 @@ impl PreparedCueUpdate {
             layout,
             wet,
             reference_update: false,
+            per_source_diffuse_field,
         })
     }
 }
@@ -242,9 +281,16 @@ impl Engine {
         if self.layout != update.layout {
             return Err("spatial cue layout changed; retry".into());
         }
-        let expected_diffuse_field = self.listening.settings().diffuse_field_tuning;
+        let expected = self.listening.settings();
+        let expected_diffuse_field = expected.diffuse_field_tuning;
         if update.set.diffuse_field_enabled() != expected_diffuse_field {
             return Err("spatial cue diffuse-field setting changed; retry".into());
+        }
+        if update.per_source_diffuse_field != expected.per_source_diffuse_field
+            || update.set.per_source_diffuse_field_enabled()
+                != expected.per_source_diffuse_field
+        {
+            return Err("spatial cue per-source diffuse-field setting changed; retry".into());
         }
         if self.profile_monitor_active {
             // Preserve the imported monitor when an explicit HRTF/cue action
@@ -636,9 +682,13 @@ mod tests {
             assert!(PreparedCueUpdate::load(&path(), "7.1.4", gain).is_err());
         }
     }
-    fn synthetic_update(layout: vbap::LayoutId, gain: f32) -> PreparedCueUpdate {
+    fn synthetic_update_with_mode(
+        layout: vbap::LayoutId,
+        gain: f32,
+        per_source_diffuse_field: bool,
+    ) -> PreparedCueUpdate {
         let mut set = NativeHrtfSet::synthetic(24, 96, 768).unwrap();
-        set.set_diffuse_field_enabled(true).unwrap();
+        set.set_diffuse_field_mode(true, per_source_diffuse_field).unwrap();
         set.set_spatial_cue_gain(gain).unwrap();
         set.configure_spatial_cues(layout).unwrap();
         let wet = set.effective_wet(0.0);
@@ -650,7 +700,11 @@ mod tests {
             layout,
             wet,
             reference_update: false,
+            per_source_diffuse_field,
         }
+    }
+    fn synthetic_update(layout: vbap::LayoutId, gain: f32) -> PreparedCueUpdate {
+        synthetic_update_with_mode(layout, gain, false)
     }
     #[test]
     fn spatial_cue_publication_keeps_prepared_diffuse_field_bank_and_clears_legacy_curves() {
@@ -804,6 +858,40 @@ mod tests {
         let active = engine.active_hrtf_set.as_ref().unwrap();
         assert!(active.diffuse_field_enabled());
         assert!(active.diffuse_field_filter().is_some());
+    }
+
+    #[test]
+    fn stale_global_cue_update_is_rejected_when_per_source_diffuse_field_is_enabled() {
+        let layout = vbap::LayoutId::Dolby7_1_4;
+        let mut engine = Engine::new(48_000, 2);
+        engine.set_layout(layout).unwrap();
+        engine
+            .replace_hrtf(NativeHrtfSet::synthetic(24, 96, 768).unwrap(), 0.0)
+            .unwrap();
+        engine
+            .set_listening_profile(crate::listening_profile::Settings {
+                diffuse_field_tuning: true,
+                per_source_diffuse_field: true,
+                ..Default::default()
+            })
+            .unwrap();
+
+        let accepted = synthetic_update_with_mode(layout, 1.0, true);
+        assert!(accepted.set.per_source_diffuse_field_enabled());
+        engine.apply_spatial_cue_update(accepted).unwrap();
+        let active = engine.active_hrtf_set.as_ref().unwrap();
+        assert!(active.diffuse_field_enabled());
+        assert!(active.per_source_diffuse_field_enabled());
+
+        let stale = synthetic_update_with_mode(layout, 1.0, false);
+        let error = engine.apply_spatial_cue_update(stale).unwrap_err();
+        assert!(
+            error.contains("per-source diffuse-field setting changed"),
+            "unexpected error: {error}"
+        );
+        let active = engine.active_hrtf_set.as_ref().unwrap();
+        assert!(active.diffuse_field_enabled());
+        assert!(active.per_source_diffuse_field_enabled());
     }
 
     fn direct_source_fixture(

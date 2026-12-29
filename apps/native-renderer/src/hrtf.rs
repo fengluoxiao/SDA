@@ -98,6 +98,13 @@ enum DiffuseFieldPreparation {
     SdaHdfDtfV1,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DiffuseFieldSelection {
+    Off,
+    Global,
+    PerSource,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DiffuseFieldProcessing {
@@ -157,8 +164,13 @@ pub struct NativeHrtfSet {
     diffuse_field_cache: Option<std::sync::Arc<Vec<StereoIr>>>,
     diffuse_field_grid: Option<crate::directional::Grid>,
     diffuse_field_filter: Option<std::sync::Arc<crate::diffuse_field::Filter>>,
+    local_diffuse_field_cache: Option<std::sync::Arc<Vec<StereoIr>>>,
+    local_diffuse_field_grid: Option<crate::directional::Grid>,
+    local_diffuse_field_model:
+        Option<std::sync::Arc<crate::diffuse_field::LocalDiffuseField>>,
     diffuse_field_source_sha256: Option<String>,
     diffuse_field_enabled: bool,
+    per_source_diffuse_field_enabled: bool,
     diffuse_field_provenance: crate::diffuse_field::Provenance,
     front_ear_isolation: bool,
     pub cinema: crate::cinema::Settings,
@@ -397,6 +409,9 @@ impl NativeHrtfSet {
     pub(crate) fn diffuse_field_enabled(&self) -> bool {
         self.diffuse_field_enabled
     }
+    pub(crate) fn per_source_diffuse_field_enabled(&self) -> bool {
+        self.per_source_diffuse_field_enabled
+    }
     pub(crate) fn diffuse_field_provenance(&self) -> crate::diffuse_field::Provenance {
         self.diffuse_field_provenance
     }
@@ -405,17 +420,78 @@ impl NativeHrtfSet {
     ) -> Option<&std::sync::Arc<crate::diffuse_field::Filter>> {
         self.diffuse_field_filter.as_ref()
     }
+    #[cfg(test)]
+    pub(crate) fn local_diffuse_field_model(
+        &self,
+    ) -> Option<&std::sync::Arc<crate::diffuse_field::LocalDiffuseField>> {
+        self.local_diffuse_field_model.as_ref()
+    }
     /// Select the already-prepared raw or diffuse-field-equalized HRTF bank.
     /// Returns true when acoustic coefficients changed, so the engine can
     /// rebuild its native convolution banks before accepting the command.
     pub(crate) fn set_diffuse_field_enabled(&mut self, enabled: bool) -> Result<bool, String> {
+        let per_source = enabled && self.per_source_diffuse_field_enabled;
+        self.set_diffuse_field_mode(enabled, per_source)
+    }
+
+    /// Select raw, global diffuse-field, or per-channel/object local
+    /// diffuse-field preparation atomically. Per-source selection requires
+    /// global diffuse-field tuning and falls back to the global bank for
+    /// assets whose measured grid is too small for a local estimate.
+    pub(crate) fn set_diffuse_field_mode(
+        &mut self,
+        enabled: bool,
+        per_source: bool,
+    ) -> Result<bool, String> {
         if enabled && !self.diffuse_field_chain_ready() {
             return Err(
                 "HRTF asset has no precomputed diffuseFieldFilter; re-import or regenerate it before enabling diffuse-field tuning"
                     .into(),
             );
         }
-        Ok(self.apply_diffuse_field_selection(enabled))
+        if enabled && per_source && self.diffuse_field_provenance.may_apply_residual() {
+            // Direction-local coefficients are prepared only when this mode is
+            // requested. Default startup and every song-open path therefore pay
+            // nothing for a feature that is off, while playback never designs
+            // filters when a file is opened.
+            self.prepare_local_diffuse_field()?;
+            if let Some(companion) = self.speaker_set.as_deref_mut() {
+                companion.prepare_local_diffuse_field()?;
+            }
+        }
+        Ok(self.apply_diffuse_field_selection(enabled, enabled && per_source))
+    }
+
+    fn prepare_local_diffuse_field(&mut self) -> Result<(), String> {
+        if !self.diffuse_field_provenance.may_apply_residual()
+            || self.local_diffuse_field_chain_ready()
+        {
+            return Ok(());
+        }
+        let Some(filter) = self.diffuse_field_filter.clone() else {
+            return Ok(());
+        };
+        let Some(model) = crate::diffuse_field::LocalDiffuseField::prepare(
+            self.raw_cache.as_slice(),
+            self.sample_rate,
+            filter.as_ref(),
+        )? else {
+            return Ok(());
+        };
+        let model = std::sync::Arc::new(model);
+        let cache = std::sync::Arc::new(model.apply_to_bank(self.raw_cache.as_slice())?);
+        let grid = self
+            .raw_directional_grid
+            .clone()
+            .with_post_interpolation_local_diffuse_field(
+                self.raw_cache.clone(),
+                model.clone(),
+                filter,
+            )?;
+        self.local_diffuse_field_cache = Some(cache);
+        self.local_diffuse_field_grid = Some(grid);
+        self.local_diffuse_field_model = Some(model);
+        Ok(())
     }
 
     fn diffuse_field_bank_ready(&self) -> bool {
@@ -423,6 +499,13 @@ impl NativeHrtfSet {
             || (self.diffuse_field_cache.is_some()
                 && self.diffuse_field_grid.is_some()
                 && self.diffuse_field_filter.is_some())
+    }
+
+    fn local_diffuse_field_bank_ready(&self) -> bool {
+        !self.diffuse_field_provenance.may_apply_residual()
+            || (self.local_diffuse_field_cache.is_some()
+                && self.local_diffuse_field_grid.is_some()
+                && self.local_diffuse_field_model.is_some())
     }
 
     fn diffuse_field_chain_ready(&self) -> bool {
@@ -433,23 +516,60 @@ impl NativeHrtfSet {
                 .is_none_or(NativeHrtfSet::diffuse_field_bank_ready)
     }
 
-    fn apply_diffuse_field_selection(&mut self, enabled: bool) -> bool {
-        let changed = self.diffuse_field_enabled != enabled;
-        let acoustic_change = changed && self.diffuse_field_provenance.may_apply_residual();
-        self.diffuse_field_enabled = enabled;
-        if acoustic_change {
-            if enabled {
-                self.cache = self
-                    .diffuse_field_cache
-                    .clone()
-                    .expect("diffuse-field cache checked before selection");
-                self.directional_grid = self
-                    .diffuse_field_grid
-                    .clone()
-                    .expect("diffuse-field grid checked before selection");
+    fn local_diffuse_field_chain_ready(&self) -> bool {
+        self.local_diffuse_field_bank_ready()
+            && self
+                .speaker_set
+                .as_deref()
+                .is_none_or(NativeHrtfSet::local_diffuse_field_bank_ready)
+    }
+
+    fn active_diffuse_field_selection(&self) -> DiffuseFieldSelection {
+        if !self.diffuse_field_provenance.may_apply_residual() {
+            DiffuseFieldSelection::Off
+        } else if self.diffuse_field_enabled {
+            if self.per_source_diffuse_field_enabled && self.local_diffuse_field_chain_ready() {
+                DiffuseFieldSelection::PerSource
             } else {
-                self.cache = self.raw_cache.clone();
-                self.directional_grid = self.raw_directional_grid.clone();
+                DiffuseFieldSelection::Global
+            }
+        } else {
+            DiffuseFieldSelection::Off
+        }
+    }
+
+    fn apply_diffuse_field_selection(&mut self, enabled: bool, per_source: bool) -> bool {
+        let previous = self.active_diffuse_field_selection();
+        self.diffuse_field_enabled = enabled;
+        self.per_source_diffuse_field_enabled = enabled && per_source;
+        let next = self.active_diffuse_field_selection();
+        let acoustic_change = previous != next;
+        if acoustic_change {
+            match next {
+                DiffuseFieldSelection::Off => {
+                    self.cache = self.raw_cache.clone();
+                    self.directional_grid = self.raw_directional_grid.clone();
+                }
+                DiffuseFieldSelection::Global => {
+                    self.cache = self
+                        .diffuse_field_cache
+                        .clone()
+                        .expect("diffuse-field cache checked before selection");
+                    self.directional_grid = self
+                        .diffuse_field_grid
+                        .clone()
+                        .expect("diffuse-field grid checked before selection");
+                }
+                DiffuseFieldSelection::PerSource => {
+                    self.cache = self
+                        .local_diffuse_field_cache
+                        .clone()
+                        .expect("local diffuse-field cache checked before selection");
+                    self.directional_grid = self
+                        .local_diffuse_field_grid
+                        .clone()
+                        .expect("local diffuse-field grid checked before selection");
+                }
             }
             self.preparation_id = Self::next_preparation_id();
             self.speaker_prepared.clear();
@@ -458,7 +578,8 @@ impl NativeHrtfSet {
         }
         let mut companion_changed = false;
         if let Some(companion) = self.speaker_set.as_deref_mut() {
-            companion_changed = companion.apply_diffuse_field_selection(enabled);
+            companion_changed =
+                companion.apply_diffuse_field_selection(enabled, enabled && per_source);
         }
         acoustic_change || companion_changed
     }
@@ -466,6 +587,9 @@ impl NativeHrtfSet {
     #[cfg(test)]
     pub(crate) fn remove_diffuse_field_bank_for_test(&mut self) {
         self.diffuse_field_filter = None;
+        self.local_diffuse_field_cache = None;
+        self.local_diffuse_field_grid = None;
+        self.local_diffuse_field_model = None;
     }
     pub(crate) fn preparation_snapshot(&self) -> std::sync::Arc<Self> {
         type Cache = std::collections::HashMap<u64, std::sync::Weak<NativeHrtfSet>>;
@@ -504,8 +628,12 @@ impl NativeHrtfSet {
             diffuse_field_cache: self.diffuse_field_cache.clone(),
             diffuse_field_grid: self.diffuse_field_grid.clone(),
             diffuse_field_filter: self.diffuse_field_filter.clone(),
+            local_diffuse_field_cache: self.local_diffuse_field_cache.clone(),
+            local_diffuse_field_grid: self.local_diffuse_field_grid.clone(),
+            local_diffuse_field_model: self.local_diffuse_field_model.clone(),
             diffuse_field_source_sha256: self.diffuse_field_source_sha256.clone(),
             diffuse_field_enabled: self.diffuse_field_enabled,
+            per_source_diffuse_field_enabled: self.per_source_diffuse_field_enabled,
             diffuse_field_provenance: self.diffuse_field_provenance,
             front_ear_isolation: self.front_ear_isolation,
             cinema: self.cinema.clone(),
@@ -646,8 +774,12 @@ impl NativeHrtfSet {
             diffuse_field_cache,
             diffuse_field_grid,
             diffuse_field_filter: filter,
+            local_diffuse_field_cache: None,
+            local_diffuse_field_grid: None,
+            local_diffuse_field_model: None,
             diffuse_field_source_sha256,
             diffuse_field_enabled: false,
+            per_source_diffuse_field_enabled: false,
             diffuse_field_provenance: provenance,
             front_ear_isolation: false,
             cinema: crate::cinema::Settings::default(),
@@ -1101,8 +1233,12 @@ impl NativeHrtfSet {
             diffuse_field_cache,
             diffuse_field_grid,
             diffuse_field_filter,
+            local_diffuse_field_cache: None,
+            local_diffuse_field_grid: None,
+            local_diffuse_field_model: None,
             diffuse_field_source_sha256,
             diffuse_field_enabled: false,
+            per_source_diffuse_field_enabled: false,
             diffuse_field_provenance,
             front_ear_isolation: manifest.processing.front_ear_isolation,
             cinema: crate::cinema::Settings::default(),
@@ -1920,11 +2056,16 @@ impl NativeHrtfSet {
                     if wet == 0.0 { 0.0 } else { 1.0 },
                     onset,
                 )
-            } else if let Some(filter) = self
-                .diffuse_field_filter
-                .as_deref()
-                .filter(|_| self.diffuse_field_enabled)
-            {
+            } else if let Some(filter) = if self.diffuse_field_enabled {
+                if self.active_diffuse_field_selection() == DiffuseFieldSelection::PerSource {
+                    self.directional_grid
+                        .local_diffuse_field_filter(azimuth, elevation)
+                } else {
+                    self.diffuse_field_filter.as_deref().cloned()
+                }
+            } else {
+                None
+            } {
                 let (direct, room) = filter.apply_with_residual(
                     &speaker.direct_left,
                     &speaker.direct_right,
@@ -2759,6 +2900,38 @@ mod raw_tests {
         let equalized = set.nearest(0.0, 0.0).unwrap().dry;
         assert_ne!(equalized.len(), raw.len());
         assert!(set.set_diffuse_field_enabled(false).unwrap());
+        assert_eq!(set.nearest(0.0, 0.0).unwrap().dry, raw);
+    }
+
+    #[test]
+    fn per_source_diffuse_field_switches_three_ways_and_gives_bed_directions_distinct_filters() {
+        let mut set = NativeHrtfSet::synthetic(24, 96, 768).unwrap();
+        let raw = set.nearest(0.0, 0.0).unwrap().dry;
+        let first = set.positions[0].azimuth;
+        let first_elevation = set.positions[0].elevation;
+        let second = set.positions[1].azimuth;
+        let second_elevation = set.positions[1].elevation;
+
+        assert!(set.set_diffuse_field_mode(true, false).unwrap());
+        let global = set.nearest(0.0, 0.0).unwrap().dry;
+        assert!(set.set_diffuse_field_mode(true, true).unwrap());
+        assert!(set.diffuse_field_enabled());
+        assert!(set.per_source_diffuse_field_enabled());
+        let local = set.nearest(0.0, 0.0).unwrap().dry;
+        assert_ne!(local, global);
+        assert_ne!(local, raw);
+
+        let first_filter = set
+            .mixed_speaker("FrontLeft", "7.1.4", first, first_elevation, 0.0)
+            .unwrap();
+        let second_filter = set
+            .mixed_speaker("FrontRight", "7.1.4", second, second_elevation, 0.0)
+            .unwrap();
+        assert_ne!(first_filter, second_filter);
+
+        assert!(set.set_diffuse_field_mode(false, true).unwrap());
+        assert!(!set.diffuse_field_enabled());
+        assert!(!set.per_source_diffuse_field_enabled());
         assert_eq!(set.nearest(0.0, 0.0).unwrap().dry, raw);
     }
 

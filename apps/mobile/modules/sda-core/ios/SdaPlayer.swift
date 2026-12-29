@@ -190,22 +190,28 @@ final class SdaPlayer {
   let value = (prefs.object(forKey:"sda.spatialCueDb") as? NSNumber)?.doubleValue ?? -6
   return [0.0, -3, -6, -9, -12].contains(value) ? value : -6
  }
- func diffuseFieldTuning() -> Bool {
+ func diffuseFieldMode(_ object:[String:Any]?) -> (Bool,Bool) {
+  let tuning = object?["diffuseFieldTuning"] as? Bool ?? false
+  let perSource = tuning && (object?["perSourceDiffuseField"] as? Bool ?? false)
+  return (tuning,perSource)
+ }
+ func diffuseFieldMode() -> (Bool,Bool) {
   guard let json = prefs.string(forKey:"sda.listeningProfile"),
-   let object = try? JSONSerialization.jsonObject(with:Data(json.utf8)) as? [String:Any] else { return false }
-  return object["diffuseFieldTuning"] as? Bool ?? false
+   let object = try? JSONSerialization.jsonObject(with:Data(json.utf8)) as? [String:Any] else { return (false,false) }
+  return diffuseFieldMode(object)
  }
  func saveSpatialCueDb(_ db: Double) throws {
   guard [0.0, -3, -6, -9, -12].contains(db) else { throw SdaError.message("空间线索强度无效") }
-  let snapshot: (Int, String, String, String, Int, Bool)? = try locked {
+  let snapshot: (Int, String, String, String, Int, Bool, Bool)? = try locked {
    renderingSelectionEpoch += 1
    guard handle != nil && systemSpatial == nil else { prefs.set(db, forKey:"sda.spatialCueDb"); return nil }
-   return (generation, layout, try hrtfPath("dense"),savedRoom(),renderingSelectionEpoch,diffuseFieldTuning())
+   let mode = diffuseFieldMode()
+   return (generation, layout, try hrtfPath("dense"),savedRoom(),renderingSelectionEpoch,mode.0,mode.1)
   }
   guard let snapshot else { return }
   // Do not hold the playback/decoder lock during disk IO or FFT preparation.
   var error: UnsafeMutablePointer<CChar>?
-  guard let prepared = sda_ios_prepare_reference(snapshot.2, snapshot.1, snapshot.3, Float(pow(10.0, db / 20.0)), snapshot.5, &error) else {
+  guard let prepared = sda_ios_prepare_reference(snapshot.2, snapshot.1, snapshot.3, Float(pow(10.0, db / 20.0)), snapshot.5, snapshot.6, &error) else {
    _ = try decodeReply(error); throw SdaError.message("空间线索准备失败")
   }
   defer { sda_ios_free_cues(prepared) }
@@ -233,12 +239,15 @@ final class SdaPlayer {
    guard CFGetTypeID(raw as CFTypeRef)==CFBooleanGetTypeID(), let value=raw as? Bool else { throw SdaError.message("试听参数超出范围") }
    diffuseFieldTuning=value
   } else { diffuseFieldTuning=false }
-  // Retired per-source field: validate its historical type, then normalize it
-  // off so older preferences cannot create a second source-local filter.
+  let perSourceDiffuseFieldRequested: Bool
   if let raw=object["perSourceDiffuseField"] {
-   guard CFGetTypeID(raw as CFTypeRef)==CFBooleanGetTypeID(), raw is Bool else { throw SdaError.message("试听参数超出范围") }
+   guard CFGetTypeID(raw as CFTypeRef)==CFBooleanGetTypeID(), let value=raw as? Bool else { throw SdaError.message("试听参数超出范围") }
+   perSourceDiffuseFieldRequested=value
+  } else {
+   perSourceDiffuseFieldRequested=false
   }
-  let normalized:[String:Any]=["rear":rear,"height":height,"bassDb":bassDb,"trebleDb":trebleDb,"diffuseFieldTuning":diffuseFieldTuning,"perSourceDiffuseField":false]
+  let perSourceDiffuseField=diffuseFieldTuning && perSourceDiffuseFieldRequested
+  let normalized:[String:Any]=["rear":rear,"height":height,"bassDb":bassDb,"trebleDb":trebleDb,"diffuseFieldTuning":diffuseFieldTuning,"perSourceDiffuseField":perSourceDiffuseField]
   let normalizedJSON=String(data:try JSONSerialization.data(withJSONObject:normalized),encoding:.utf8)!
   try locked {
    if handle != nil && systemSpatial == nil { _ = try command("listeningProfile", ["json":normalizedJSON]) }
@@ -324,9 +333,9 @@ final class SdaPlayer {
   let s = settings()
   let listening = (s["listeningProfile"] as? String)
    .flatMap { try? JSONSerialization.jsonObject(with:Data($0.utf8)) as? [String:Any] }
-  let diffuseFieldTuning = (listening?["diffuseFieldTuning"] as? Bool) ?? false
+  let diffuseMode = diffuseFieldMode(listening)
   var configuration: [String:Any] = ["sampleRate":48000,"outputChannels":2,"layout":layout,
-   "objectRendering":(s["direct"] as? Bool ?? true),"binauralEnabled":s["binauralEnabled"]!,"directObjectHrtf":s["direct"]!,"directionalHrtf":s["directional"]!,"hrtfWetWeight":s["hrtfWetWeight"]!, "referenceMonitor":s["roomId"]!, "diffuseFieldTuning":diffuseFieldTuning]
+   "objectRendering":(s["direct"] as? Bool ?? true),"binauralEnabled":s["binauralEnabled"]!,"directObjectHrtf":s["direct"]!,"directionalHrtf":s["directional"]!,"hrtfWetWeight":s["hrtfWetWeight"]!, "referenceMonitor":s["roomId"]!, "diffuseFieldTuning":diffuseMode.0, "perSourceDiffuseField":diffuseMode.1]
   // Bind the source before exposing the engine or starting an audio callback.
   if let codec { configuration["sourceCodec"]=codec }
   configuration["headphoneService"]=headphoneProfiles.handle
@@ -815,14 +824,15 @@ final class SdaPlayer {
  }
  func selectReferenceRoom(_ id: String) throws {
   guard id.isEmpty else { throw SdaError.message("使用 SDA Spatial 统一渲染") }
-  let snapshot: (Int,String,String,Int,Float,Bool)? = try locked {
+  let snapshot: (Int,String,String,Int,Float,Bool,Bool)? = try locked {
    renderingSelectionEpoch += 1
    guard handle != nil && systemSpatial == nil else { saveReferencePreferences(id); return nil }
-   return (generation,layout,try hrtfPath("dense"),renderingSelectionEpoch,Float(pow(10,spatialCueDb()/20)),diffuseFieldTuning())
+   let mode = diffuseFieldMode()
+   return (generation,layout,try hrtfPath("dense"),renderingSelectionEpoch,Float(pow(10,spatialCueDb()/20)),mode.0,mode.1)
   }
   guard let snapshot else { return }
   var error: UnsafeMutablePointer<CChar>?
-  guard let prepared = sda_ios_prepare_reference(snapshot.2,snapshot.1,id,snapshot.4,snapshot.5,&error) else {
+  guard let prepared = sda_ios_prepare_reference(snapshot.2,snapshot.1,id,snapshot.4,snapshot.5,snapshot.6,&error) else {
    _ = try decodeReply(error);throw SdaError.message("参考监听室准备失败")
   }
   defer { sda_ios_free_cues(prepared) }

@@ -103,6 +103,10 @@ pub struct EngineConfig {
     /// when playback starts with diffuse-field tuning already enabled.
     #[serde(default)]
     pub diffuse_field_tuning: bool,
+    /// Apply diffuse-field tuning independently to each bed direction and
+    /// moving object. Only effective when `diffuse_field_tuning` is enabled.
+    #[serde(default)]
+    pub per_source_diffuse_field: bool,
 }
 
 fn default_binaural_enabled() -> bool { true }
@@ -115,7 +119,7 @@ fn default_layout() -> String {
 
 impl Default for EngineConfig {
     fn default() -> Self {
-        Self { sample_rate: 48000, output_channels: 2, layout: default_layout(), direct_object_hrtf: false, directional_hrtf: false, binaural_enabled: true, object_rendering: true, hrtf_wet_weight: default_hrtf_wet_weight(), reference_monitor: String::new(), diffuse_field_tuning: false }
+        Self { sample_rate: 48000, output_channels: 2, layout: default_layout(), direct_object_hrtf: false, directional_hrtf: false, binaural_enabled: true, object_rendering: true, hrtf_wet_weight: default_hrtf_wet_weight(), reference_monitor: String::new(), diffuse_field_tuning: false, per_source_diffuse_field: false }
     }
 }
 
@@ -292,7 +296,7 @@ pub const OBJECT_EVENT_CAPACITY: usize = 65_536;
 impl MobileEngine {
     /// Create the engine. `hrtf_dir` is reserved for T1.12 (HRTF asset
     /// loading); the renderer's current defaults apply until then.
-    pub fn new(config: EngineConfig, _hrtf_dir: Option<&str>) -> EngineResult<MobileEngine> {
+    pub fn new(mut config: EngineConfig, _hrtf_dir: Option<&str>) -> EngineResult<MobileEngine> {
         if !config.reference_monitor.is_empty() && config.reference_monitor != sda_native_renderer::reference_room::ID { return Err("Unknown reference monitor".into()); }
         if !config.hrtf_wet_weight.is_finite() || !(0.0..=1.0).contains(&config.hrtf_wet_weight) {
             return Err("HRTF wet weight must be finite and in 0..=1".into());
@@ -303,10 +307,13 @@ impl MobileEngine {
                 config.output_channels
             ));
         }
+        config.per_source_diffuse_field =
+            config.diffuse_field_tuning && config.per_source_diffuse_field;
         let mut renderer = Engine::new(config.sample_rate, config.output_channels);
         if config.diffuse_field_tuning {
             renderer.set_listening_profile(sda_native_renderer::listening_profile::Settings {
                 diffuse_field_tuning: true,
+                per_source_diffuse_field: config.per_source_diffuse_field,
                 ..Default::default()
             })?;
         }
@@ -503,12 +510,13 @@ impl MobileEngine {
     pub fn set_reference_monitor(&mut self, path: &str, id: &str, gain: f32) -> EngineResult<()> {
         if self.sdar_source.is_some() { return Ok(()); }
         let update =
-            sda_native_renderer::live_spatial_cues::PreparedCueUpdate::load_reference_with_diffuse_field(
+            sda_native_renderer::live_spatial_cues::PreparedCueUpdate::load_reference_with_diffuse_field_mode(
                 path,
                 &self.config.layout,
                 id,
                 gain,
                 self.config.diffuse_field_tuning,
+                self.config.per_source_diffuse_field,
             )?;
         self.apply_spatial_cue_update(update)?;
         self.config.reference_monitor = id.to_owned();
@@ -521,19 +529,21 @@ impl MobileEngine {
     pub fn set_spatial_cue_gain(&mut self, path: &str, gain: f32) -> EngineResult<()> {
         if self.sdar_source.is_some(){return Ok(());}
         let update = if self.config.reference_monitor.is_empty() {
-            sda_native_renderer::live_spatial_cues::PreparedCueUpdate::load_with_diffuse_field(
+            sda_native_renderer::live_spatial_cues::PreparedCueUpdate::load_with_diffuse_field_mode(
                 path,
                 &self.config.layout,
                 gain,
                 self.config.diffuse_field_tuning,
+                self.config.per_source_diffuse_field,
             )?
         } else {
-            sda_native_renderer::live_spatial_cues::PreparedCueUpdate::load_reference_with_diffuse_field(
+            sda_native_renderer::live_spatial_cues::PreparedCueUpdate::load_reference_with_diffuse_field_mode(
                 path,
                 &self.config.layout,
                 &self.config.reference_monitor,
                 gain,
                 self.config.diffuse_field_tuning,
+                self.config.per_source_diffuse_field,
             )?
         };
         self.apply_spatial_cue_update(update)
@@ -997,6 +1007,8 @@ impl MobileEngine {
                 .set_listening_profile(settings)?;
         }
         self.config.diffuse_field_tuning = settings.diffuse_field_tuning;
+        self.config.per_source_diffuse_field =
+            settings.diffuse_field_tuning && settings.per_source_diffuse_field;
         Ok(())
     }
 
@@ -1496,13 +1508,15 @@ mod tests {
         engine.start(Arc::new(MobileTestOutput)).unwrap();
         wait_mobile_status(&engine, |status| status.hrtf_ready);
         let before = engine.config.diffuse_field_tuning;
+        let before_per_source = engine.config.per_source_diffuse_field;
         let error = engine
             .set_listening_profile(
-                r#"{"rear":1,"height":1,"bassDb":0,"trebleDb":0,"diffuseFieldTuning":true}"#,
+                r#"{"rear":1,"height":1,"bassDb":0,"trebleDb":0,"diffuseFieldTuning":true,"perSourceDiffuseField":true}"#,
             )
             .unwrap_err();
         assert!(error.contains("diffuse-field"), "{error}");
         assert_eq!(engine.config.diffuse_field_tuning, before);
+        assert_eq!(engine.config.per_source_diffuse_field, before_per_source);
         engine.stop();
         std::fs::remove_file(path).unwrap();
     }
@@ -1555,11 +1569,13 @@ mod tests {
         let legacy: EngineConfig =
             serde_json::from_str(r#"{"sampleRate":48000,"outputChannels":2}"#).unwrap();
         assert!(!legacy.diffuse_field_tuning);
+        assert!(!legacy.per_source_diffuse_field);
         let configured: EngineConfig = serde_json::from_str(
-            r#"{"sampleRate":48000,"outputChannels":2,"directObjectHrtf":true,"directionalHrtf":true,"hrtfWetWeight":0,"diffuseFieldTuning":true}"#,
+            r#"{"sampleRate":48000,"outputChannels":2,"directObjectHrtf":true,"directionalHrtf":true,"hrtfWetWeight":0,"diffuseFieldTuning":true,"perSourceDiffuseField":true}"#,
         )
         .unwrap();
         assert!(configured.diffuse_field_tuning);
+        assert!(configured.per_source_diffuse_field);
         let mut engine = MobileEngine::new(configured, None).unwrap();
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../apps/mobile/assets/hrtf-mobile-direct/hrtf-set.json");
@@ -1569,6 +1585,46 @@ mod tests {
             .as_ref()
             .unwrap()
             .hrtf_diffuse_field_enabled());
+        assert!(engine
+            .renderer
+            .as_ref()
+            .unwrap()
+            .hrtf_per_source_diffuse_field_enabled());
+
+        engine
+            .set_listening_profile(
+                r#"{"rear":1,"height":1,"bassDb":0,"trebleDb":0,"diffuseFieldTuning":false,"perSourceDiffuseField":true}"#,
+            )
+            .unwrap();
+        assert!(!engine.config.diffuse_field_tuning);
+        assert!(!engine.config.per_source_diffuse_field);
+        assert!(!engine
+            .renderer
+            .as_ref()
+            .unwrap()
+            .hrtf_per_source_diffuse_field_enabled());
+
+        engine
+            .set_listening_profile(
+                r#"{"rear":1,"height":1,"bassDb":0,"trebleDb":0,"diffuseFieldTuning":true,"perSourceDiffuseField":true}"#,
+            )
+            .unwrap();
+        assert!(engine.config.diffuse_field_tuning);
+        assert!(engine.config.per_source_diffuse_field);
+        assert!(engine
+            .renderer
+            .as_ref()
+            .unwrap()
+            .hrtf_per_source_diffuse_field_enabled());
+
+        let disabled = EngineConfig {
+            per_source_diffuse_field: true,
+            ..EngineConfig::default()
+        };
+        assert!(!MobileEngine::new(disabled, None)
+            .unwrap()
+            .config()
+            .per_source_diffuse_field);
     }
 
     #[test]

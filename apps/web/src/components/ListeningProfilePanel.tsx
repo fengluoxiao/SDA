@@ -4,7 +4,18 @@ type NumericKey = "rear" | "height" | "bassDb" | "trebleDb";
 const defaults: Profile = { rear: 1, height: 1, bassDb: 0, trebleDb: 0, diffuseFieldTuning: false, perSourceDiffuseField: false };
 const diffuseFieldDetail = "逐耳 HRTF 扩散场均衡（HDF/DTF）· 1/3 倍频程平滑与正则化 · 仅处理 HRTF，不分析歌曲、不创建缓存";
 const diffuseFieldDescription = "已由发布方完成扩散场均衡的 SADIE II 资产不会重复处理；逐耳校正不等同耳机 HpTF 或 .sdaheadphone 设备补偿。";
-const normalize = (value: Partial<Profile> | undefined): Profile => ({ ...defaults, ...value, perSourceDiffuseField: false });
+const perSourceLabel = "逐声道／对象扩散场";
+const perSourceDetail = "逐方向估计局部扩散场并限制 ±3 dB · 声床声道按当前格式的固定扬声器布局处理（Dolby 7.1.4／360RA-13 等预设），对象按实时相对方向处理 · 仅处理 HRTF/BRIR 系数，不分析歌曲、不创建缓存";
+const perSourceDescription = "需先开启“使用完全扩散场调音”；关闭总开关会自动关闭。已由发布方完成扩散场均衡的资产不会重复处理。";
+const normalize = (value: Partial<Profile> | undefined): Profile => {
+  const diffuseFieldTuning = value?.diffuseFieldTuning === true;
+  return {
+    ...defaults,
+    ...value,
+    diffuseFieldTuning,
+    perSourceDiffuseField: diffuseFieldTuning && value?.perSourceDiffuseField === true,
+  };
+};
 const rows: {key:NumericKey;label:string;min:number;max:number;step:number;description:string}[] = [
   {key:"rear",label:"后方辨识",min:.5,max:1.5,step:.1,description:"只调整原有细节，保留声源位置"},
   {key:"height",label:"上下辨识",min:.5,max:1.5,step:.1,description:"头顶和底部方向连续变化"},
@@ -21,7 +32,7 @@ export function ListeningProfilePanel({ calibrationDisabled = false, diffuseFiel
   const serial=useRef(0);
   if(!window.sdaDesktop?.setListeningProfile)return null;
   const apply=async(value:Profile,compare=false)=>{
-    const profile={...value,perSourceDiffuseField:false};
+    const profile=normalize(value);
     const token=++serial.current;
     try {
       if(!await window.sdaDesktop!.setListeningProfile!(profile))throw Error("试听设置未被接受");
@@ -29,13 +40,19 @@ export function ListeningProfilePanel({ calibrationDisabled = false, diffuseFiel
     }catch(e){if(token===serial.current)setError(String(e));}
   };
   const setDiffuseFieldTuning=(enabled:boolean)=>{
-    const next={...draft.current,diffuseFieldTuning:enabled,perSourceDiffuseField:false};
+    const next=normalize({...draft.current,diffuseFieldTuning:enabled});
     draft.current=next;setCandidate(next);
-    setOriginal(current=>({...current,diffuseFieldTuning:enabled,perSourceDiffuseField:false}));
+    setOriginal(current=>normalize({...current,diffuseFieldTuning:enabled}));
+    void apply(next);
+  };
+  const setPerSourceDiffuseField=(enabled:boolean)=>{
+    const next=normalize({...draft.current,perSourceDiffuseField:enabled});
+    draft.current=next;setCandidate(next);
+    setOriginal(current=>normalize({...current,perSourceDiffuseField:enabled}));
     void apply(next);
   };
   const resetCalibration=()=>{
-    const next={...defaults,diffuseFieldTuning:draft.current.diffuseFieldTuning,perSourceDiffuseField:false};
+    const next=normalize({...defaults,diffuseFieldTuning:draft.current.diffuseFieldTuning,perSourceDiffuseField:draft.current.perSourceDiffuseField});
     draft.current=next;setCandidate(next);void apply(next);
   };
   return <>
@@ -47,6 +64,13 @@ export function ListeningProfilePanel({ calibrationDisabled = false, diffuseFiel
         onChange={e=>setDiffuseFieldTuning(e.target.checked)} />
     </label>
     <p className="dim">{diffuseFieldDetail}。{diffuseFieldDescription}</p>
+    <label className="settings-switch" style={{opacity:candidate.diffuseFieldTuning?1:.55}} title={`${perSourceDetail}。${perSourceDescription}`}>
+      <span>{perSourceLabel} <small>固定声床方向 + 实时对象方向 · 仅处理 HRTF/BRIR · 无歌曲分析或缓存</small></span>
+      <input type="checkbox" role="switch" checked={candidate.perSourceDiffuseField}
+        disabled={!candidate.diffuseFieldTuning}
+        onChange={e=>setPerSourceDiffuseField(e.target.checked)} />
+    </label>
+    <p className="dim">{perSourceDetail}。{perSourceDescription}</p>
   </fieldset>
   <fieldset className="settings-group" disabled={calibrationDisabled}>
     <legend>耳机与个人试听校准</legend>

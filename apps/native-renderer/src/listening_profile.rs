@@ -10,13 +10,15 @@ pub struct Settings {
     pub height: f32,
     pub bass_db: f32,
     pub treble_db: f32,
-    /// Apply one conservative, per-ear diffuse-field correction to the active
+    /// Apply conservative, per-ear diffuse-field correction to the active
     /// HRTF/BRIR preparation when that asset has not already been equalized by
     /// its publisher. This never analyses programme audio or caches PCM.
     pub diffuse_field_tuning: bool,
-    /// Legacy preference-document field. The old four-band, per-source
-    /// approximation is no longer part of diffuse-field tuning. It is retained
-    /// only so older host JSON continues to deserialize and is normalized off.
+    /// Use a locally estimated diffuse-field correction for each measured HRTF
+    /// direction. Fixed bed channels select their documented speaker direction;
+    /// moving objects interpolate with the same weights as their HRIR. Requires
+    /// `diffuse_field_tuning`; assets with insufficient directions fall back to
+    /// the prepared global diffuse-field bank.
     pub per_source_diffuse_field: bool,
 }
 impl Default for Settings {
@@ -44,7 +46,8 @@ impl Settings {
         {
             return Err("试听参数超出范围".into());
         }
-        self.per_source_diffuse_field = false;
+        self.per_source_diffuse_field =
+            self.diffuse_field_tuning && self.per_source_diffuse_field;
         Ok(self)
     }
     pub(crate) fn directional(self, position: [f32; 3]) -> f32 {
@@ -191,7 +194,7 @@ mod tests {
         assert!(enabled.per_source_diffuse_field);
         let normalized = enabled.validate().unwrap();
         assert!(normalized.diffuse_field_tuning);
-        assert!(!normalized.per_source_diffuse_field);
+        assert!(normalized.per_source_diffuse_field);
         let legacy_only = Settings {
             diffuse_field_tuning: false,
             per_source_diffuse_field: true,
@@ -419,7 +422,12 @@ mod renderer_tests {
 
     #[test]
     fn diffuse_field_switch_preserves_direct_and_continuous_object_histories() {
-        for directional in [false, true] {
+        for (per_source, directional) in [
+            (false, false),
+            (false, true),
+            (true, false),
+            (true, true),
+        ] {
             let mut engine = configure_engine(
                 // Responses longer than one convolution partition leave a real
                 // tail in the next block, so a rebuilt zero-state graph cannot
@@ -486,9 +494,13 @@ mod renderer_tests {
             engine
                 .set_listening_profile(Settings {
                     diffuse_field_tuning: true,
+                    per_source_diffuse_field: per_source,
                     ..Default::default()
                 })
                 .unwrap();
+            let active = engine.active_hrtf_set.as_ref().unwrap();
+            assert!(active.diffuse_field_enabled());
+            assert_eq!(active.per_source_diffuse_field_enabled(), per_source);
             assert_eq!(engine.direct_mix, mix_before);
             assert_eq!(engine.sources["probe"].continuous_mix, continuous_before);
             if directional {
@@ -517,7 +529,7 @@ mod renderer_tests {
                 .sum();
             assert!(
                 tail_energy > 1e-10,
-                "diffuse-field switch reset the {directional} object convolution tail: {tail_energy}"
+                "diffuse-field switch reset the per_source={per_source}, directional={directional} object convolution tail: {tail_energy}"
             );
         }
     }
@@ -683,16 +695,16 @@ mod renderer_tests {
     }
 
     #[test]
-    fn engine_render_uses_hrtf_diffuse_field_for_objects_and_beds_and_ignores_legacy_field() {
+    fn engine_render_uses_direction_local_diffuse_field_for_objects_and_beds() {
         let off = render_scene(Default::default(), false);
-        let on = render_scene(
+        let global = render_scene(
             Settings {
                 diffuse_field_tuning: true,
                 ..Default::default()
             },
             false,
         );
-        let legacy = render_scene(
+        let per_source = render_scene(
             Settings {
                 diffuse_field_tuning: true,
                 per_source_diffuse_field: true,
@@ -700,26 +712,44 @@ mod renderer_tests {
             },
             false,
         );
-        assert!(off.iter().chain(&on).all(|sample| sample.is_finite()));
-        assert!(on.iter().zip(&off).any(|(a, b)| (*a - *b).abs() > 1e-7));
-        assert_eq!(
-            legacy, on,
-            "legacy perSourceDiffuseField created a second source-local filter"
-        );
+        assert!(off
+            .iter()
+            .chain(&global)
+            .chain(&per_source)
+            .all(|sample| sample.is_finite()));
+        assert!(global.iter().zip(&off).any(|(a, b)| (*a - b).abs() > 1e-7));
+        assert!(per_source
+            .iter()
+            .zip(&global)
+            .any(|(a, b)| (*a - b).abs() > 1e-7));
 
         let bed_off = render_scene(Default::default(), true);
-        let bed_on = render_scene(
+        let bed_global = render_scene(
             Settings {
                 diffuse_field_tuning: true,
                 ..Default::default()
             },
             true,
         );
+        let bed_per_source = render_scene(
+            Settings {
+                diffuse_field_tuning: true,
+                per_source_diffuse_field: true,
+                ..Default::default()
+            },
+            true,
+        );
         assert!(
-            bed_on
+            bed_global
                 .iter()
                 .zip(&bed_off)
                 .any(|(a, b)| (*a - *b).abs() > 1e-7)
+        );
+        assert!(
+            bed_per_source
+                .iter()
+                .zip(&bed_global)
+                .any(|(a, b)| (*a - b).abs() > 1e-7)
         );
     }
 }

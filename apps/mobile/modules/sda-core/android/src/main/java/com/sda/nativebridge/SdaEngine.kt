@@ -63,8 +63,8 @@ object SdaEngine {
     external fun nativeSetNearField(ptr: Long, enabled: Boolean, metresPerUnit: Float): String
     external fun nativeSetListeningProfile(ptr: Long, json: String): String
     external fun nativeSetSpatialEnhancement(ptr: Long, enabled: Boolean): String
-    external fun nativePrepareReferenceMonitor(path: String, layout: String, id: String, gain: Float, diffuseFieldTuning: Boolean): Long
-    external fun nativePrepareSpatialCues(path: String, layout: String, gain: Float, diffuseFieldTuning: Boolean): Long
+    external fun nativePrepareReferenceMonitor(path: String, layout: String, id: String, gain: Float, diffuseFieldTuning: Boolean, perSourceDiffuseField: Boolean): Long
+    external fun nativePrepareSpatialCues(path: String, layout: String, gain: Float, diffuseFieldTuning: Boolean, perSourceDiffuseField: Boolean): Long
     external fun nativeApplySpatialCues(ptr: Long, prepared: Long): String
     external fun nativeFreeSpatialCues(prepared: Long)
     external fun nativeClose(ptr: Long)

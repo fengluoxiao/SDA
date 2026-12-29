@@ -32,6 +32,12 @@ const PARALLEL_AREA_WORK: usize = 1_000_000;
 const PARALLEL_HDF_DIRECTIONS: usize = 32;
 const HDF_DIRECTION_BATCH: usize = 32;
 const PARALLEL_FIR_DIRECTIONS: usize = 32;
+const LOCAL_MIN_DIRECTIONS: usize = 8;
+const LOCAL_MIN_EFFECTIVE_NEIGHBOURS: f64 = 3.0;
+const LOCAL_SIGMA_MIN_DEGREES: f64 = 30.0;
+const LOCAL_SIGMA_MAX_DEGREES: f64 = 45.0;
+const LOCAL_MAX_RESIDUAL_DB: f64 = 3.0;
+const LOCAL_MAX_INTERAURAL_RESIDUAL_DB: f64 = 3.0;
 const METRIC_BANDS_HZ: [[f64; 2]; 3] = [[125.0, 500.0], [500.0, 4_000.0], [4_000.0, 16_000.0]];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -131,6 +137,627 @@ impl Filter {
             room_right,
         );
         (direct, room)
+    }
+}
+
+/// Direction-local diffuse-field correction for one prepared HRTF bank.
+///
+/// Classic diffuse-field equalisation averages every measured direction and
+/// applies one FIR per ear. A bed channel or object does not carry a
+/// programme-specific diffuse field of its own, so duplicating that FIR per
+/// source would be mathematically identical. This model instead estimates a
+/// local diffuse-field power around each measured direction, then anchors each
+/// local curve to the already-approved global diffuse-field correction at
+/// 1 kHz. The result is a precomputed FIR per direction: fixed bed speakers
+/// select their own direction, while moving objects interpolate the same FIR
+/// taps with the same spatial weights used for their HRIR.
+///
+/// Preparation uses only HRTF/BRIR coefficients. It never inspects programme
+/// PCM, creates a song cache, or runs during playback.
+#[derive(Clone, Debug)]
+pub(crate) struct LocalDiffuseField {
+    filters: Vec<Filter>,
+    sigma_degrees: f64,
+    max_residual_db: [f64; 2],
+    max_interaural_residual_db: f64,
+}
+
+impl LocalDiffuseField {
+    pub(crate) fn prepare(
+        cache: &[StereoIr],
+        sample_rate: u32,
+        global_filter: &Filter,
+    ) -> Result<Option<Self>, String> {
+        validate_bank(cache, sample_rate)?;
+        validate_filter(global_filter)?;
+        if cache.len() < LOCAL_MIN_DIRECTIONS {
+            return Ok(None);
+        }
+        let directions: Vec<[f64; 3]> = cache
+            .iter()
+            .map(|ir| unit_direction(ir.azimuth, ir.elevation))
+            .collect();
+        let area_weights = spherical_area_weights(cache);
+        let median_spacing = median_nearest_neighbour_angle(&directions)?;
+        let sigma_radians = (3.0 * median_spacing).clamp(
+            LOCAL_SIGMA_MIN_DEGREES.to_radians(),
+            LOCAL_SIGMA_MAX_DEGREES.to_radians(),
+        );
+        let kernels = local_kernels(&directions, &area_weights, sigma_radians)?;
+        let Some(kernels) = kernels else {
+            return Ok(None);
+        };
+
+        let dry_taps = cache.iter().map(|ir| ir.dry.len() / 2).max().unwrap_or(0);
+        let design_n = (dry_taps + 2 * COMMON_DELAY)
+            .next_power_of_two()
+            .max(DESIGN_MIN_FFT);
+        let mut planner = FftPlanner::<f64>::new();
+        let forward = planner.plan_fft_forward(design_n);
+        let inverse = planner.plan_fft_inverse(design_n);
+        let bands = local_band_centres();
+        let band_power =
+            local_band_power_bank(cache, sample_rate, design_n, forward.as_ref(), &bands)?;
+        let local_power = local_power_from_kernels(&band_power, &kernels, bands.len());
+        let global_1khz: [f64; 2] = std::array::from_fn(|ear| {
+            let taps = if ear == 0 {
+                &global_filter.left
+            } else {
+                &global_filter.right
+            };
+            fir_magnitude(taps, 1_000.0, sample_rate)
+        });
+        if global_1khz
+            .iter()
+            .any(|value| !value.is_finite() || *value <= 1.0e-12)
+        {
+            return Err("local diffuse-field global 1 kHz reference is invalid".into());
+        }
+        let reference_band = bands
+            .iter()
+            .position(|frequency| (*frequency - 1_000.0).abs() < 1.0e-9)
+            .ok_or("local diffuse-field 1 kHz band is missing")?;
+        let bins = design_n / 2 + 1;
+        let inverse_scratch_len = inverse.get_inplace_scratch_len();
+        let designed: Vec<Result<(Filter, [f64; 2], f64), String>> = local_power
+            .par_iter()
+            .enumerate()
+            .map_init(
+                || vec![C::new(0.0, 0.0); inverse_scratch_len],
+                |inverse_scratch, (direction, power)| {
+                    let local_1khz = [
+                        power[0][reference_band],
+                        power[1][reference_band],
+                    ];
+                    let mut local_ratio = [vec![1.0_f64; bins], vec![1.0_f64; bins]];
+                    let mut direction_residual = [0.0_f64; 2];
+                    let mut direction_ild = 0.0_f64;
+                    for bin in 0..bins {
+                        let frequency =
+                            bin as f64 * f64::from(sample_rate) / design_n as f64;
+                        let band = band_weight(frequency);
+                        if band <= 0.0 {
+                            continue;
+                        }
+                        for ear in 0..2 {
+                            let band_power = interpolate_local_band_power(
+                                &power[ear],
+                                &bands,
+                                frequency,
+                            );
+                            let correction =
+                                bounded_local_inverse_gain(local_1khz[ear], band_power);
+                            local_ratio[ear][bin] = 1.0 + band * (correction - 1.0);
+                        }
+                        let left = local_ratio[0][bin];
+                        let right = local_ratio[1][bin];
+                        let interaural_db = 20.0 * (left / right).log10();
+                        let clamped = interaural_db.clamp(
+                            -LOCAL_MAX_INTERAURAL_RESIDUAL_DB,
+                            LOCAL_MAX_INTERAURAL_RESIDUAL_DB,
+                        );
+                        direction_ild = direction_ild.max(clamped.abs());
+                        if clamped != interaural_db {
+                            let geometric = (left * right).sqrt();
+                            local_ratio[0][bin] =
+                                geometric * 10.0_f64.powf(clamped / 40.0);
+                            local_ratio[1][bin] =
+                                geometric * 10.0_f64.powf(-clamped / 40.0);
+                        }
+                        for ear in 0..2 {
+                            direction_residual[ear] = direction_residual[ear].max(
+                                20.0 * local_ratio[ear][bin].max(1.0e-12).log10().abs(),
+                            );
+                        }
+                    }
+                    let responses: [Vec<f64>; 2] = std::array::from_fn(|ear| {
+                        local_ratio[ear]
+                            .iter()
+                            .map(|ratio| {
+                                // Build the local diffuse-field response itself.
+                                // The global filter supplies the common 1 kHz
+                                // level anchor; multiplying it by `ratio` here
+                                // would equalize the same bank twice.
+                                global_1khz[ear] * ratio
+                            })
+                            .collect()
+                    });
+                    let filters: [Filter; 2] = std::array::from_fn(|ear| {
+                        design_local_filter(
+                            &responses[ear],
+                            design_n,
+                            inverse.as_ref(),
+                            inverse_scratch,
+                            global_1khz[ear],
+                            sample_rate,
+                        )
+                    });
+                    let [left, right] = filters;
+                    let left = left.left;
+                    let right = right.right;
+                    if left.iter().chain(&right).any(|value| !value.is_finite()) {
+                        return Err(format!(
+                            "local diffuse-field FIR direction {direction} is not finite"
+                        ));
+                    }
+                    if left.len() != FILTER_TAPS || right.len() != FILTER_TAPS {
+                        return Err("local diffuse-field FIR shape changed".into());
+                    }
+                    Ok((
+                        Filter::from_taps(left, right)?,
+                        direction_residual,
+                        direction_ild,
+                    ))
+                },
+            )
+            .collect();
+        let mut max_residual_db = [0.0_f64; 2];
+        let mut max_interaural_residual_db = 0.0_f64;
+        let mut filter_results = Vec::with_capacity(cache.len());
+        for result in designed {
+            let (filter, residual, ild) = result?;
+            for ear in 0..2 {
+                max_residual_db[ear] = max_residual_db[ear].max(residual[ear]);
+            }
+            max_interaural_residual_db = max_interaural_residual_db.max(ild);
+            filter_results.push(filter);
+        }
+        Ok(Some(Self {
+            filters: filter_results,
+            sigma_degrees: sigma_radians.to_degrees(),
+            max_residual_db,
+            max_interaural_residual_db,
+        }))
+    }
+
+    pub(crate) fn filters(&self) -> &[Filter] {
+        &self.filters
+    }
+
+    pub(crate) fn filter_for_weights(
+        &self,
+        weights: &[(usize, f64)],
+    ) -> Option<Filter> {
+        let mut left = vec![0.0_f64; FILTER_TAPS];
+        let mut right = vec![0.0_f64; FILTER_TAPS];
+        let mut total = 0.0_f64;
+        for &(index, weight) in weights {
+            if index >= self.filters.len()
+                || !weight.is_finite()
+                || weight < 0.0
+                || weight == 0.0
+            {
+                continue;
+            }
+            total += weight;
+            let filter = &self.filters[index];
+            for ((left_sum, right_sum), (&left_tap, &right_tap)) in left
+                .iter_mut()
+                .zip(&mut right)
+                .zip(filter.left.iter().zip(&filter.right))
+            {
+                *left_sum += weight * f64::from(left_tap);
+                *right_sum += weight * f64::from(right_tap);
+            }
+        }
+        if total <= 0.0 {
+            return None;
+        }
+        Filter::from_taps(
+            left.into_iter()
+                .map(|value| (value / total) as f32)
+                .collect(),
+            right
+                .into_iter()
+                .map(|value| (value / total) as f32)
+                .collect(),
+        )
+        .ok()
+    }
+
+    pub(crate) fn apply_to_bank(&self, cache: &[StereoIr]) -> Result<Vec<StereoIr>, String> {
+        if cache.len() != self.filters.len() {
+            return Err(format!(
+                "local diffuse-field model has {} filters for {} directions",
+                self.filters.len(),
+                cache.len()
+            ));
+        }
+        let max_taps = cache.iter().map(|ir| ir.dry.len() / 2).max().unwrap_or(0);
+        let convolution_length = (max_taps + FILTER_TAPS - 1).next_power_of_two();
+        let mut planner = FftPlanner::<f64>::new();
+        let forward = planner.plan_fft_forward(convolution_length);
+        let inverse = planner.plan_fft_inverse(convolution_length);
+        let forward_scratch_len = forward.get_inplace_scratch_len();
+        let inverse_scratch_len = inverse.get_inplace_scratch_len();
+        let scale = 1.0 / convolution_length as f64;
+        let process = |ir: &StereoIr,
+                       filter: &Filter,
+                       state: &mut (Vec<C>, Vec<C>, Vec<C>, Vec<C>)|
+         -> Result<StereoIr, String> {
+            let (buffer, filter_buffer, forward_scratch, inverse_scratch) = state;
+            let old_taps = ir.dry.len() / 2;
+            let old_wet_taps = ir.wet.len() / 2;
+            let new_taps = old_taps + FILTER_TAPS - 1;
+            let mut filtered = [Vec::new(), Vec::new()];
+            for (ear, taps) in [&filter.left, &filter.right].into_iter().enumerate() {
+                filter_buffer.fill(C::new(0.0, 0.0));
+                for (destination, &tap) in filter_buffer.iter_mut().zip(taps) {
+                    destination.re = f64::from(tap);
+                }
+                forward.process_with_scratch(filter_buffer, forward_scratch);
+
+                buffer.fill(C::new(0.0, 0.0));
+                let start = ear * old_taps;
+                for (destination, &sample) in buffer
+                    .iter_mut()
+                    .zip(&ir.dry[start..start + old_taps])
+                {
+                    destination.re = f64::from(sample);
+                }
+                forward.process_with_scratch(buffer, forward_scratch);
+                for (value, response) in buffer.iter_mut().zip(filter_buffer.iter()) {
+                    *value *= *response;
+                }
+                inverse.process_with_scratch(buffer, inverse_scratch);
+                filtered[ear] = buffer[..new_taps]
+                    .iter()
+                    .map(|value| (value.re * scale) as f32)
+                    .collect();
+            }
+            let [left, right] = filtered;
+            let old_left = &ir.dry[..old_taps];
+            let old_right = &ir.dry[old_taps..];
+            let (room_left, room_right) = compose_residual(
+                &left,
+                &right,
+                old_left,
+                old_right,
+                &ir.wet[..old_wet_taps],
+                &ir.wet[old_wet_taps..],
+            );
+            let mut dry = left;
+            dry.extend_from_slice(&right);
+            let mut wet = room_left;
+            wet.extend_from_slice(&room_right);
+            Ok(StereoIr {
+                azimuth: ir.azimuth,
+                elevation: ir.elevation,
+                dry,
+                wet,
+            })
+        };
+        let initial_state = || {
+            (
+                vec![C::new(0.0, 0.0); convolution_length],
+                vec![C::new(0.0, 0.0); convolution_length],
+                vec![C::new(0.0, 0.0); forward_scratch_len],
+                vec![C::new(0.0, 0.0); inverse_scratch_len],
+            )
+        };
+        if cache.len() >= PARALLEL_FIR_DIRECTIONS {
+            cache
+                .par_iter()
+                .zip(self.filters.par_iter())
+                .map_init(initial_state, |state, (ir, filter)| {
+                    process(ir, filter, state)
+                })
+                .collect()
+        } else {
+            let mut state = initial_state();
+            cache
+                .iter()
+                .zip(&self.filters)
+                .map(|(ir, filter)| process(ir, filter, &mut state))
+                .collect()
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sigma_degrees(&self) -> f64 {
+        self.sigma_degrees
+    }
+
+    #[cfg(test)]
+    pub(crate) fn max_residual_db(&self) -> [f64; 2] {
+        self.max_residual_db
+    }
+
+    #[cfg(test)]
+    pub(crate) fn max_interaural_residual_db(&self) -> f64 {
+        self.max_interaural_residual_db
+    }
+}
+
+fn median_nearest_neighbour_angle(directions: &[[f64; 3]]) -> Result<f64, String> {
+    if directions.len() < 2 {
+        return Err("local diffuse-field model requires at least two directions".into());
+    }
+    let mut nearest = Vec::with_capacity(directions.len());
+    for i in 0..directions.len() {
+        let mut minimum = std::f64::consts::PI;
+        for j in 0..directions.len() {
+            if i == j {
+                continue;
+            }
+            let angle = dot(directions[i], directions[j]).clamp(-1.0, 1.0).acos();
+            minimum = minimum.min(angle);
+        }
+        if !minimum.is_finite() {
+            return Err("local diffuse-field direction spacing is not finite".into());
+        }
+        nearest.push(minimum);
+    }
+    nearest.sort_by(|a, b| a.total_cmp(b));
+    Ok(nearest[nearest.len() / 2])
+}
+
+fn local_kernels(
+    directions: &[[f64; 3]],
+    area_weights: &[f64],
+    sigma: f64,
+) -> Result<Option<Vec<Vec<(usize, f64)>>>, String> {
+    let cutoff = (2.5 * sigma).min(std::f64::consts::PI);
+    let mut kernels = Vec::with_capacity(directions.len());
+    for (i, direction) in directions.iter().enumerate() {
+        let mut raw = Vec::new();
+        let mut total = 0.0_f64;
+        for (j, other) in directions.iter().enumerate() {
+            let angle = dot(*direction, *other).clamp(-1.0, 1.0).acos();
+            if angle > cutoff {
+                continue;
+            }
+            let weight = area_weights[j] * (-0.5 * (angle / sigma).powi(2)).exp();
+            if weight > 0.0 {
+                raw.push((j, weight));
+                total += weight;
+            }
+        }
+        if !total.is_finite() || total <= 0.0 {
+            return Err(format!(
+                "local diffuse-field direction {i} has no finite neighbourhood"
+            ));
+        }
+        let mut kernel: Vec<(usize, f64)> = raw
+            .into_iter()
+            .map(|(j, weight)| (j, weight / total))
+            .collect();
+        let effective = 1.0
+            / kernel
+                .iter()
+                .map(|(_, weight)| weight * weight)
+                .sum::<f64>()
+                .max(1.0e-30);
+        if effective < LOCAL_MIN_EFFECTIVE_NEIGHBOURS {
+            return Ok(None);
+        }
+        kernel.sort_by_key(|(index, _)| *index);
+        kernels.push(kernel);
+    }
+    Ok(Some(kernels))
+}
+
+fn local_band_centres() -> Vec<f64> {
+    // Standard base-10 one-third-octave centres, including exact 1 kHz and
+    // 16 kHz endpoints. The previous geometric loop from 80 Hz stopped at
+    // 12.9 kHz and then held that value across the entire remaining high band.
+    (-21..=12)
+        .map(|third| 1_000.0_f64 * 2.0_f64.powf(third as f64 / 3.0))
+        .collect()
+}
+
+fn local_band_power_bank(
+    cache: &[StereoIr],
+    sample_rate: u32,
+    fft_len: usize,
+    forward: &dyn Fft<f64>,
+    bands: &[f64],
+) -> Result<Vec<[Vec<f64>; 2]>, String> {
+    let scratch_len = forward.get_inplace_scratch_len();
+    let calculate = |ir: &StereoIr,
+                     buffer: &mut [C],
+                     scratch: &mut [C]|
+     -> [Vec<f64>; 2] {
+        let power = direction_power_spectra(ir, fft_len, forward, buffer, scratch);
+        std::array::from_fn(|ear| {
+            bands
+                .iter()
+                .map(|&frequency| {
+                    band_power_at_frequency(
+                        &power[ear],
+                        frequency,
+                        fft_len,
+                        sample_rate,
+                    )
+                })
+                .collect()
+        })
+    };
+    if cache.len() >= PARALLEL_HDF_DIRECTIONS && fft_len >= 1_024 {
+        Ok(cache
+            .par_iter()
+            .map_init(
+                || {
+                    (
+                        vec![C::new(0.0, 0.0); fft_len],
+                        vec![C::new(0.0, 0.0); scratch_len],
+                    )
+                },
+                |state, ir| calculate(ir, &mut state.0, &mut state.1),
+            )
+            .collect())
+    } else {
+        let mut buffer = vec![C::new(0.0, 0.0); fft_len];
+        let mut scratch = vec![C::new(0.0, 0.0); scratch_len];
+        Ok(cache
+            .iter()
+            .map(|ir| calculate(ir, &mut buffer, &mut scratch))
+            .collect())
+    }
+}
+
+fn band_power_at_frequency(
+    power: &[f64],
+    frequency: f64,
+    n: usize,
+    sample_rate: u32,
+) -> f64 {
+    let factor = 2.0_f64.powf(1.0 / 6.0);
+    let bin_hz = f64::from(sample_rate) / n as f64;
+    let nyquist = (power.len() - 1) as f64 * bin_hz;
+    let low = (frequency / factor).max(0.0);
+    let high = (frequency * factor).min(nyquist);
+    if high <= low {
+        return interpolate_linear(power, frequency / bin_hz).max(1.0e-30);
+    }
+    let ratio = high / low.max(f64::MIN_POSITIVE);
+    let mut sum = 0.0_f64;
+    for sample in 0..THIRD_OCTAVE_SAMPLES {
+        let fraction = (sample as f64 + 0.5) / THIRD_OCTAVE_SAMPLES as f64;
+        let probe = low * ratio.powf(fraction);
+        sum += interpolate_linear(power, probe / bin_hz);
+    }
+    (sum / THIRD_OCTAVE_SAMPLES as f64).max(1.0e-30)
+}
+
+fn local_power_from_kernels(
+    band_power: &[[Vec<f64>; 2]],
+    kernels: &[Vec<(usize, f64)>],
+    bands: usize,
+) -> Vec<[Vec<f64>; 2]> {
+    kernels
+        .iter()
+        .map(|kernel| {
+            std::array::from_fn(|ear| {
+                let mut local = vec![0.0_f64; bands];
+                for &(neighbour, weight) in kernel {
+                    for (sum, value) in local.iter_mut().zip(&band_power[neighbour][ear]) {
+                        *sum += weight * value;
+                    }
+                }
+                local
+            })
+        })
+        .collect()
+}
+
+fn interpolate_local_band_power(values: &[f64], centres: &[f64], frequency: f64) -> f64 {
+    if values.is_empty() || centres.len() != values.len() {
+        return 1.0e-30;
+    }
+    if frequency <= centres[0] {
+        return values[0].max(1.0e-30);
+    }
+    let last = centres.len() - 1;
+    if frequency >= centres[last] {
+        return values[last].max(1.0e-30);
+    }
+    let upper = centres.partition_point(|centre| *centre < frequency);
+    let lower = upper.saturating_sub(1).min(last);
+    let upper = upper.min(last);
+    if lower == upper {
+        return values[lower].max(1.0e-30);
+    }
+    let span = (centres[upper] / centres[lower]).ln();
+    let t = if span.abs() > 1.0e-12 {
+        (frequency / centres[lower]).ln() / span
+    } else {
+        0.0
+    }
+    .clamp(0.0, 1.0);
+    let low = values[lower].max(1.0e-30).ln();
+    let high = values[upper].max(1.0e-30).ln();
+    (low * (1.0 - t) + high * t).exp()
+}
+
+fn bounded_local_inverse_gain(reference_power: f64, local_power: f64) -> f64 {
+    // The local band table stores power, while `bounded_correction_gain`
+    // operates on the amplitude spectrum used by the global HDF design. Taking
+    // the square root is essential: without it a 6 dB local power excess would
+    // be inverted as 12 dB instead of 6 dB (and could even point the wrong way
+    // once the regularized ratio crossed one).
+    let local_amplitude_ratio =
+        (local_power.max(1.0e-30) / reference_power.max(1.0e-30)).sqrt();
+    bounded_correction_gain(local_amplitude_ratio, 1.0).clamp(
+        10.0_f64.powf(-LOCAL_MAX_RESIDUAL_DB / 20.0),
+        10.0_f64.powf(LOCAL_MAX_RESIDUAL_DB / 20.0),
+    )
+}
+
+fn design_local_filter(
+    response: &[f64],
+    design_n: usize,
+    inverse: &dyn Fft<f64>,
+    scratch: &mut [C],
+    target_1khz: f64,
+    sample_rate: u32,
+) -> Filter {
+    let bins = design_n / 2 + 1;
+    debug_assert_eq!(response.len(), bins);
+    let mut spectrum = vec![C::new(0.0, 0.0); design_n];
+    for (bin, &magnitude) in response.iter().enumerate() {
+        spectrum[bin].re = magnitude;
+        if bin > 0 && bin < design_n / 2 {
+            spectrum[design_n - bin].re = magnitude;
+        }
+    }
+    inverse.process_with_scratch(&mut spectrum, scratch);
+    let scale = 1.0 / design_n as f64;
+    let mut taps = vec![0.0_f64; FILTER_TAPS];
+    for (index, tap) in taps.iter_mut().enumerate() {
+        let offset = index as isize - COMMON_DELAY as isize;
+        let wrapped = offset.rem_euclid(design_n as isize) as usize;
+        *tap = spectrum[wrapped].re * scale;
+    }
+    for index in 0..FILTER_TAPS / 2 {
+        let mirror = FILTER_TAPS - 1 - index;
+        let value = 0.5 * (taps[index] + taps[mirror]);
+        taps[index] = value;
+        taps[mirror] = value;
+    }
+    let actual_1khz = fir_magnitude(&taps, 1_000.0, sample_rate);
+    let scale = if actual_1khz.is_finite() && actual_1khz > 1.0e-12 {
+        target_1khz / actual_1khz
+    } else {
+        1.0
+    };
+    let coefficients: Vec<f32> = taps
+        .into_iter()
+        .map(|tap| {
+            let value = tap * scale;
+            if value.is_finite() {
+                value as f32
+            } else {
+                f32::NAN
+            }
+        })
+        .collect();
+    // A one-ear response is designed in both fields and then selected by the
+    // caller; returning the same vector in both channels keeps this helper
+    // deterministic. Callers always extract the ear they designed.
+    Filter {
+        left: coefficients.clone(),
+        right: coefficients,
     }
 }
 
@@ -1235,6 +1862,10 @@ fn unit_direction(azimuth: f64, elevation: f64) -> [f64; 3] {
     let az = azimuth.to_radians();
     let el = elevation.to_radians();
     [-az.sin() * el.cos(), az.cos() * el.cos(), el.sin()]
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 fn smooth_third_octave_power(power: &[f64], n: usize, sample_rate: u32) -> Vec<f64> {
@@ -2445,5 +3076,197 @@ mod tests {
             raw_report.max_ild_change_db,
             raw_residual,
         );
+    }
+
+    #[test]
+    fn local_diffuse_field_design_is_direction_specific_bounded_and_anchored() {
+        let original = synthetic_bank(24, 96, 256);
+        let mut global_bank = original.clone();
+        let global = equalize_bank(&mut global_bank, TEST_RATE, Provenance::NotEqualized)
+            .unwrap()
+            .filter;
+        let model = LocalDiffuseField::prepare(&original, TEST_RATE, &global)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(model.filters().len(), original.len());
+        assert!((30.0..=45.0).contains(&model.sigma_degrees()));
+        assert!(model
+            .max_residual_db()
+            .iter()
+            .all(|value| *value <= 3.0 + 1.0e-9));
+        assert!(model.max_interaural_residual_db() <= 3.0 + 1.0e-9);
+
+        let mut different = false;
+        for (index, filter) in model.filters().iter().enumerate() {
+            assert!(filter
+                .left
+                .iter()
+                .chain(&filter.right)
+                .all(|tap| tap.is_finite()));
+            for taps in [&filter.left, &filter.right] {
+                assert_eq!(taps.len(), FILTER_TAPS);
+                for i in 0..FILTER_TAPS / 2 {
+                    assert!(
+                        (taps[i] - taps[FILTER_TAPS - 1 - i]).abs() <= 1.0e-6,
+                        "direction {index} lost its common-delay linear phase"
+                    );
+                }
+            }
+            for (ear, taps) in [&filter.left, &filter.right].into_iter().enumerate() {
+                let global_taps = if ear == 0 {
+                    &global.left
+                } else {
+                    &global.right
+                };
+                let local_1k = fir_magnitude(taps, 1_000.0, TEST_RATE);
+                let global_1k = fir_magnitude(global_taps, 1_000.0, TEST_RATE);
+                assert!(
+                    (20.0 * (local_1k / global_1k).log10()).abs() < 0.02,
+                    "direction {index} ear {ear} did not retain the global 1 kHz anchor"
+                );
+            }
+            if index > 0 {
+                different |= filter.left != model.filters()[0].left
+                    || filter.right != model.filters()[0].right;
+            }
+        }
+        assert!(
+            different,
+            "direction-local model returned one identical filter everywhere"
+        );
+        assert!(model.filter_for_weights(&[]).is_none());
+        assert!(model.filter_for_weights(&[(usize::MAX, 1.0)]).is_none());
+
+        let anchored = model.filter_for_weights(&[(3, 1.0)]).unwrap();
+        assert_eq!(anchored.left, model.filters()[3].left);
+        assert_eq!(anchored.right, model.filters()[3].right);
+        let mixed = model
+            .filter_for_weights(&[(3, 0.25), (7, 0.75)])
+            .unwrap();
+        for index in 0..FILTER_TAPS {
+            let expected = 0.25 * f64::from(model.filters()[3].left[index])
+                + 0.75 * f64::from(model.filters()[7].left[index]);
+            assert!((f64::from(mixed.left[index]) - expected).abs() < 2.0e-7);
+        }
+    }
+
+    #[test]
+    fn local_diffuse_field_power_correction_has_the_right_direction_and_bounds() {
+        let boosted = bounded_local_inverse_gain(1.0, 0.25);
+        let cut = bounded_local_inverse_gain(1.0, 4.0);
+        assert!((boosted - 10.0_f64.powf(3.0 / 20.0)).abs() < 1.0e-9);
+        assert!((cut - 10.0_f64.powf(-3.0 / 20.0)).abs() < 1.0e-9);
+        assert!(boosted > 1.0 && cut < 1.0);
+    }
+
+    #[test]
+    fn local_diffuse_field_matches_global_for_an_isotropic_bank_and_scales_as_one_reference() {
+        let prototype = synthetic_bank(24, 96, 0).remove(0);
+        let uniform: Vec<StereoIr> = (0..24)
+            .map(|index| {
+                let z = 1.0 - 2.0 * (index as f64 + 0.5) / 24.0;
+                let azimuth = index as f64 * 137.507_764 - 180.0;
+                StereoIr {
+                    azimuth,
+                    elevation: z.asin().to_degrees(),
+                    dry: prototype.dry.clone(),
+                    wet: vec![],
+                }
+            })
+            .collect();
+        let mut equalized = uniform.clone();
+        let global = equalize_bank(&mut equalized, TEST_RATE, Provenance::NotEqualized)
+            .unwrap()
+            .filter;
+        let model = LocalDiffuseField::prepare(&uniform, TEST_RATE, &global)
+            .unwrap()
+            .unwrap();
+        assert!(model
+            .filters()
+            .iter()
+            .all(|filter| filter.left == model.filters()[0].left
+                && filter.right == model.filters()[0].right));
+        for frequency in [250.0, 500.0, 1_000.0, 2_000.0, 4_000.0, 8_000.0, 16_000.0] {
+            for ear in 0..2 {
+                let global_taps = if ear == 0 {
+                    &global.left
+                } else {
+                    &global.right
+                };
+                let local_taps = if ear == 0 {
+                    &model.filters()[0].left
+                } else {
+                    &model.filters()[0].right
+                };
+                let difference = 20.0
+                    * (fir_magnitude(local_taps, frequency, TEST_RATE)
+                        / fir_magnitude(global_taps, frequency, TEST_RATE))
+                    .log10();
+                assert!(
+                    difference.abs() < 1.5,
+                    "isotropic local response differed from global by {difference:.3} dB at {frequency} Hz ear {ear}"
+                );
+            }
+        }
+
+        // Companion libraries can carry a large frequency-independent reference
+        // scalar. Local shape must survive that alignment rather than being
+        // flattened by an absolute clamp before the 1 kHz rescale.
+        let reference_gain = 4.0_f32;
+        let scaled_global = Filter::from_taps(
+            global.left.iter().map(|tap| tap * reference_gain).collect(),
+            global.right.iter().map(|tap| tap * reference_gain).collect(),
+        )
+        .unwrap();
+        let scaled_model =
+            LocalDiffuseField::prepare(&uniform, TEST_RATE, &scaled_global)
+                .unwrap()
+                .unwrap();
+        for ear in 0..2 {
+            let base_taps = if ear == 0 {
+                &model.filters()[0].left
+            } else {
+                &model.filters()[0].right
+            };
+            let scaled_taps = if ear == 0 {
+                &scaled_model.filters()[0].left
+            } else {
+                &scaled_model.filters()[0].right
+            };
+            let shape_error = base_taps
+                .iter()
+                .zip(scaled_taps)
+                .map(|(base, scaled)| (f64::from(*scaled) / f64::from(reference_gain)
+                    - f64::from(*base))
+                    .abs())
+                .fold(0.0_f64, f64::max);
+            assert!(shape_error < 2.0e-5, "scaled companion shape error {shape_error:.3e}");
+        }
+    }
+
+    #[test]
+    fn local_diffuse_field_centres_cover_exact_one_and_sixteen_khz() {
+        let centres = local_band_centres();
+        assert!(centres.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(centres
+            .iter()
+            .any(|frequency| (*frequency - 1_000.0).abs() < 1.0e-9));
+        assert!(centres
+            .iter()
+            .any(|frequency| (*frequency - 16_000.0).abs() < 1.0e-9));
+        assert!((centres[0] - 1_000.0 * 2.0_f64.powf(-21.0 / 3.0)).abs() < 1.0e-9);
+        assert!((centres[centres.len() - 1] - 16_000.0).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn local_diffuse_field_falls_back_when_grid_has_too_few_directions() {
+        let bank = synthetic_bank(7, 96, 0);
+        let filter = equalize_bank(&mut bank.clone(), TEST_RATE, Provenance::NotEqualized)
+            .unwrap()
+            .filter;
+        assert!(LocalDiffuseField::prepare(&bank, TEST_RATE, &filter)
+            .unwrap()
+            .is_none());
     }
 }
