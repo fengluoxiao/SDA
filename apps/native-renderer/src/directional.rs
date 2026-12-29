@@ -127,6 +127,14 @@ struct PostInterpolationLocalDiffuseField {
     fft_length: usize,
     forward: std::sync::Arc<dyn rustfft::Fft<f64>>,
     inverse: std::sync::Arc<dyn rustfft::Fft<f64>>,
+    /// Zero-phase magnitude spectra for every measured direction and ear.
+    ///
+    /// Every local FIR is symmetric around `COMMON_DELAY`, so its DFT is a real
+    /// magnitude times one common delay phasor. Storing only the half spectrum
+    /// lets the moving-source path interpolate filter spectra directly instead
+    /// of interpolating taps and performing another forward FFT.
+    local_spectra: Vec<[Vec<f32>; 2]>,
+    delay_phasor: Vec<rustfft::num_complex::Complex64>,
 }
 
 impl PostInterpolationLocalDiffuseField {
@@ -140,6 +148,40 @@ impl PostInterpolationLocalDiffuseField {
         let mut planner = rustfft::FftPlanner::<f64>::new();
         let forward = planner.plan_fft_forward(fft_length);
         let inverse = planner.plan_fft_inverse(fft_length);
+        let bins = fft_length / 2 + 1;
+        let local_spectra = model
+            .filters()
+            .iter()
+            .map(|filter| {
+                let taps = filter.taps_pair();
+                std::array::from_fn(|ear| {
+                    let ear_taps = if ear == 0 { taps.0 } else { taps.1 };
+                    let mut spectrum =
+                        vec![rustfft::num_complex::Complex64::new(0.0, 0.0); fft_length];
+                    for (index, &tap) in ear_taps.iter().enumerate() {
+                        let offset =
+                            index as isize - crate::diffuse_field::COMMON_DELAY as isize;
+                        let wrapped = offset.rem_euclid(fft_length as isize) as usize;
+                        spectrum[wrapped].re = f64::from(tap);
+                    }
+                    forward.process(&mut spectrum);
+                    debug_assert!(spectrum[..bins]
+                        .iter()
+                        .all(|value| value.im.abs() <= 1.0e-7 * value.re.abs().max(1.0)));
+                    spectrum[..bins]
+                        .iter()
+                        .map(|value| value.re as f32)
+                        .collect()
+                })
+            })
+            .collect();
+        let delay = crate::diffuse_field::COMMON_DELAY as f64;
+        let delay_phasor = (0..bins)
+            .map(|bin| {
+                let phase = -2.0 * std::f64::consts::PI * bin as f64 * delay / fft_length as f64;
+                rustfft::num_complex::Complex64::new(phase.cos(), phase.sin())
+            })
+            .collect();
         Self {
             model,
             global_filter,
@@ -148,6 +190,8 @@ impl PostInterpolationLocalDiffuseField {
             fft_length,
             forward,
             inverse,
+            local_spectra,
+            delay_phasor,
         }
     }
 
@@ -157,10 +201,98 @@ impl PostInterpolationLocalDiffuseField {
         right: &[f32],
         weights: Option<&[(usize, f64)]>,
     ) -> (Vec<f32>, Vec<f32>) {
-        match weights.and_then(|weights| self.model.filter_for_weights(weights)) {
-            Some(filter) => self.apply_filter(&filter, left, right),
+        match weights.and_then(|weights| self.normalized_weights(weights)) {
+            Some(weights) => self.apply_weights(&weights, left, right),
             None => self.global_filter.apply(left, right),
         }
+    }
+
+    fn normalized_weights(&self, weights: &[(usize, f64)]) -> Option<Vec<(usize, f64)>> {
+        let mut normalized = Vec::with_capacity(weights.len());
+        let mut total = 0.0;
+        for &(index, weight) in weights {
+            if index >= self.local_spectra.len()
+                || !weight.is_finite()
+                || weight < 0.0
+                || weight == 0.0
+            {
+                continue;
+            }
+            total += weight;
+            normalized.push((index, weight));
+        }
+        if total <= 0.0 {
+            return None;
+        }
+        for (_, weight) in &mut normalized {
+            *weight /= total;
+        }
+        Some(normalized)
+    }
+
+    /// Apply a weighted local filter directly in the frequency domain.
+    ///
+    /// Spatial interpolation is linear, so summing the prepared direction
+    /// spectra is equivalent to interpolating FIR taps. This removes the two
+    /// filter forward FFTs that the moving-source path previously performed for
+    /// every update. One input spectrum and one pair of scratch buffers are
+    /// reused for both ears.
+    fn apply_weights(
+        &self,
+        weights: &[(usize, f64)],
+        left: &[f32],
+        right: &[f32],
+    ) -> (Vec<f32>, Vec<f32>) {
+        if left.len() != self.input_length || right.len() != self.input_length {
+            let filter = self
+                .model
+                .filter_for_weights(weights)
+                .expect("normalized local weights were non-empty");
+            return self.apply_filter(&filter, left, right);
+        }
+        let mut forward_scratch = vec![
+            rustfft::num_complex::Complex64::new(0.0, 0.0);
+            self.forward.get_inplace_scratch_len()
+        ];
+        let mut inverse_scratch = vec![
+            rustfft::num_complex::Complex64::new(0.0, 0.0);
+            self.inverse.get_inplace_scratch_len()
+        ];
+        let mut spectrum =
+            vec![rustfft::num_complex::Complex64::new(0.0, 0.0); self.fft_length];
+        let bins = self.fft_length / 2 + 1;
+        let scale = 1.0 / self.fft_length as f64;
+        let mut output = [Vec::new(), Vec::new()];
+        for ear in 0..2 {
+            spectrum.fill(rustfft::num_complex::Complex64::new(0.0, 0.0));
+            let input = if ear == 0 { left } else { right };
+            for (destination, &sample) in spectrum.iter_mut().zip(input) {
+                destination.re = f64::from(sample);
+            }
+            self.forward
+                .process_with_scratch(&mut spectrum, &mut forward_scratch);
+            for bin in 0..bins {
+                let magnitude: f64 = weights
+                    .iter()
+                    .map(|&(index, weight)| {
+                        weight * f64::from(self.local_spectra[index][ear][bin])
+                    })
+                    .sum();
+                let response = self.delay_phasor[bin] * magnitude;
+                spectrum[bin] *= response;
+                if bin > 0 && bin < self.fft_length / 2 {
+                    spectrum[self.fft_length - bin] *= response.conj();
+                }
+            }
+            self.inverse
+                .process_with_scratch(&mut spectrum, &mut inverse_scratch);
+            output[ear] = spectrum[..self.output_length]
+                .iter()
+                .map(|value| (value.re * scale) as f32)
+                .collect();
+        }
+        let [left, right] = output;
+        (left, right)
     }
 
     fn apply_filter(
@@ -3704,6 +3836,44 @@ mod tests {
             "local post-filtered seam discontinuity was {}",
             (error / energy.max(1.0e-20)).sqrt()
         );
+
+        // Prepared direction spectra must reproduce the old interpolate-taps
+        // convolution for exact anchors, normalized mixed weights, raw weights
+        // that still need normalization, and both sides of the azimuth seam.
+        let local = grid
+            .post_interpolation_local_diffuse_field
+            .as_deref()
+            .unwrap();
+        let mut input_left = vec![0.0_f32; local.input_length];
+        let mut input_right = vec![0.0_f32; local.input_length];
+        for index in 0..local.input_length {
+            let x = index as f32;
+            input_left[index] = (x * 0.173).sin() * (-x / 310.0).exp();
+            input_right[index] = (x * 0.197 + 0.4).cos() * (-x / 290.0).exp();
+        }
+        let cases = [
+            ("anchor", vec![(0, 1.0)]),
+            ("mixed", vec![(0, 0.25), (1, 0.75)]),
+            ("front", grid.weights_for_audit(15.0, 0.0)),
+            ("west", grid.weights_for_audit(-179.999, 0.0)),
+            ("east", grid.weights_for_audit(179.999, 0.0)),
+        ];
+        for (name, weights) in cases {
+            let filter = local.model.filter_for_weights(&weights).unwrap();
+            let expected = local.apply_filter(&filter, &input_left, &input_right);
+            let actual = local.apply(&input_left, &input_right, Some(&weights));
+            let error = expected
+                .0
+                .iter()
+                .chain(&expected.1)
+                .zip(actual.0.iter().chain(&actual.1))
+                .map(|(a, b)| (*a - *b).abs())
+                .fold(0.0_f32, f32::max);
+            assert!(
+                error < 2.0e-6,
+                "prepared local spectra changed {name} by {error:.3e}"
+            );
+        }
     }
 
     #[test]
