@@ -81,11 +81,7 @@ fn actual_mobile_alac_bass_output() {
                 let frame = adapter
                     .live_sda_frame(chunk, upmix, (i * 4096) as u64)
                     .unwrap();
-                let reference = vec![
-                    chunk.iter().step_by(2).copied().collect(),
-                    chunk.iter().skip(1).step_by(2).copied().collect(),
-                ];
-                e.feed_alac_pcm(frame, reference).unwrap();
+                e.feed_alac_pcm(frame).unwrap();
                 if i % 12 == 0 || e.balance.gain_db != previous_gain {
                     trace.push(serde_json::json!({
                         "submittedSeconds": (i * 4096 + chunk.len() / 2) as f64 / 48000.,
@@ -231,11 +227,7 @@ fn matched_programme_loudness(
                     let frame = adapter
                         .live_sda_frame(chunk, mode == "upmix", (i * 4096) as u64)
                         .unwrap();
-                    let original = vec![
-                        chunk.iter().step_by(2).copied().collect(),
-                        chunk.iter().skip(1).step_by(2).copied().collect(),
-                    ];
-                    e.feed_alac_pcm(frame, original).unwrap();
+                    e.feed_alac_pcm(frame).unwrap();
                 }
             }
             e.finish().unwrap();

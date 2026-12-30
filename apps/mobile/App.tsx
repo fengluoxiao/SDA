@@ -63,7 +63,7 @@ interface SdaEngineModule extends MpeghMp4Host {
   discardPickerCopy?(uri: string): Promise<boolean>;
   metadata(uri: string): Promise<string>;
   durationMs(uri: string): Promise<number>;
-  playUri(uri: string, displayName: string, headYawDegrees: number, contentHash: string): Promise<string>;
+  playUri(uri: string, displayName: string, headYawDegrees: number, contentHash: string, programmeLoudnessLufs?: number | null): Promise<string>;
   seekTo?(positionMs: number, contentHash: string): Promise<boolean>;
   pause(): boolean;
   resume(): boolean;
@@ -543,7 +543,8 @@ export default class App extends React.Component<Record<string, never>, State> {
         }
         if (prepared) {
           track.uri = prepared.uri;
-          track.metadata = { ...track.metadata, durationMs: prepared.durationMs || track.metadata.durationMs };
+          track.metadata = { ...track.metadata, durationMs: prepared.durationMs || track.metadata.durationMs,
+            programmeLoudnessLufs: prepared.programmeLoudnessLufs };
         }
         if (lyricsTarget) lyricPreparation.bind(lyricsToken, contentHash, lyricTrackMetadata(track.metadata));
         if (this.getEngine().retainQueueTrack) {
@@ -674,9 +675,13 @@ export default class App extends React.Component<Record<string, never>, State> {
       if (!this.poller) this.restartStatusPolling();
       this.setState({ hrtfStatus: engine.hrtfStatus() });
       const imported = await this.prepareTrack(track);
+      if (imported?.programmeLoudnessLufs !== undefined) {
+        track.metadata = { ...track.metadata, programmeLoudnessLufs: imported.programmeLoudnessLufs };
+      }
       this.syncNativeQueue();
       // playUri owns stop/start atomically; do not stop audio before asynchronous preparation.
-      await engine.playUri(imported?.uri ?? track.uri, imported?.name ?? track.playbackName ?? track.name, this.state.headYaw, track.contentHash);
+      await engine.playUri(imported?.uri ?? track.uri, imported?.name ?? track.playbackName ?? track.name, this.state.headYaw, track.contentHash,
+        imported?.programmeLoudnessLufs ?? track.metadata.programmeLoudnessLufs ?? null);
       engine.setNowPlayingMetadata?.(track.contentHash, JSON.stringify({ ...track.metadata, durationMs: imported?.durationMs || track.metadata.durationMs }));
       if (imported?.durationMs) this.setState({ durationMs: imported.durationMs });
       const settings = JSON.parse(engine.renderingSettings());

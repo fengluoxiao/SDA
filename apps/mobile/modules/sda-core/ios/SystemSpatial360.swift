@@ -23,11 +23,14 @@ final class SystemSpatial360 {
  var balanceEnabled = false
  var inputFinished = false
  var decodedInputStarted = false
- var measurementReady = false
+ var measurementReady = true
  var firstSubmissionBalanced = false
  var pendingSamples: [(sample: CMSampleBuffer, end: UInt64)] = []
  var interruptionRecoveries = 0
  var pcm = [Float](repeating: 0, count: 1024*12)
+ private var programmeLoudnessSource: (path:String, codec:String)?
+ private var programmeLoudnessValue: Double?
+ private var hasProgrammeLoudness = false
  init(decodeReply: (UnsafeMutablePointer<CChar>?) throws -> Any, volume: Float, alacUpmix: Bool? = nil, sourceCodec: String = "mpegh") throws {
   self.sourceCodec = alacUpmix == nil ? sourceCodec : "alac"
   self.alacUpmix = alacUpmix
@@ -73,6 +76,23 @@ final class SystemSpatial360 {
   guard alacUpmix != nil else { return }
   alacUpmix = enabled
   sda_ios_alac_speakers_upmix(decoder,enabled)
+ }
+ /// Read existing MP4 loudness metadata once, before any compressed bytes or
+ /// PCM reach the decoder. Missing metadata keeps the shared fixed source trim.
+ func loadProgrammeLoudness(_ path: String, codec: String,
+  decodeReply: (UnsafeMutablePointer<CChar>?) throws -> Any) throws {
+  let value = try decodeReply(sda_ios_speakers_load_programme_loudness(decoder,path,codec))
+  programmeLoudnessSource = (path,codec)
+  programmeLoudnessValue = nil
+  hasProgrammeLoudness = (value as? [String:Any])?["found"] as? Bool == true
+  measurementReady = true
+ }
+ func setProgrammeLoudness(_ lufs: Double,
+  decodeReply: (UnsafeMutablePointer<CChar>?) throws -> Any) throws {
+  _ = try decodeReply(sda_ios_speakers_set_programme_loudness(decoder,lufs))
+  programmeLoudnessValue = lufs
+  hasProgrammeLoudness = true
+  measurementReady = true
  }
  func close() {
   guard !closed else { return }; closed = true
@@ -194,7 +214,17 @@ final class SystemSpatial360 {
   decoder = next; closed = false; decodedInputStarted = false
   sda_ios_speakers_apple_loudness(decoder,appleLoudness)
   sda_ios_speakers_balance(decoder,balanceEnabled)
-  try setMeasurement(value,decodeReply:decodeReply)
+  if let source = programmeLoudnessSource {
+   let value = try decodeReply(sda_ios_speakers_load_programme_loudness(decoder,source.path,source.codec))
+   hasProgrammeLoudness = (value as? [String:Any])?["found"] as? Bool == true
+  }
+  if let loudness = programmeLoudnessValue {
+   _ = try decodeReply(sda_ios_speakers_set_programme_loudness(decoder,loudness))
+   hasProgrammeLoudness = true
+  }
+  if !hasProgrammeLoudness {
+   try setMeasurement(value,decodeReply:decodeReply)
+  }
  }
  func setMeasurement(_ value: String, decodeReply: (UnsafeMutablePointer<CChar>?) throws -> Any) throws {
   _ = try decodeReply(sda_ios_speakers_measured(decoder,value)); measurementReady = true

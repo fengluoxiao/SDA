@@ -5,6 +5,7 @@ import { fromByteArray, toByteArray } from "base64-js";
 export interface MpeghMp4Host {
   mp4ImportChunkBytes?(): number;
   extractMp4ImportNative?(token: string): Promise<string>;
+  mp4ImportProgrammeLoudness?(token: string, codec: string): Promise<string>;
   beginMp4Import(uri: string): Promise<string>;
   readMp4Import(token: string, offset: number, count: number): Promise<string>;
   appendMp4Import(token: string, bytes: string): Promise<void>;
@@ -23,12 +24,14 @@ export async function prepare360RaMp4(host: MpeghMp4Host, uri: string, name: str
   onProgress?.({ fraction: 0, stage: "读取容器" });
   const { token, size } = JSON.parse(await host.beginMp4Import(uri)) as { token: string; size: number };
   let selected = false, otherCodec = false, raw = false, ac4 = false, av3a = false, durationMs = 0, failure: string | undefined;
+  let selectedCodec = "";
   let packetCount = 0;
   const packets: Uint8Array[] = [];
   const demuxer = new Mp4Demuxer({
     onTrack(track) {
       if (track.codec !== "mha1" && track.codec !== "mhm1" && track.codec !== "ac-4" && track.codec !== "av3a") { otherCodec = true; return; }
       selected = true;
+      selectedCodec = track.codec;
       ac4 = track.codec === "ac-4";
       av3a = track.codec === "av3a";
       raw = track.codec === "mha1";
@@ -66,12 +69,13 @@ export async function prepare360RaMp4(host: MpeghMp4Host, uri: string, name: str
   try {
     if (host.extractMp4ImportNative) {
       onProgress?.({ fraction: 0.05, stage: "解析音轨" });
-      const result = JSON.parse(await host.extractMp4ImportNative(token)) as null | { codec: string; durationMs: number; packetCount: number; bytes: number };
+      const result = JSON.parse(await host.extractMp4ImportNative(token)) as null | { codec: string; durationMs: number; packetCount: number; bytes: number; programmeLoudnessLufs?: number | null };
       if (result) {
         if (!["mha1", "mhm1", "av3a"].includes(result.codec) || !Number.isSafeInteger(result.packetCount) || result.packetCount <= 0 || !Number.isSafeInteger(result.bytes) || result.bytes <= 0 || !Number.isFinite(result.durationMs) || result.durationMs < 0) throw new Error("原生音轨提取结果无效");
         const playbackUri = await host.finishMp4Import(token);
         onProgress?.({ fraction: 1, stage: "音轨已就绪" });
         return { uri: playbackUri, name: `${name}.${result.codec === "av3a" ? "av3a" : "mhas"}`, durationMs: result.durationMs,
+          programmeLoudnessLufs: validProgrammeLoudness(result.programmeLoudnessLufs),
           adopt: () => host.adoptMp4Import?.(token), release: () => host.discardMp4Import(token) };
       }
     }
@@ -94,13 +98,25 @@ export async function prepare360RaMp4(host: MpeghMp4Host, uri: string, name: str
     demuxer.flush();
     await writePackets();
     if (!selected || !packetCount) throw new Error("MP4 中没有可播放的 Atmos/360RA/Audio Vivid 音轨");
+    // This is a bounded moov-only read from the original picker file. It does
+    // not decode PCM, scan programme audio, or persist a measurement cache.
+    const programmeLoudnessLufs = host.mp4ImportProgrammeLoudness
+      ? validProgrammeLoudness(JSON.parse(await host.mp4ImportProgrammeLoudness(token, selectedCodec)))
+      : undefined;
     const playbackUri = await host.finishMp4Import(token);
     onProgress?.({ fraction: 1, stage: "音轨已就绪" });
     return { uri: playbackUri, name: `${name}.${av3a ? "av3a" : ac4 ? "ac4" : "mhas"}`, durationMs,
+      programmeLoudnessLufs,
       adopt: () => host.adoptMp4Import?.(token),
       release: () => host.discardMp4Import(token) };
   } catch (error) {
     await host.discardMp4Import(token);
     throw error;
   }
+}
+
+function validProgrammeLoudness(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= -57.75 && value <= 6
+    ? value
+    : undefined;
 }

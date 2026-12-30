@@ -239,10 +239,15 @@ export class LoudnessMeter {
 }
 
 /** One linked master gain. The -1 dBTP ceiling follows Apple Music's Atmos
- * delivery upper bound; it is a listening safety reference, not certification. */
-export function masterBalanceGainDb(integratedLufs: number, truePeakDbtp: number | null): number {
+ * delivery upper bound; it is a listening safety reference, not certification.
+ * Apple Sound Check uses a -14 LUFS target; ordinary SDA balance uses -18. */
+export function masterBalanceGainDb(
+  integratedLufs: number,
+  truePeakDbtp: number | null,
+  targetLufs = -18,
+): number {
   if (!Number.isFinite(integratedLufs)) return 0;
-  const target = Math.max(-60, Math.min(60, -18 - integratedLufs));
+  const target = Math.max(-60, Math.min(60, targetLufs - integratedLufs));
   if (truePeakDbtp == null || !Number.isFinite(truePeakDbtp)) return Math.min(0, target);
   // Playback balancing is protective: a pseudo-upmix must never make a quiet
   // ALAC master louder than its source. The true-peak bound can only request

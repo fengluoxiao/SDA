@@ -71,6 +71,11 @@ class MpeghImport {
             return result
         } finally { nativeOutput.delete() }
     }
+    @Synchronized fun programmeLoudness(token: String, codec: String): String {
+        val session = sessions[token] ?: error("媒体导入会话已关闭")
+        require(codec in setOf("mha1", "mhm1", "mpegh", "av3a", "ac-4", "ac4")) { "unsupported MP4 audio codec" }
+        return SdaEngine.nativeProgrammeLoudness(session.source.absolutePath, codec)
+    }
     @Synchronized fun read(token: String, offset: Double, count: Int): String {
         require(offset.isFinite() && offset >= 0 && offset == offset.toLong().toDouble())
         require(count in 1..1048576)

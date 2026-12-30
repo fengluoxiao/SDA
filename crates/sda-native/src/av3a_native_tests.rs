@@ -5,12 +5,15 @@ fn render(enabled: bool, toggle: bool) -> (Vec<f32>, f64) {
     render_kind(enabled, toggle, false)
 }
 fn render_kind(enabled: bool, toggle: bool, objects: bool) -> (Vec<f32>, f64) {
-    render_scene_codec(enabled,toggle,objects,"av3a",true)
+    render_scene_codec(enabled,toggle,objects,"av3a",true,None)
 }
-fn render_scene_codec(enabled: bool, toggle: bool, objects: bool, codec: &'static str, spatial:bool) -> (Vec<f32>,f64) {
-    render_source_scene(enabled,toggle,objects,codec,spatial,None)
+fn render_tagged_kind(enabled: bool, toggle: bool, source_lufs: f64) -> (Vec<f32>, f64) {
+    render_scene_codec(enabled, toggle, true, "av3a", true, Some(source_lufs))
 }
-fn render_source_scene(enabled: bool, toggle: bool, objects: bool, codec: &'static str, spatial:bool, lanes:Option<(usize,usize)>) -> (Vec<f32>,f64) {
+fn render_scene_codec(enabled: bool, toggle: bool, objects: bool, codec: &'static str, spatial:bool, programme_loudness: Option<f64>) -> (Vec<f32>,f64) {
+    render_source_scene(enabled,toggle,objects,codec,spatial,None,programme_loudness)
+}
+fn render_source_scene(enabled: bool, toggle: bool, objects: bool, codec: &'static str, spatial:bool, lanes:Option<(usize,usize)>, programme_loudness: Option<f64>) -> (Vec<f32>,f64) {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let active: Value = serde_json::from_slice(
         &std::fs::read(root.join("apps/mobile/ios-experiments/active.json")).unwrap(),
@@ -52,6 +55,9 @@ fn render_source_scene(enabled: bool, toggle: bool, objects: bool, codec: &'stat
         .unwrap()
         .set_volume_balance(enabled)
         .unwrap();
+    if let Some(lufs) = programme_loudness {
+        host.engine.lock().unwrap().balance.set_programme_loudness_lufs(Some(lufs));
+    }
     let private = (objects && lanes.is_none())
         .then(|| std::env::var("SDA_OBJECT_BALANCE_INPUT").ok())
         .flatten();
@@ -252,7 +258,7 @@ fn render_source_scene(enabled: bool, toggle: bool, objects: bool, codec: &'stat
                         frame.reference_loudness=Some(scene_meter.measure(&frame));
                     }
                     let mut engine = host.engine.lock().unwrap();
-                    let pending = engine.balance.measure(frame, None);
+                    let pending = crate::source_trim::playback(&mut engine.balance, frame);
                     engine.pending.lock().unwrap().push_back(pending);
                     engine.drain_pending_into_pipeline().unwrap();
                 }
@@ -280,10 +286,10 @@ fn render_source_scene(enabled: bool, toggle: bool, objects: bool, codec: &'stat
         assert_eq!(status.volume_balance_enabled, enabled);
         assert_eq!(status.renderer_program_enabled, enabled);
         if enabled {
-            assert!(if private.is_some() {
-                status.rendered_program_gain_db <= 0.001
-            } else {
+            assert!(if programme_loudness.is_some() {
                 status.rendered_program_gain_db < -3.0
+            } else {
+                status.rendered_program_gain_db.abs() <= 0.001
             });
         } else {
             assert_eq!(status.rendered_program_gain_db, 0.0);
@@ -292,38 +298,30 @@ fn render_source_scene(enabled: bool, toggle: bool, objects: bool, codec: &'stat
     })
 }
 #[test]
-fn av3a_native_balance_reaches_hrtf_output_without_system_spatial() {
+fn av3a_native_balance_keeps_its_first_frame_value_without_system_spatial() {
     let (off, off_gain) = render(false, false);
     let (on, on_gain) = render(true, false);
     assert!(
         (off_gain - on_gain).abs() < 0.1,
         "streaming targets diverged: {off_gain} / {on_gain}"
     );
+    assert_eq!(on_gain, 0.0, "unreferenced AV3A must stay at its fixed source trim");
     let energy = |p: &[f32]| p.iter().map(|s| (*s as f64).powi(2)).sum::<f64>();
     let first = 48000 * 2..48000 * 3 * 2;
     let startup_db = 10.0 * (energy(&on[first.clone()]) / energy(&off[first])).log10();
     eprintln!("AV3A first audible segment: {startup_db:.3} dB");
-    assert!(startup_db < -3.0, "startup escaped balance: {startup_db}");
+    assert!(
+        (startup_db - 1.8).abs() < 0.05,
+        "first segment did not use the fixed source trim plus immersive calibration: {startup_db}"
+    );
     let range = 48000 * 12 * 2..48000 * 14 * 2;
     let ratio = energy(&on[range.clone()]) / energy(&off[range]);
     let actual_db = 10.0 * ratio.log10();
     eprintln!("AV3A native HRTF balance: target={on_gain:.3} dB, output={actual_db:.3} dB");
-    assert!(on_gain < -3.0);
-    if std::env::var_os("SDA_AV3A_BALANCE_PCM").is_some()
-        || std::env::var_os("SDA_AV3A_BALANCE_BITSTREAM").is_some()
-    {
-        // On a hot real mix the bypass can engage the peak guard. It cannot be
-        // used as a linear unity reference; the output must still attenuate.
-        assert!(
-            actual_db < -3.0,
-            "real AV3A PCM was not attenuated: {actual_db}"
-        );
-    } else {
-        assert!(
-            (actual_db - (on_gain + 1.8)).abs() < 0.05,
-            "ordinary HRTF gain missing: {actual_db} versus {on_gain}"
-        );
-    }
+    assert!(
+        (actual_db - (on_gain + 1.8)).abs() < 0.05,
+        "late playback retargeted the fixed first-frame gain: {actual_db} versus {on_gain}"
+    );
 }
 
 #[test]
@@ -350,15 +348,17 @@ fn av3a_native_live_balance_switch_changes_the_same_playback_output() {
 }
 
 #[test]
-fn av3a_object_reference_balance_reaches_hrtf_and_live_switch() {
-    let (off, _) = render_kind(false, false, true);
-    let (on, gain) = render_kind(true, false, true);
+fn av3a_object_tag_balance_reaches_hrtf_and_live_switch() {
+    // A source tag is fixed before decode; playback must not depend on a
+    // complete PCM analysis pass that this route intentionally does not run.
+    let (off, _) = render_tagged_kind(false, false, -1.0);
+    let (on, gain) = render_tagged_kind(true, false, -1.0);
     let energy = |p: &[f32]| p.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>();
     let range = 12 * 48000 * 2..14 * 48000 * 2;
     let db = 10. * (energy(&on[range.clone()]) / energy(&off[range])).log10();
     assert!(gain < -3.);
     assert!((db - gain - 1.8).abs() < 0.1, "object target {gain}, output {db}");
-    let (live, gain) = render_kind(true, true, true);
+    let (live, gain) = render_tagged_kind(true, true, -1.0);
     let energy_at = |a: usize, b: usize| {
         energy(&live[a * 48000 * 2..b * 48000 * 2]) / ((b - a) * 48000 * 2) as f64
     };
@@ -442,10 +442,10 @@ fn shared_object_codecs_four_state_matrix() {
         .map(|v|f64::from(*v).powi(2)).sum::<f64>();
     for (codec,objects) in [("av3a",false),("av3a",true),("ac4",true)] {
         for spatial in [false,true] {
-            let (off,off_gain)=render_scene_codec(false,false,objects,codec,spatial);
-            let (on,gain)=render_scene_codec(true,false,objects,codec,spatial);
-            assert!(gain < -3.,"hot scene must actually request programme attenuation");
-            assert!((off_gain-gain).abs()<0.1);
+            let (off,off_gain)=render_scene_codec(false,false,objects,codec,spatial,None);
+            let (on,gain)=render_scene_codec(true,false,objects,codec,spatial,Some(-1.0));
+            assert_eq!(off_gain,0.0,"disabled balance must leave programme gain at unity");
+            assert!(gain < -3.,"tagged programme must request attenuation");
             let actual=10.*(energy(&on)/energy(&off)).log10();
             eprintln!("four-state matrix codec={codec} objects={objects} spatial={spatial} target={gain:.3} output={actual:.3}");
             assert!((actual-(gain+1.8)).abs()<0.15,"{codec}: programme attenuation/calibration mismatch: {actual} vs {}",gain+1.8);
@@ -485,8 +485,8 @@ fn ac4_decoder_volume_spatial_four_state_matrix() {
 fn all_object_codecs_128th_lane_reaches_actual_stereo_fifo() {
     for codec in ["ac4","eac3","mpegh","av3a"] {
         for spatial in [false,true] {
-            let (first,_)=render_source_scene(false,false,true,codec,spatial,Some((128,0)));
-            let (last,_)=render_source_scene(false,false,true,codec,spatial,Some((128,127)));
+            let (first,_)=render_source_scene(false,false,true,codec,spatial,Some((128,0)),None);
+            let (last,_)=render_source_scene(false,false,true,codec,spatial,Some((128,127)),None);
             assert_eq!(first.len(),48000*2);assert_eq!(last.len(),first.len());
             assert!(last.iter().all(|v|v.is_finite()));
             let energy=|pcm:&[f32]|pcm.iter().map(|v|f64::from(*v).powi(2)).sum::<f64>();

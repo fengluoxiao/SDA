@@ -71,7 +71,7 @@ fn pull(engine:&mut MobileEngine,p:&mut Playback)->EngineResult<()>{
   }else{(0,true)}
  },Source::Stereo=>{
   let decoder=p.stereo.as_mut().ok_or("native PCM source missing")?;let codec=decoder.source_codec();let samples=decoder.read_interleaved(4096)?;let count=samples.len()/2;let done=decoder.is_finished();
-  if count>0{if engine.announced_codec.as_deref()!=Some(codec){engine.pipeline.as_ref().ok_or("native render pipeline missing")?.commands.push(render_command::RenderCommand::Command(Command::SetProgramCodec{codec:codec.into()})).map_err(|_|"native codec command queue full")?;engine.announced_codec=Some(codec.into());}let reference=vec![samples.iter().step_by(2).copied().collect(),samples.iter().skip(1).step_by(2).copied().collect()];let mut frame=engine.alac_adapter.live_sda_frame(&samples,p.upmix,engine.decoded_sample_pos())?;frame.codec=codec;engine.feed_alac_pcm(frame,reference)?;}
+  if count>0{if engine.announced_codec.as_deref()!=Some(codec){engine.pipeline.as_ref().ok_or("native render pipeline missing")?.commands.push(render_command::RenderCommand::Command(Command::SetProgramCodec{codec:codec.into()})).map_err(|_|"native codec command queue full")?;engine.announced_codec=Some(codec.into());}let mut frame=engine.alac_adapter.live_sda_frame(&samples,p.upmix,engine.decoded_sample_pos())?;frame.codec=codec;engine.feed_alac_pcm(frame)?;}
   (count,done)
  },Source::Mp3=>engine.pull_mp3(4096)?,Source::Alac=>engine.pull_alac(4096,p.upmix)?,Source::Packet=>engine.pull_packet_file(4096)?,Source::Sdar=>engine.pull_sdar(4096)?};
  if done&&!p.eof {if engine.decoded_sample_pos()==0{return Err("native input produced no audio frames".into());}engine.finish()?;p.eof=true;if p.duration==0{p.duration=engine.decoded_sample_pos()/48;}}
@@ -162,6 +162,14 @@ pub fn install(commands:Arc<render_command::RenderCommandQueue>,fifo:Arc<stereo_
   assert_eq!(snapshot(&e,&p)["epoch"],12);assert_eq!(e.playback_status().consumed_sample_pos,targets[1]*48);e.stop();
  }
  #[test] fn desktop_native_alac_and_mp3_seek_keep_pause_intent_and_callback_clock(){for name in ["tone-48000-2ch.m4a","tone-44100-2ch.mp3"]{exercise(&format!("{}/tests/fixtures/alac/{name}",env!("CARGO_MANIFEST_DIR")));}}
+ #[test] fn desktop_file_open_carries_apple_loudness_target_before_pcm(){
+  let path=format!("{}/tests/fixtures/alac/tone-48000-2ch.m4a",env!("CARGO_MANIFEST_DIR"));
+  let mut e=MobileEngine::new(EngineConfig::default(),None).unwrap();
+  let _playback=open(&mut e,&json!({"path":path,"session":"apple","paused":true,"volumeBalance":true,"appleLoudness":true}),None).unwrap();
+  assert!(e.balance.apple_loudness());
+  assert_eq!(e.balance.target_lufs(),f64::from(balance::APPLE_TARGET_LUFS));
+  assert_eq!(e.decoded_sample_pos(),0);
+ }
  #[test] fn desktop_native_packet_callbacks_and_optional_encoded_fixtures(){
   let root=std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
   for path in [root.join("tests/fixtures/ios-stereo-tones.eac3"),root.join("../../packages/core/tests/fixtures/av3a-7-1-4-three-frames.av3a"),root.join("../../packages/core/mpegh/fixtures/motion.mhas")]{exercise(path.to_str().unwrap());}

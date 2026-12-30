@@ -21,6 +21,7 @@ pub mod alac_pipeline;
 pub mod ac4_pipeline;
 pub mod av3a_pipeline;
 pub mod loudness;
+pub mod source_loudness;
 pub mod scene_reference;
 pub mod seek_header;
 mod av3a_objects;
@@ -33,6 +34,16 @@ pub mod diagnostics;
 pub fn set_diagnostics(enabled:bool){diagnostics::enable(enabled);}
 #[cfg_attr(feature = "wasm", wasm_bindgen(js_name = drainDiagnostics))]
 pub fn drain_diagnostics()->String{diagnostics::drain()}
+
+/// Parse loudness from the selected MP4 track's `udta` children and the
+/// movie-level `ilst` entries. Empty slices represent missing containers.
+#[cfg_attr(feature = "wasm", wasm_bindgen(js_name = mp4ProgrammeLoudnessFromMetadata))]
+pub fn mp4_programme_loudness_from_metadata(track_user_data: &[u8], itunes_ilst: &[u8]) -> Option<f64> {
+    source_loudness::from_track_metadata(
+        (!track_user_data.is_empty()).then_some(track_user_data),
+        (!itunes_ilst.is_empty()).then_some(itunes_ilst),
+    )
+}
 
 /// One dynamic-object spatial event (port of `bridge_api::REvent`).
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -159,6 +170,7 @@ impl FrameData {
 
 pub trait Pipeline {
     fn set_joc_sparse_predictor_restart(&mut self, _enabled: bool) {}
+    fn set_programme_reference_enabled(&mut self, _enabled: bool) {}
     fn av3a_reference_is_scene(&self) -> bool { false }
     fn set_object_rendering(&mut self, _enabled: bool) {}
     fn codec_name(&self) -> &'static str;
@@ -263,6 +275,7 @@ impl DecodedFrame {
 /// is the shared core; the wasm `SdaDecoder` below is a thin binding over it.
 pub struct StreamingDecoder {
     joc_sparse_predictor_restart: bool,
+    programme_reference_enabled: bool,
     object_rendering: bool,
     restore_object_mapping: bool,
     object_targets: std::collections::BTreeMap<u32, ObjectEvent>,
@@ -280,6 +293,7 @@ impl StreamingDecoder {
         match codec {
             "auto" => Ok(StreamingDecoder {
                 joc_sparse_predictor_restart: false,
+                programme_reference_enabled: true,
                 pipeline: Box::new(NoopPipeline),
                 sniff: Some(Vec::with_capacity(64 * 1024)),
                 queue: VecDeque::new(),
@@ -288,6 +302,7 @@ impl StreamingDecoder {
             }),
             _ => Ok(StreamingDecoder {
                 joc_sparse_predictor_restart: false,
+                programme_reference_enabled: true,
                 pipeline: build_pipeline(codec)?,
                 sniff: None,
                 queue: VecDeque::new(),
@@ -297,9 +312,17 @@ impl StreamingDecoder {
         }
     }
 
+    /// Decode playback PCM without running the separate programme loudness meters.
+    pub fn new_for_playback(codec: &str) -> Result<Self, String> {
+        let mut decoder = Self::new(codec)?;
+        decoder.programme_reference_enabled = false;
+        decoder.pipeline.set_programme_reference_enabled(false);
+        Ok(decoder)
+    }
+
     /// Source-rate analysis only; never submit these frames to a device output.
     pub fn av3a_source_reference() -> Self {
-        Self {joc_sparse_predictor_restart:false,pipeline:Box::new(av3a_pipeline::Av3aPipeline::new_source_reference()),sniff:None,
+        Self {joc_sparse_predictor_restart:false,programme_reference_enabled:true,pipeline:Box::new(av3a_pipeline::Av3aPipeline::new_source_reference()),sniff:None,
             queue:VecDeque::new(),errors:Vec::new(),object_rendering:true,
             restore_object_mapping:false,object_targets:Default::default()}
     }
@@ -310,7 +333,7 @@ impl StreamingDecoder {
     /// Source-rate PCM for a bounded parallel analysis pass. Programme metering
     /// belongs to the receiver; this decoder never changes the playback path.
     pub fn av3a_pipelined_source_reference() -> Self {
-        Self {joc_sparse_predictor_restart:false,pipeline:Box::new(av3a_pipeline::Av3aPipeline::new_pipelined_source_reference()),sniff:None,
+        Self {joc_sparse_predictor_restart:false,programme_reference_enabled:false,pipeline:Box::new(av3a_pipeline::Av3aPipeline::new_pipelined_source_reference()),sniff:None,
             queue:VecDeque::new(),errors:Vec::new(),object_rendering:true,
             restore_object_mapping:false,object_targets:Default::default()}
     }
@@ -327,12 +350,20 @@ impl StreamingDecoder {
         };
         Ok(StreamingDecoder {
             joc_sparse_predictor_restart: false,
+            programme_reference_enabled: true,
             pipeline,
             sniff: None,
             queue: VecDeque::new(),
             errors: Vec::new(),
                 object_rendering: true, restore_object_mapping: false, object_targets: Default::default(),
         })
+    }
+
+    pub fn with_config_for_playback(codec: &str, config: &[u8]) -> Result<StreamingDecoder, String> {
+        let mut decoder = Self::with_config(codec, config)?;
+        decoder.programme_reference_enabled = false;
+        decoder.pipeline.set_programme_reference_enabled(false);
+        Ok(decoder)
     }
 
     /// Feed raw bitstream bytes (any chunking — the extractors re-frame).
@@ -346,6 +377,7 @@ impl StreamingDecoder {
                     self.pipeline = build_pipeline(codec)?;
                     self.pipeline.set_object_rendering(self.object_rendering);
                     self.pipeline.set_joc_sparse_predictor_restart(self.joc_sparse_predictor_restart);
+                    self.pipeline.set_programme_reference_enabled(self.programme_reference_enabled);
                     self.sniff = None;
                     self.pipeline
                         .push(&buffered, &mut self.queue, &mut self.errors);
@@ -422,6 +454,7 @@ impl StreamingDecoder {
 
     pub fn reset(&mut self) {
         self.pipeline.reset();
+        self.pipeline.set_programme_reference_enabled(self.programme_reference_enabled);
         self.object_targets.clear();
         self.restore_object_mapping = false;
         self.queue.clear();
@@ -429,6 +462,7 @@ impl StreamingDecoder {
 
     pub fn reset_for_seek(&mut self, input_origin: u64) {
         self.pipeline.reset_for_seek(input_origin);
+        self.pipeline.set_programme_reference_enabled(self.programme_reference_enabled);
         self.object_targets.clear();self.restore_object_mapping=false;
         self.queue.clear();self.errors.clear();
     }
@@ -458,10 +492,25 @@ impl SdaDecoder {
         })
     }
 
+    #[wasm_bindgen(js_name = newForPlayback)]
+    pub fn new_for_playback(codec: &str) -> Result<SdaDecoder, JsValue> {
+        Ok(SdaDecoder {
+            inner: StreamingDecoder::new_for_playback(codec).map_err(|e| JsValue::from_str(&e))?,
+        })
+    }
+
     #[wasm_bindgen(js_name = withConfig)]
     pub fn with_config(codec: &str, config: &[u8]) -> Result<SdaDecoder, JsValue> {
         Ok(SdaDecoder {
             inner: StreamingDecoder::with_config(codec, config).map_err(|e| JsValue::from_str(&e))?,
+        })
+    }
+
+    #[wasm_bindgen(js_name = withConfigForPlayback)]
+    pub fn with_config_for_playback(codec: &str, config: &[u8]) -> Result<SdaDecoder, JsValue> {
+        Ok(SdaDecoder {
+            inner: StreamingDecoder::with_config_for_playback(codec, config)
+                .map_err(|e| JsValue::from_str(&e))?,
         })
     }
 

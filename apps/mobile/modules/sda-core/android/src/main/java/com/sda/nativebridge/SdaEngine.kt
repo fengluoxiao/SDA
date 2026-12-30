@@ -30,6 +30,7 @@ object SdaEngine {
     external fun nativeOpenMp3(ptr: Long, path: String): Int
     external fun nativePullMp3(ptr: Long, maxFrames: Int): Int
     external fun nativeOpenIndexed(ptr: Long, path: String, codec: String): String
+    external fun nativeProgrammeLoudness(path: String, codec: String): String
     external fun nativePullIndexed(ptr: Long, maxFrames: Int): String
     external fun nativeSeekTo(ptr: Long, positionMs: Double, originSample: Long): String
     external fun nativeLastError(): String
@@ -47,6 +48,8 @@ object SdaEngine {
     external fun nativeSetAppleLoudness(ptr: Long, enabled: Boolean): String
     external fun nativeSetVolumeBalance(ptr: Long, enabled: Boolean): String
     external fun nativeSetMeasuredLoudness(ptr: Long, json: String): String
+    external fun nativeLoadProgrammeLoudness(ptr: Long, path: String, codec: String): String
+    external fun nativeSetProgrammeLoudness(ptr: Long, lufs: Double): String
     external fun nativeExtractMpeghMp4(source: String, output: String): String
     external fun nativeStereoReferenceCreate(path: String, alac: Boolean): Long
     external fun nativeAv3aReferenceCreate(path: String): Long

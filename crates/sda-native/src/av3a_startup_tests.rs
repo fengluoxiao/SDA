@@ -51,7 +51,7 @@ fn feed_program(engine: &mut MobileEngine, start: usize, count: usize, silent: b
         frame.labels = vec!["L".into(), "R".into()];
         frame.raw_bed_labels = frame.labels.clone();
     }
-    let frame = source_trim::measure(&mut engine.balance,frame,None);
+    let frame = source_trim::playback(&mut engine.balance,frame);
     engine.pending.lock().unwrap().push_back(frame);
     engine.drain_pending_into_pipeline().unwrap();
 }

@@ -1,9 +1,7 @@
 import type { NativeFileBridge, NativeFileSnapshot } from "./native-file.js";
-import { av3aStartupDecision, AV3A_STARTUP_MAX_SECONDS } from "./av3a-startup.js";
 import {connectPerformanceWorker} from "./performance-sink";
 import { isStereoMasterFrame, isAv3aBedFrame } from "./stereo-master.js";
 import { AlacStereoUpmixer, isAlacStereoFrame } from "./alac-stereo-upmix.js";
-import { masterBalanceGainDb } from "./bs1770.js";
 /**
  * SdaPlayer — glues everything together:
  *
@@ -39,7 +37,7 @@ import {
   type LayoutId,
   type VirtualSpeaker,
 } from "@sda/renderer";
-import type { DecodedFrameData, FrameLoudness, ObjectChannelDecl, ObjectEvent, ProgramLoudnessMetadata } from "@sda/core";
+import type { DecodedFrameData, ObjectChannelDecl, ObjectEvent, ProgramLoudnessMetadata } from "@sda/core";
 import { BwfDemuxer, readBwfMetadata, type BwfMetadata, type BinauralRenderMetadata } from "@sda/demux";
 import { placeholderVisualObject, sameObjectTarget, visualObjectFromEvent, withoutPendingObjectEvents } from "./control.js";
 import { NativeFrameQueue } from "./native-frame-queue.js";
@@ -133,10 +131,7 @@ export interface AuthoredPcmInput {
 }
 
 export interface PlayerCallbacks {
-  /** Measured-loudness balance converged (or applied from cache) for the
-   *  current track; the UI persists it so replays balance from sample 0. */
-  onMeasuredLoudness?: (integratedLufs: number, truePeakDbtp?: number) => void;
-  onTrack?: (info: { codec: string; sampleRate: number; channels: number; container: string; durationSec?: number; title?: string; artist?: string; album?: string; coverArt?: { bytes: Uint8Array; mimeType: "image/jpeg" | "image/png" } }) => void;
+  onTrack?: (info: { codec: string; sampleRate: number; channels: number; container: string; durationSec?: number; title?: string; artist?: string; album?: string; programmeLoudnessLufs?: number; coverArt?: { bytes: Uint8Array; mimeType: "image/jpeg" | "image/png" } }) => void;
   /** Program-level DBMD metadata. It never follows the sample event timeline. */
   onBinauralMetadata?: (metadata: BinauralRenderMetadata) => void;
   /** Decoded frame topology. Container channel_count can describe only an EC-3 core. */
@@ -246,11 +241,6 @@ const STARTUP_AHEAD_SECONDS = 0.5;
 const INITIAL_OUTPUT_LATENCY_SECONDS = 0.1;
 const OUTPUT_LATENCY_STEPS_SECONDS = [0.1, 0.2, 0.3] as const;
 
-/** Balance applies once ≥6 s (57 overlapping 400 ms blocks at 100 ms hops) of gated audio has been
- *  observed; replays use the persisted measurement instead and balance from
- *  sample 0. */
-const MEASURED_LOUDNESS_MIN_BLOCKS = 57;
-const MEASURED_LOUDNESS_ALAC_MIN_BLOCKS = 7;
 export const PROGRAMME_BALANCE_POLICY = "fixed-startup-reference-v1";
 // One startup/cache reference per track, matching the native mobile controller.
 
@@ -411,28 +401,13 @@ export class SdaPlayer {
   /** Optional ALAC-only pseudo-upmix. The source PCM stays identifiable as stereo. */
   private alacStereoUpmixEnabled = false;
   private alacStereoUpmixer = new AlacStereoUpmixer();
-  private mpeghMeasurement: FrameLoudness | null = null;
   private balanceAnalysisAbort = new AbortController();
   private nonStereoProgrammeSeen = false;
-  private decodedProgrammeReference = false;
   private programLoudness: ProgramLoudnessMetadata | null = null;
+  /** Container programme loudness belongs to this source only. */
+  private sourceProgrammeLoudnessLufs: number | null = null;
   private programLoudnessGainDb: number | null = null;
   private scheduledProgramLoudnessGainDb: number | null | undefined;
-  /** Live BS.1770-4 measurement from the decoder worker (metadata-less content). */
-  private measuredLoudness: FrameLoudness | null = null;
-  /** First usable programme reference, independent of preroll batching and toggle timing. */
-  private startupMeasuredLoudness: FrameLoudness | null = null;
-  private measuredLoudnessBlocks = 0;
-  /** Measurement balance for this track has been scheduled (or found unnecessary). */
-  private measuredLoudnessSettled = false;
-  private av3aStartupPrepared = false;
-  private stereoStartupEligible = false;
-  private mpeghReference = false;
-  private balancedLoudnessBlocks = 0;
-  /** Prepared measurement for the current playback, cleared on source reset. */
-  private cachedMeasuredLufs: number | null = null;
-  private completeProgrammeReference = false;
-  private cachedMeasuredTruePeakDbtp: number | null = null;
   /** 杜比 Binaural Settings（近/中/远），重建 renderer 后需恢复。
    *  UI 固定"近"，mid/far 暂不从界面暴露。 */
   private binauralMode: BinauralMode = "near";
@@ -1170,7 +1145,7 @@ export class SdaPlayer {
     if(this.outputBackend!=="native-sidecar"||!this.initialRendererReady)throw Error("SDAR requires the native renderer");
     this.authoredInput=input;this.resetOutputLatencyProtection(true);this.resetHealth();this.sampleRate=48000;
     this.containerDurationSec=input.frames/48000;this.trackReported=true;this.trackCodec="sdar";this.autoLayoutEnabled=false;
-    this.stereoBalanceEligible=false;this.stereoStartupEligible=false;this.setVolumeBalance(this.volumeBalanceEnabled);
+    this.stereoBalanceEligible=false;this.setVolumeBalance(this.volumeBalanceEnabled);
     this.ensureStreamRate(48000);await this.nativeRendererSink?.setProgramCodec?.("sdar");
     this.cb.onTrack?.({codec:"sdar",sampleRate:input.inputRate,channels:input.labels.length,container:"sdar",durationSec:input.frames/48000,title:input.summary.title??undefined,artist:input.summary.artist??undefined,album:input.summary.album??undefined,coverArt:input.coverArt});
     this.visualTimer??=setInterval(()=>this.emitVisual(),1000/30);const epoch=this.decodeEpoch;
@@ -1249,11 +1224,6 @@ export class SdaPlayer {
   ): Promise<void> {
     this.balanceAnalysisAbort.abort();
     const analysisAbort = this.balanceAnalysisAbort = new AbortController();
-    if (this.decodeEpoch === 0) {
-      this.mpeghMeasurement = null;
-      this.cachedMeasuredLufs = null;
-      this.cachedMeasuredTruePeakDbtp = null;
-    }
     const header = await readRange(0, Math.min(12, size));
     const metadata = BwfDemuxer.sniffs(header) ? await readBwfMetadata(readRange, size) : undefined;
     if (!this.disposed && !analysisAbort.signal.aborted) this.open(codec, metadata);
@@ -1262,6 +1232,7 @@ export class SdaPlayer {
   /** Push raw bytes manually (Electron fs stream / network fetch). */
   open(codec: "auto" | "truehd" | "eac3" | "ac4" | "av3a" | "dts" = "auto", bwfMetadata?: BwfMetadata): void {
     this.decodeChunkSize = bwfMetadata ? PCM_DECODE_CHUNK_SIZE : COMPRESSED_DECODE_CHUNK_SIZE;
+    this.sourceProgrammeLoudnessLufs = null;
     for (const warning of bwfMetadata?.adm?.warnings ?? []) console.warn(`[SDA] ${warning}`);
     this.resetOutputLatencyProtection(true);
     this.resetHealth();
@@ -1352,23 +1323,12 @@ export class SdaPlayer {
     this.trackReported = false;
     this.trackCodec = "";
     this.programLoudness = null;
+    this.sourceProgrammeLoudnessLufs = null;
     this.programLoudnessGainDb = null;
     this.scheduledProgramLoudnessGainDb = undefined;
     this.stereoBalanceEligible = false;
     this.nonStereoProgrammeSeen = false;
-    this.decodedProgrammeReference = false;
     this.setVolumeBalance(this.volumeBalanceEnabled);
-    this.measuredLoudness = null;
-    this.startupMeasuredLoudness = null;
-    this.measuredLoudnessBlocks = 0;
-    this.balancedLoudnessBlocks = 0;
-    this.measuredLoudnessSettled = false;
-    this.av3aStartupPrepared = false;
-    this.stereoStartupEligible = false;
-    this.mpeghReference = false;
-    this.cachedMeasuredLufs = null;
-    this.completeProgrammeReference = false;
-    this.cachedMeasuredTruePeakDbtp = null;
     this.renderer?.setProgramLoudnessGainDb(null);
     this.ended = false;
     this.rateChecked = false;
@@ -1441,40 +1401,6 @@ export class SdaPlayer {
     }
   }
 
-  private av3aStartupPending(): boolean {
-    return (this.trackCodec === "av3a" || this.stereoStartupEligible) && this.volumeBalanceEnabled && this.stereoBalanceEligible
-      && !this.playbackStarted && !this.av3aStartupPrepared && this.cachedMeasuredLufs == null;
-  }
-
-  private observeMeasuredLoudness(measurement: FrameLoudness): void {
-    this.measuredLoudness = measurement;
-    this.measuredLoudnessBlocks = measurement.blocks;
-    if (this.startupMeasuredLoudness == null && measurement.blocks >= (this.trackCodec === "alac" ? MEASURED_LOUDNESS_ALAC_MIN_BLOCKS : MEASURED_LOUDNESS_MIN_BLOCKS)
-        && measurement.integratedLufs != null && Number.isFinite(measurement.integratedLufs)) {
-      this.startupMeasuredLoudness = { ...measurement };
-    }
-  }
-
-  private prepareAv3aStartup(): boolean {
-    if (!this.av3aStartupPending()) return true;
-    const reference = this.startupMeasuredLoudness ?? this.measuredLoudness;
-    const measurement = this.mpeghReference && reference
-      ? {...reference, truePeakDbtp: null} : reference;
-    const decision = av3aStartupDecision(measurement, this.aheadSeconds(), this.ended, this.trackCodec === "alac" ? MEASURED_LOUDNESS_ALAC_MIN_BLOCKS : MEASURED_LOUDNESS_MIN_BLOCKS);
-    if (!decision.ready) return false;
-    this.av3aStartupPrepared = true;
-    if (decision.gainDb != null) {
-      const origin = this.startupOrigin ?? this.pcmQueue[0]?.samplePos ?? 0;
-      this.programLoudnessGainDb = decision.gainDb;
-      this.scheduledProgramLoudnessGainDb = decision.gainDb;
-      this.measuredLoudnessSettled = true;
-      this.balancedLoudnessBlocks = reference?.blocks ?? 0;
-      this.renderer?.setProgramLoudnessGainDb(decision.gainDb, origin);
-      this.setNativeProgramGainDb(decision.gainDb, origin);
-    }
-    return true;
-  }
-
   setAppleLoudness(enabled: boolean): void {
     this.appleLoudnessEnabled=enabled;
     if(this.nativeFileSession){void this.nativeFileBridge?.command({action:"configure",session:this.nativeFileSession,appleLoudness:enabled}).catch(error=>this.cb.onError?.(String(error)));return;}
@@ -1503,16 +1429,8 @@ export class SdaPlayer {
     return this.programLoudness;
   }
 
-  /** Fresh BS.1770-4 reference prepared for this playback only.
-   *  It applies from sample zero and is reset with the source. */
-  setMeasuredLoudness(integratedLufs: number | null, truePeakDbtp: number | null = null, completeProgramme = false): void {
-    if (this.mpeghMeasurement || this.decodedProgrammeReference || this.measuredLoudnessSettled) return;
-    this.completeProgrammeReference = completeProgramme && typeof integratedLufs === "number" && Number.isFinite(integratedLufs);
-    this.cachedMeasuredTruePeakDbtp = truePeakDbtp;
-    this.cachedMeasuredLufs = typeof integratedLufs === "number" && Number.isFinite(integratedLufs)
-      ? integratedLufs
-      : null;
-    this.measuredLoudnessSettled = false;
+  sourceProgrammeLoudnessInfo(): number | null {
+    return this.sourceProgrammeLoudnessLufs;
   }
 
   /** Send one linked programme gain to either output backend. */
@@ -1525,14 +1443,6 @@ export class SdaPlayer {
     } catch (error) {
       console.warn(`[SDA] player#${this.id} native program gain failed:`, error);
     }
-  }
-
-  private applyMeasuredLoudnessBalance(integratedLufs: number, atSample: number, truePeakDbtp: number | null = null): void {
-    const gainDb = masterBalanceGainDb(integratedLufs, truePeakDbtp);
-    this.scheduledProgramLoudnessGainDb = gainDb;
-    this.programLoudnessGainDb = gainDb;
-    this.renderer?.setProgramLoudnessGainDb(gainDb, atSample);
-    this.setNativeProgramGainDb(gainDb, atSample);
   }
 
   setVolume(v: number): void {
@@ -1806,7 +1716,6 @@ export class SdaPlayer {
       || this.nativeStartPending
       || this.startupOrigin === null
     ) return;
-    if (this.av3aStartupPending()) return;
     const startupAhead = this.outputBackend === "native-sidecar" && this.knownBedLabels.length >= 64 ? 1.5 : STARTUP_AHEAD_SECONDS;
     const required = Math.min(startupAhead, this.renderer?.maxBufferedSeconds() ?? startupAhead) * this.sampleRate;
     if (!force && !this.ended && this.startupAcceptedEnd - this.startupOrigin < required) return;
@@ -2081,8 +1990,7 @@ export class SdaPlayer {
     // renderer 为 null（重建中）也要继续节流：queuedSamples 仍在累计，
     // 否则整个文件会在重建窗口内灌进 worker 解码（帧随即因 renderer 缺席堆积，
     // 缓冲爆炸）。disposed 时退出避免死等。
-    while (!this.disposed && epoch === this.decodeEpoch && this.aheadSeconds() > (this.av3aStartupPending()
-      ? Math.max(this.targetAheadSeconds(), AV3A_STARTUP_MAX_SECONDS + 0.5) : this.targetAheadSeconds())) {
+    while (!this.disposed && epoch === this.decodeEpoch && this.aheadSeconds() > this.targetAheadSeconds()) {
       await new Promise((r) => setTimeout(r, 50));
     }
   }
@@ -2119,7 +2027,9 @@ export class SdaPlayer {
         break;
       case "track": {
         this.trackReported = true;
-        const track = msg.track as { codec: string; sampleRate: number; channels: number; container: string; durationSec?: number; title?: string; artist?: string; album?: string; coverArt?: { bytes: Uint8Array; mimeType: "image/jpeg" | "image/png" } };
+        const track = msg.track as { codec: string; sampleRate: number; channels: number; container: string; durationSec?: number; title?: string; artist?: string; album?: string; programmeLoudnessLufs?: number; coverArt?: { bytes: Uint8Array; mimeType: "image/jpeg" | "image/png" } };
+        this.sourceProgrammeLoudnessLufs = Number.isFinite(track.programmeLoudnessLufs)
+          ? track.programmeLoudnessLufs! : null;
         if (track.durationSec && Number.isFinite(track.durationSec)) {
           this.containerDurationSec = track.durationSec;
         }
@@ -2152,18 +2062,7 @@ export class SdaPlayer {
         else pending.resolve();
         break;
       }
-      case "loudness-complete":
-        this.measuredLoudness = msg.loudness as FrameLoudness;
-        this.measuredLoudnessBlocks = this.measuredLoudness.blocks;
-        break;
       case "flushed":
-        // Only a complete decode is a track measurement. A stopped intro must
-        // never replace a complete cached value or freeze the next playback.
-        if (!this.decodedProgrammeReference && this.stereoBalanceEligible && this.measuredLoudnessBlocks >= MEASURED_LOUDNESS_MIN_BLOCKS
-            && this.measuredLoudness?.integratedLufs != null
-            && Number.isFinite(this.measuredLoudness.integratedLufs)) {
-          this.cb.onMeasuredLoudness?.(this.measuredLoudness.integratedLufs, this.measuredLoudness.truePeakDbtp ?? undefined);
-        }
         this.ended = true;
         this.pumpPcm();
         {let end=this.submittedEndSample();for(const frame of this.pcmQueue)end=Math.max(end,frame.samplePos+(frame.channels[0]?.length??0));void this.nativeRendererSink?.endAt?.(end);}
@@ -2185,16 +2084,6 @@ export class SdaPlayer {
     // listening transform. Its single program gain must stay linked across
     // the generated bed, never be calculated separately per copied channel.
     const stereoMaster = isStereoMasterFrame(frame);
-    if (frame.referenceLoudness && !this.decodedProgrammeReference) {
-      this.decodedProgrammeReference=true;
-      // A complete import measurement outranks the decoder's partial intro.
-      if (!(frame.codec === "av3a" && this.completeProgrammeReference)) {
-        this.cachedMeasuredLufs=null;this.cachedMeasuredTruePeakDbtp=null;
-        if (!this.measuredLoudnessSettled) this.startupMeasuredLoudness=null;
-      }
-    }
-    this.mpeghReference = frame.codec === "mpegh";
-    this.stereoStartupEligible = this.mpeghReference || stereoMaster || frame.referenceLoudness != null;
     const alacStereoSource = isAlacStereoFrame(frame);
     const upmixed = this.alacStereoUpmixEnabled && alacStereoSource;
     if (alacStereoSource && this.outputBackend === "native-sidecar") {
@@ -2214,11 +2103,6 @@ export class SdaPlayer {
       this.programLoudness = frame.programLoudness;
 
     }
-    if (frame.loudness) {
-      this.observeMeasuredLoudness(frame.loudness);
-
-    }
-
     // Raw elementary streams never fire the demuxer's onTrack — derive the
     // panel info from the first decoded frame instead.
     if (!this.trackReported) {
@@ -2259,7 +2143,6 @@ export class SdaPlayer {
   /** 把队列里的帧泵入 worklet 环形缓冲，保持喂入量领先播放头 ~TARGET 秒。 */
   private pumpPcm(): void {
     if ((this.outputBackend === "web-audio" && !this.renderer) || !this.initialRendererReady || this.recreatePending > 0) return;
-    if (!this.prepareAv3aStartup()) return;
     let outstandingSamples = [...this.inFlight.values()].reduce((sum, pending) => sum + pending.samples, 0);
     while (
       this.inFlight.size < MAX_IN_FLIGHT_BATCHES &&
@@ -2270,32 +2153,6 @@ export class SdaPlayer {
       if (!frame) break;
       const frameSamples = frame.channels[0]?.length ?? 0;
       const renderer = this.renderer;
-      if (this.stereoBalanceEligible) {
-        // MPEG-H reference loudness supplies one linked master gain.
-        // The float master is a programme reference, not a true-peak
-        // measurement of SDA's HRTF output. Keep its correction nonpositive.
-        const stereoMaster = frame.codec !== "mpegh";
-        if (this.cachedMeasuredLufs != null && !this.measuredLoudnessSettled) {
-          // A cached complete-track measurement applies from the first submitted sample.
-          const gainDb = masterBalanceGainDb(this.cachedMeasuredLufs, stereoMaster ? this.cachedMeasuredTruePeakDbtp : null);
-          this.scheduledProgramLoudnessGainDb = gainDb;
-          this.programLoudnessGainDb = gainDb;
-          renderer?.setProgramLoudnessGainDb(gainDb, frame.samplePos);
-          this.setNativeProgramGainDb(gainDb, frame.samplePos);
-          this.measuredLoudnessSettled = true;
-        } else if (this.cachedMeasuredLufs == null && frame.loudness
-            && frame.loudness.blocks >= (frame.codec === "alac" ? MEASURED_LOUDNESS_ALAC_MIN_BLOCKS : MEASURED_LOUDNESS_MIN_BLOCKS)
-            && !this.measuredLoudnessSettled
-            && frame.loudness.integratedLufs != null && Number.isFinite(frame.loudness.integratedLufs)) {
-          // Keep the first usable reference for the current source. Complete
-          // metering continues for the next playback cache, never live retargeting.
-          const reference = this.startupMeasuredLoudness ?? frame.loudness;
-          this.measuredLoudnessSettled = true;
-          this.balancedLoudnessBlocks = reference.blocks;
-          this.applyMeasuredLoudnessBalance(reference.integratedLufs!, frame.samplePos, stereoMaster ? reference.truePeakDbtp ?? null : null);
-        }
-      }
-
       // (Re)declare bed sources when labels change. Retire channels removed by
       // a topology contraction on the same codec sample boundary.
       if (frame.labels.join() !== this.knownBedLabels.join()) {

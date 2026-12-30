@@ -24,9 +24,11 @@ function fixture(type, payloads) {
 
 function hostFor(input, failWrite = false) {
   const output = [];
+  const metadataReads = [];
   let discarded = 0, finished = 0;
   return {
     output,
+    metadataReads,
     get discarded() { return discarded; },
     get finished() { return finished; },
     async beginMp4Import() { return JSON.stringify({ token: 't', size: input.length }); },
@@ -40,6 +42,11 @@ function hostFor(input, failWrite = false) {
       const bytes = Buffer.from(data, 'base64');
       assert(bytes.length <= 1024 * 1024);
       output.push(bytes);
+    },
+    async mp4ImportProgrammeLoudness(token, codec) {
+      assert.equal(token, 't');
+      metadataReads.push(codec);
+      return JSON.stringify(codec === 'ac-4' ? -10.25 : null);
     },
     async finishMp4Import() { finished++; return 'file://normalized.mhas'; },
     async discardMp4Import() { discarded++; },
@@ -60,6 +67,8 @@ assert(progress.every((value, i) => value.fraction >= 0 && value.fraction <= 1 &
 assert(result);
 assert.equal(result.name, 'song.M4A.ac4');
 assert.equal(result.uri, 'file://normalized.mhas');
+assert.equal(result.programmeLoudnessLufs, -10.25);
+assert.deepEqual(host.metadataReads, ['ac-4']);
 assert.equal(host.finished, 1);
 assert.equal(host.discarded, 0);
 const bytes = Buffer.concat(host.output);

@@ -8,10 +8,11 @@ export function av3aStartupDecision(
   decodedSeconds: number,
   ended: boolean,
   requiredBlocks = 57,
+  targetLufs = -18,
 ): { ready: boolean; gainDb: number | null } {
   const measured = (measurement?.blocks ?? 0) >= requiredBlocks;
   const ready = measured || ended || decodedSeconds >= AV3A_STARTUP_MAX_SECONDS;
   const lufs = measurement?.integratedLufs;
   return { ready, gainDb: ready && (measured || ended) && lufs != null && Number.isFinite(lufs)
-    ? masterBalanceGainDb(lufs, measurement?.truePeakDbtp ?? null) : null };
+    ? masterBalanceGainDb(lufs, measurement?.truePeakDbtp ?? null, targetLufs) : null };
 }

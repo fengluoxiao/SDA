@@ -65,15 +65,6 @@ import {
 } from "./head-tracking-telemetry";
 import { HeadTrackingSession } from "./head-tracking-session";
 
-type StereoProgrammeReference = {
-  nativeReference?: unknown;
-  blocks: number;
-  codec: string;
-  sampleRate: number;
-  channels: number;
-  integratedLufs: number | null;
-  truePeakDbtp: number | null;
-};
 type PlaybackSource = { kind: "file"; file: File } | { kind: "path"; path: string; version?: string };
 
 function isFlacFile(name: string): boolean {
@@ -571,7 +562,6 @@ export function App() {
       isCurrent: () => boolean,
       playbackPlaylistRevision: number,
       source: PlaybackSource,
-      sourceReference: StereoProgrammeReference | null = null,
       authoredSource = false,
       authoredMasterEditable = false,
     ) => {
@@ -896,11 +886,6 @@ export function App() {
           coverUrlRef.current = coverUrl ?? null;
           setTrack({ ...t, coverUrl, title: t.title ?? fileNameRef.current ?? undefined });
           setProgramLoudness(null);
-          // This reference belongs only to this playback. No stored loudness
-          // is read or written, including when balance is toggled later.
-          if (!createdPlayer?.usesNativeFilePlayback && sourceReference && sourceReference.codec === t.codec && (t.codec === "av3a" || t.channels === 2 && sourceReference.sampleRate === t.sampleRate)) {
-            createdPlayer?.setMeasuredLoudness(sourceReference.integratedLufs, sourceReference.truePeakDbtp, t.codec === "av3a");
-          }
         },
         onBalanceAnalysis: progress => { if (isCurrent()) setBalanceAnalysisProgress(progress); },
         onDecodedFormat: ({ rawBedLabels, bedLabels, objectChannels, stereoSource, upmixed }) => {
@@ -1504,30 +1489,12 @@ export function App() {
       fileNameRef.current = sourceName.replace(/\.[^.]+$/, "");
       try {
         const desktop = window.sdaDesktop;
-        let sourceReference: StereoProgrammeReference | null = null;
         const localPath = source.kind === "path" ? source.path : desktop?.localFilePath?.(source.file);
         const authored=localPath?await desktop?.probeAuthoredFile?.(localPath):null;
         if(!isCurrent())return;
-        if (localPath && !authored && desktop?.analyzeStereoLoudness) {
-          const unsubscribe = desktop.onStereoLoudnessProgress?.(progress => {
-            if (isCurrent()) setBalanceAnalysisProgress(progress);
-          });
-          setBalanceAnalysisProgress(0);
-          try {
-            // Measure the original stereo programme once, before either dry or
-            // upmixed PCM can start. Keep the same fixed gain even if balance
-            // is enabled later; a quiet intro must not become the whole reference.
-            const measured = await desktop.analyzeStereoLoudness(localPath);
-            if (!isCurrent()) return;
-            sourceReference = measured;
-          } finally {
-            unsubscribe?.();
-            if (isCurrent()) setBalanceAnalysisProgress(null);
-          }
-        }
         // Build privately first. A stale request never gets to replace or dispose
         // the active player published by a newer request.
-        const player = await createPlayer(mode, layoutId, isCurrent, playbackPlaylistRevision, source, sourceReference, !!authored, authored?.kind==="wav-master");
+        const player = await createPlayer(mode, layoutId, isCurrent, playbackPlaylistRevision, source, !!authored, authored?.kind==="wav-master");
         if (!player || !isCurrent()) return;
         playerRef.current = player;
         setPlayerReady(player);
@@ -2402,7 +2369,7 @@ export function App() {
                   onChange={(event) => changeVolumeBalance(event.target.checked)}
                 />
               </label>
-              <label className="settings-switch" style={{opacity:!volumeBalanceEnabled||track?.codec==="sdar"?0.45:1}} title="音量平衡开启时额外增加 1.5 dB，空间节目输出补偿由 +1.8 dB 调整为 +3.3 dB">
+              <label className="settings-switch" style={{opacity:!volumeBalanceEnabled||track?.codec==="sdar"?0.45:1}} title="按曲目固定响度元数据以 -14 LUFS 为目标，只衰减；首帧前定值，不在播放中改变音量">
                 <span>对齐 Apple 响度</span><input type="checkbox" role="switch" checked={volumeBalanceEnabled&&track?.codec!=="sdar"&&appleLoudnessEnabled} disabled={!volumeBalanceEnabled||track?.codec==="sdar"} onChange={event=>changeAppleLoudness(event.target.checked)}/>
               </label>
             </fieldset>

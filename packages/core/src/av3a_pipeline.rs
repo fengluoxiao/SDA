@@ -332,6 +332,9 @@ impl Av3aPipeline {
     }
 }
 impl Pipeline for Av3aPipeline {
+    fn set_programme_reference_enabled(&mut self, enabled: bool) {
+        self.defer_programme_reference = !enabled;
+    }
     fn av3a_reference_is_scene(&self) -> bool { self.objects.is_some() }
     fn codec_name(&self) -> &'static str {
         "av3a"

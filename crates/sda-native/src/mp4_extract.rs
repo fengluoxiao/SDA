@@ -1,8 +1,7 @@
 //! Bounded native MPEG-H and Audio Vivid extraction. Only compressed access units are copied;
 //! no PCM, analysis results, or persistent content cache is created here.
 use serde::Serialize;
-#[path = "source_loudness.rs"]
-pub(crate) mod source_loudness;
+use sda_core::source_loudness;
 use std::{
     fs::File,
     io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write},
@@ -18,6 +17,8 @@ pub struct ExtractedTrack {
     pub duration_ms: f64,
     pub packet_count: usize,
     pub bytes: u64,
+    /// Source-file loudness metadata only. Never derived from decoded audio.
+    pub programme_loudness_lufs: Option<f64>,
 }
 #[derive(Clone, Copy)]
 struct Atom<'a> {
@@ -250,7 +251,14 @@ fn parse_index(moov: &[u8]) -> Result<Option<Index>, String> {
                 chunks,
                 runs,
                 duration_ms: duration as f64 / rate as f64 * 1000.,
-                programme_loudness_lufs: source_loudness::from_moov(moov),
+                programme_loudness_lufs: source_loudness::from_moov_for_codec(
+                    moov,
+                    Some(match entry.kind {
+                        x if x == *b"mha1" || x == *b"mhm1" => "mpegh",
+                        x if x == *b"ac-4" => "ac4",
+                        _ => "av3a",
+                    }),
+                ),
             }));
         }
     }
@@ -289,7 +297,7 @@ fn mhas_header(kind: u8, len: usize) -> Vec<u8> {
 }
 /// Preserve the existing source ProgramLoudness as a standard MHAS loudness
 /// packet. This copies metadata; it neither measures nor decodes the audio.
-fn programme_loudness_packet(lufs:f64)->Option<Vec<u8>> {
+pub(crate) fn programme_loudness_packet(lufs:f64)->Option<Vec<u8>> {
     let code=((lufs+57.75)*4.).round();
     if !lufs.is_finite() || !(0.0..=255.0).contains(&code) {return None;}
     let mut bits=Vec::new();
@@ -299,6 +307,48 @@ fn programme_loudness_packet(lufs:f64)->Option<Vec<u8>> {
     let mut payload=vec![0_u8;bits.len().div_ceil(8)];
     for (i,bit) in bits.into_iter().enumerate() {if bit {payload[i/8]|=1<<(7-i%8);}}
     let mut packet=mhas_header(22,payload.len());packet.extend(payload);Some(packet)
+}
+/// Read only a bounded MP4 `moov` metadata box. This never decodes audio or
+/// constructs a PCM/loudness cache and is used to settle programme gain before
+/// the first decoded frame.
+pub fn programme_loudness(path: &Path, codec: &str) -> Option<f64> {
+    let mut input = BufReader::with_capacity(64 * 1024, File::open(path).ok()?);
+    let length = input.get_ref().metadata().ok()?.len();
+    let mut offset = 0u64;
+    let mut boxes = 0usize;
+    while offset < length {
+        boxes += 1;
+        if boxes > 1_000_000 {
+            return None;
+        }
+        input.seek(SeekFrom::Start(offset)).ok()?;
+        let mut header = [0u8; 8];
+        input.read_exact(&mut header).ok()?;
+        let kind: [u8; 4] = header[4..8].try_into().ok()?;
+        let size = u32::from_be_bytes(header[..4].try_into().ok()?) as u64;
+        let (size, head) = if size == 1 {
+            let mut extended = [0u8; 8];
+            input.read_exact(&mut extended).ok()?;
+            (u64::from_be_bytes(extended), 16)
+        } else if size == 0 {
+            (length - offset, 8)
+        } else {
+            (size, 8)
+        };
+        if size < head || offset.checked_add(size).is_none_or(|end| end > length) {
+            return None;
+        }
+        if kind == *b"moov" {
+            if size - head > MAX_INDEX as u64 {
+                return None;
+            }
+            let mut moov = vec![0u8; (size - head) as usize];
+            input.read_exact(&mut moov).ok()?;
+            return source_loudness::from_moov_for_codec(&moov, Some(codec));
+        }
+        offset += size;
+    }
+    None
 }
 /// Returns None before opening `output` for unsupported container variants.
 fn open_index(source: &Path) -> Result<Option<(BufReader<File>, Index)>, String> {
@@ -463,6 +513,7 @@ pub fn extract(
             duration_ms: index.duration_ms,
             packet_count: sample,
             bytes: written,
+            programme_loudness_lufs: index.programme_loudness_lufs,
         }))
     })();
     drop(writer);
@@ -484,6 +535,9 @@ mod tests {
     }
     fn words(v: &[u32]) -> Vec<u8> {
         v.iter().flat_map(|n| n.to_be_bytes()).collect()
+    }
+    fn joined(parts: &[Vec<u8>]) -> Vec<u8> {
+        parts.iter().flatten().copied().collect()
     }
     fn fixture(raw: bool, co64: bool, tail: bool, fragmented: bool) -> Vec<u8> {
         fixture_codec(if raw { b"mha1" } else { b"mhm1" }, co64, tail, fragmented)
@@ -576,6 +630,23 @@ mod tests {
         assert_eq!(&with_metadata[prefix.len()..],bare_audio,"source audio and configuration must remain byte-exact");
     }
     #[test]
+    fn programme_loudness_reads_bounded_moov_metadata_without_opening_audio() {
+        let mut hdlr=vec![0;12];hdlr[8..12].copy_from_slice(b"soun");
+        let mut stsd=words(&[0,1]);stsd.extend(atom(b"av3a",Vec::new()));
+        let minf=atom(b"minf",atom(b"stbl",atom(b"stsd",stsd)));
+        let mdia=atom(b"mdia",joined(&[atom(b"hdlr",hdlr),minf]));
+        let mut tlou=vec![0,0,0,0,0,0,0,0,0,0,1,1,182,3];
+        tlou[12]=182;
+        let track=atom(b"trak",joined(&[mdia,atom(b"udta",atom(b"ludt",atom(b"tlou",tlou)))]));
+        let file=joined(&[atom(b"ftyp",b"isom".to_vec()),atom(b"moov",track)]);
+        let dir=std::env::temp_dir().join(format!("sda-programme-loudness-{}",std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path=dir.join("tagged.mp4");std::fs::write(&path,&file).unwrap();
+        assert_eq!(programme_loudness(&path,"av3a"),Some(-12.25));
+        assert_eq!(programme_loudness(&path,"eac3"),None);
+        std::fs::remove_file(path).unwrap();let _=std::fs::remove_dir(dir);
+    }
+    #[test]
     fn native_loudness_packet_roundtrip_keeps_pcm_oam_and_references_identical() {
         let fixture=include_bytes!("../../../packages/core/mpegh/fixtures/motion.mhas");
         let mut bare=crate::mpegh::MpeghDecoder::new().unwrap();bare.push(fixture).unwrap();
@@ -596,18 +667,27 @@ mod tests {
     #[test]
     fn tagged_playback_gain_is_fixed_from_first_frame_and_through_seek() {
         let input = include_bytes!("../../../packages/core/mpegh/fixtures/motion.mhas");
-        let decode = |tag: Option<f64>, enabled: bool| {
+        let decode = |tag: Option<f64>, enabled: bool, apple: bool| {
             let mut decoder = crate::mpegh::MpeghDecoder::new().unwrap();
+            decoder.set_apple_loudness(apple);
             decoder.set_playback_balance(enabled);
             let mut data = tag.and_then(programme_loudness_packet).unwrap_or_default();
             data.extend_from_slice(input);
             decoder.push(&data).unwrap();
             decoder
         };
-        for (tag, enabled, gain_db) in [(Some(-10.),true,-16.),(Some(-13.75),true,-12.),
-            (None,true,-12.),(Some(-10.),false,-12.),(Some(-20.),true,-6.)] {
-            let mut reference = decode(None, false);
-            let mut actual = decode(tag, enabled);
+        for (tag, enabled, apple, gain_db) in [
+            (Some(-10.), true, false, -12.),
+            (Some(-13.75), true, false, -12.),
+            (Some(-10.), true, true, -4.),
+            (Some(-13.75), true, true, -0.25),
+            (None, true, true, 0.),
+            (Some(-10.), false, true, -12.),
+            (Some(-20.), true, false, -12.),
+            (Some(-20.), true, true, 0.),
+        ] {
+            let mut reference = decode(None, false, false);
+            let mut actual = decode(tag, enabled, apple);
             let ratio = 10_f32.powf((gain_db + 12.) / 20.);
             let mut count = 0;
             while let Some(baseline) = reference.next_frame() {
@@ -626,7 +706,9 @@ mod tests {
             actual.push(&late).unwrap();
             assert!((actual.source_gain_db()-f64::from(gain_db)).abs()<1e-4);
             actual.set_playback_balance(false);
-            assert!((actual.source_gain_db()+12.).abs()<1e-4);
+            assert!((actual.source_gain_db()-f64::from(gain_db)).abs()<1e-4,"live balance toggle retargeted the track");
+            actual.set_apple_loudness(!apple);
+            assert!((actual.source_gain_db()-f64::from(gain_db)).abs()<1e-4,"live Apple toggle retargeted the track");
         }
     }
     #[test]

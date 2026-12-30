@@ -142,7 +142,11 @@ assert build["lyricIdentityPolicy"] == "original-and-authored-romaji-local-proof
 assert build["lyricMetadataTagsPolicy"] == "explicit-lyrics-tags-v1"
 assert build["lyricOnlineStartupPolicy"] == "file-open-parallel-content-hash-v1"
 assert build["lyricOnlineSchedulingPolicy"] == "parallel-verified-providers-and-proof-v1"
-assert build["appleLoudnessOffsetDb"] == 1.5
+assert build["appleLoudnessOffsetDb"] == 0
+assert build["appleLoudnessTargetLufs"] == -14
+assert build["appleLoudnessPolicy"] == "fixed-per-track-sound-check-v1"
+assert build["appleLoudnessAttenuationOnly"] is True
+assert build["appleLoudnessMetadataFixedBeforePCM"] is True
 assert build["programmeOutputMakeupDb"] == 1.8
 assert build["onlineLyricsDefaultEnabled"] is True
 assert build["onlineLyricsPersistentCache"] is False

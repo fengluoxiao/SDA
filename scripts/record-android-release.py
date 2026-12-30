@@ -41,19 +41,27 @@ def main():
     spatial_match = re.search(r'pub const SPATIAL_BALANCE_ALGORITHM\s*:\s*&str\s*=\s*"([^"]+)"', renderer)
     assert spatial_match, 'Missing spatial balance algorithm'
     spatial_algorithm = spatial_match.group(1)
-    policy_match = re.search(r'PROGRAMME_BALANCE_POLICY\s*:\s*&str\s*=\s*"([^"]+)"', (ROOT / 'crates/sda-native/src/balance.rs').read_text(encoding='utf-8'))
+    balance_source = (ROOT / 'crates/sda-native/src/balance.rs').read_text(encoding='utf-8')
+    policy_match = re.search(r'PROGRAMME_BALANCE_POLICY\s*:\s*&str\s*=\s*"([^"]+)"', balance_source)
     assert policy_match, 'Missing programme balance policy'
     policy = policy_match.group(1)
+    programme_target = re.search(r'PROGRAMME_TARGET_LUFS\s*:\s*f32\s*=\s*(-?\d+(?:\.\d+)?)', balance_source)
+    assert programme_target, 'Missing programme loudness target'
+    apple_target = re.search(r'APPLE_TARGET_LUFS\s*:\s*f32\s*=\s*(-?\d+(?:\.\d+)?)', balance_source)
+    assert apple_target, 'Missing Apple loudness target'
+    apple_policy = re.search(r'APPLE_LOUDNESS_POLICY\s*:\s*&str\s*=\s*"([^"]+)"', balance_source)
+    assert apple_policy, 'Missing Apple loudness policy'
+    mpegh_balance_policy = re.search(r'MPEGH_BALANCE_POLICY\s*:\s*&str\s*=\s*"([^"]+)"', balance_source)
+    assert mpegh_balance_policy, 'Missing MPEG-H balance policy'
     makeup_match = re.search(r'\blet\s+calibration\s*=\s*if\s+named_format\s*\|\|\s*self\.dolby_spatial_programme_seen\s*\{\s*([\d.]+)\s*\}', renderer)
     assert makeup_match, 'Missing immersive programme calibration'
-    apple_offset = re.search(r'\bcalibration\s*\+\s*if\s+self\.apple_loudness\s*\{\s*([\d.]+)\s*\}', renderer)
-    assert apple_offset, 'Missing optional Apple loudness offset'
+    assert not re.search(r'\bcalibration\s*\+\s*if\s+self\.apple_loudness\b', renderer), 'Apple loudness must not add global output makeup'
     reference_algorithm = re.search(r'ALGORITHM:\s*&str\s*=\s*"([^"]+)"', (ROOT / 'apps/native-renderer/src/reference_room.rs').read_text(encoding='utf-8')).group(1)
     if sys.argv[1] == 'stage':
         shader = (ROOT / 'apps/native-renderer/src/vulkan_resident.spv').read_bytes()
         files = subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT).decode().split(chr(0))
         info = {'sdaSpatialIntegratedReference': True, 'referenceMonitorAlgorithm': reference_algorithm, 'referenceMonitorUsesSongCache': False, 'sourceCommit': sha, 'packagingWorkflowCommit': os.environ.get('GITHUB_WORKFLOW_SHA', os.environ.get('GITHUB_SHA', sha)), 'appVersion': version, 'androidVersionCode': config['android']['versionCode'],
-                'programmeOutputMakeupDb': float(makeup_match.group(1)), 'appleLoudnessOffsetDb': float(apple_offset.group(1)), 'appleLoudnessDefaultEnabled': False, 'appleLoudnessRequiresVolumeBalance': True, 'stereoProgrammeMakeupDb': 0, 'stereoProgrammeBalancePolicy': 'fresh-complete-stereo-reference-v1', 'stereoLoudnessUsesPersistentCache': False, 'sourceReferenceTargetLufs': -18, 'finalOutputLufsHardLimit': False, 'finalLufsControllerActive': False, 'stereoCodecAnnouncement': 'common-pcm-queue-v1', 'spatialBalanceAlgorithm': spatial_algorithm, 'stereoBassPreservation': algorithm, 'programmeBalancePolicy': policy, 'nativeSdaUpmixTrimDb': float(re.search(r'SDA_UPMIX_LEVEL_TRIM_DB\s*:\s*f32\s*=\s*(-?\d+(?:\.\d+)?)', (ROOT / 'crates/sda-native/src/alac_pcm.rs').read_text(encoding='utf-8')).group(1)),
+                'programmeOutputMakeupDb': float(makeup_match.group(1)), 'appleLoudnessOffsetDb': 0, 'appleLoudnessTargetLufs': float(apple_target.group(1)), 'appleLoudnessPolicy': apple_policy.group(1), 'appleLoudnessAttenuationOnly': True, 'appleLoudnessMetadataFixedBeforePCM': True, 'appleLoudnessDefaultEnabled': False, 'appleLoudnessRequiresVolumeBalance': True, 'stereoProgrammeMakeupDb': 0, 'stereoProgrammeBalancePolicy': 'fresh-complete-stereo-reference-v1', 'stereoLoudnessUsesPersistentCache': False, 'sourceReferenceTargetLufs': float(programme_target.group(1)), 'mpeghNativeBalancePolicy': mpegh_balance_policy.group(1), 'mpeghSourceTagReferenceLufs': float(programme_target.group(1)), 'mpeghSourceTagAppleTargetLufs': float(apple_target.group(1)), 'finalOutputLufsHardLimit': False, 'finalLufsControllerActive': False, 'stereoCodecAnnouncement': 'common-pcm-queue-v1', 'spatialBalanceAlgorithm': spatial_algorithm, 'stereoBassPreservation': algorithm, 'programmeBalancePolicy': policy, 'nativeSdaUpmixTrimDb': float(re.search(r'SDA_UPMIX_LEVEL_TRIM_DB\s*:\s*f32\s*=\s*(-?\d+(?:\.\d+)?)', (ROOT / 'crates/sda-native/src/alac_pcm.rs').read_text(encoding='utf-8')).group(1)),
                 'officialAndroidRelease': True, 'dolbyDownmixTrims': True, 'downmixTrimLayoutPolicy': 'surround-height-tier-v1', 'decoderSubmoduleCommit': git('-C', str(ROOT / 'harletty-bridge'), 'rev-parse', 'HEAD'), 'signingCertificateSha256': CERT, 'buildHost': 'GitHub Actions windows-2022',
                 'workflowRunId': os.environ.get('GITHUB_RUN_ID'), 'physicalDeviceVerifiedForThisPackage': False,
                 'sourceHashes': source_hashes(files),

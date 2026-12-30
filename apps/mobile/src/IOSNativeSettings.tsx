@@ -233,7 +233,7 @@ function NativeSettingsPage({ player: p, onClose, category }: {
       <Toggle label="动态封面" isOn={supportsEmbeddedMotionArtwork && navigationPreferences.motionArtwork} onIsOnChange={navigationPreferences.setMotionArtwork} modifiers={[disabled(!supportsEmbeddedMotionArtwork)]} />
       {navigationPreferences.motionArtwork && <Toggle label="隐藏竖屏播放页顶部栏" isOn={navigationPreferences.hideMotionArtworkHeader} onIsOnChange={navigationPreferences.setHideMotionArtworkHeader} modifiers={[disabled(!supportsEmbeddedMotionArtwork)]} />}
     </Section>
-    <Section title="播放" footer={<Text>{p.authoredPlayback?"当前 SDAR 由文件混音参数控制，已写入音频的处理不重复执行。":"节目参考只衰减；已识别的空间节目另含 +1.8 dB 输出校准，仍受峰值保护。360RA 直接使用前级衰减，无需等待响度扫描。开启“对齐 Apple 响度”时额外增加 1.5 dB。"}</Text>}>
+    <Section title="播放" footer={<Text>{p.authoredPlayback?"当前 SDAR 由文件混音参数控制，已写入音频的处理不重复执行。":"节目参考只衰减；已识别的空间节目另含 +1.8 dB 输出校准，仍受峰值保护。开启“对齐 Apple 响度”时采用 Apple Sound Check 的 −14 LUFS 固定目标，仍然只衰减；该目标在首个 PCM 前定值，不在播放中改变音量。"}</Text>}>
       <Toggle label="音量平衡" isOn={p.authoredPlayback?false:p.volumeBalanceEnabled} onIsOnChange={p.setVolumeBalance} modifiers={[tint(appTheme.accent), disabled(p.busy||p.authoredPlayback===true)]} />
       <Toggle label="对齐 Apple 响度" isOn={p.volumeBalanceEnabled&&!p.authoredPlayback&&p.appleLoudnessEnabled} onIsOnChange={p.setAppleLoudness} modifiers={[tint(appTheme.accent), disabled(p.busy||!p.volumeBalanceEnabled||p.authoredPlayback===true)]} />
     </Section>

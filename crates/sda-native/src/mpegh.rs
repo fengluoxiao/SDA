@@ -29,13 +29,19 @@ const MAX_PENDING: usize = 1024 * 1024;
 /// spatial/balance processing. This is a fixed trim, not a LUFS measurement.
 pub const PLAYBACK_SOURCE_GAIN_DB: f64 = crate::source_trim::GAIN_DB;
 pub const PLAYBACK_SOURCE_POLICY: &str = "fixed-360ra-source-trim-v1";
-const NORMALIZATION_POLICY: &str = "complete-360ra-stereo-and-scene-v1";
+pub const PLAYBACK_BALANCE_POLICY: &str = crate::balance::MPEGH_BALANCE_POLICY;
+pub const NORMALIZATION_POLICY: &str = "complete-360ra-stereo-and-scene-v1";
+fn default_normalization_target_lufs() -> f64 {
+    f64::from(crate::balance::PROGRAMME_TARGET_LUFS)
+}
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceNormalization {
     pub policy: String,
     pub frames: u64,
     pub source_gain_db: f64,
+    #[serde(default = "default_normalization_target_lufs")]
+    pub target_lufs: f64,
     pub measurement: crate::balance::Measurement,
 }
 
@@ -52,7 +58,9 @@ pub struct MpeghDecoder {
     normalization: Option<SourceNormalization>,
     programme_loudness_lufs: Option<f64>,
     loudness_locked: bool,
+    playback_source_trim: bool,
     playback_balance: bool,
+    apple_loudness: bool,
 }
 // The context is uniquely owned, and all C accesses are serialized by BRIDGE.
 unsafe impl Send for MpeghDecoder {}
@@ -62,18 +70,79 @@ impl MpeghDecoder {
     pub fn new_7_1_4() -> Result<Self, String> { Self::with_layout(19) }
     pub fn source_gain_db(&self) -> f64 { 20.0 * f64::from(self.source_gain).max(1e-12).log10() }
     pub fn programme_loudness_lufs(&self) -> Option<f64> { self.programme_loudness_lufs }
+    /// Install container programme loudness before the first decoded frame.
+    /// This is fixed source metadata, never a PCM measurement or live envelope.
+    pub fn set_programme_loudness_metadata(&mut self, lufs: Option<f64>) -> Result<(), String> {
+        if self.loudness_locked || self.sample_pos != 0 || !self.pending.is_empty() || !self.frames.is_empty() {
+            return Err("MPEG-H programme loudness metadata must precede decoded audio".into());
+        }
+        if lufs.is_some_and(|value| !value.is_finite() || !(-57.75..=6.0).contains(&value)) {
+            return Err("invalid MPEG-H programme loudness metadata".into());
+        }
+        self.programme_loudness_lufs = lufs;
+        self.apply_playback_gain();
+        Ok(())
+    }
     pub fn use_playback_source_trim(&mut self) {
+        self.playback_source_trim = true;
         self.source_gain = crate::source_trim::GAIN;
     }
+    pub fn set_apple_loudness(&mut self, enabled: bool) {
+        self.apple_loudness = enabled;
+        if !self.loudness_locked { self.apply_playback_gain(); }
+    }
     pub fn set_playback_balance(&mut self, enabled: bool) {
+        self.playback_source_trim = true;
         self.playback_balance = enabled;
-        // Metadata describes the source programme. Keep the renderer's fixed
-        // headroom separate. Half a LU covers tag rounding near the reference.
-        let correction = self.programme_loudness_lufs.filter(|_| enabled)
-            .map(|lufs| -14.0 - lufs)
-            .filter(|gain| gain.abs() > 0.5)
-            .unwrap_or(0.0).clamp(-24.0, 6.0);
-        self.source_gain = crate::source_trim::GAIN * 10.0_f32.powf(correction as f32 / 20.0);
+        if !self.loudness_locked { self.apply_playback_gain(); }
+    }
+    fn target_lufs(&self) -> f64 {
+        f64::from(if self.apple_loudness && self.playback_balance {
+            crate::balance::APPLE_TARGET_LUFS
+        } else {
+            crate::balance::PROGRAMME_TARGET_LUFS
+        })
+    }
+    fn apply_playback_gain(&mut self) {
+        // Apple alignment follows Sound Check: use the source tag as the sole
+        // fixed gain and leave missing tags at unity. The older fixed headroom
+        // remains for the non-Apple playback mode.
+        if self.normalization.is_some() {
+            // A complete import-time reference owns the fixed source gain.
+            self.retarget_normalization();
+            return;
+        }
+        let apple_mode = self.apple_loudness && self.playback_balance;
+        let trim_db = if self.playback_source_trim && !apple_mode {
+            crate::source_trim::GAIN_DB
+        } else {
+            0.0
+        };
+        let correction = self.programme_loudness_lufs
+            .filter(|_| self.playback_balance)
+            .map(|lufs| self.target_lufs() - (lufs + trim_db))
+            .unwrap_or(0.0)
+            .clamp(-24.0, 0.0);
+        self.source_gain = 10.0_f32.powf((trim_db + correction) as f32 / 20.0);
+    }
+    fn retarget_normalization(&mut self) {
+        let target = self.target_lufs();
+        let Some(reference) = self.normalization.as_mut() else { return; };
+        if (reference.target_lufs - target).abs() <= 1e-9 {
+            self.source_gain = 10_f64.powf(reference.source_gain_db / 20.0) as f32;
+            return;
+        }
+        let old_gain = reference.source_gain_db;
+        let source_lufs = reference.measurement.integrated_lufs.map(|v| v - old_gain);
+        let source_peak = reference.measurement.true_peak_dbtp.map(|v| v - old_gain);
+        let gain_db = source_lufs.map_or(0.0, |lufs| {
+            crate::balance::master_gain_for_target(lufs, source_peak, target)
+        });
+        reference.source_gain_db = gain_db;
+        reference.target_lufs = target;
+        reference.measurement.integrated_lufs = source_lufs.map(|v| v + gain_db);
+        reference.measurement.true_peak_dbtp = source_peak.map(|v| v + gain_db);
+        self.source_gain = 10_f64.powf(gain_db / 20.0) as f32;
     }
     fn with_layout(layout: i32) -> Result<Self, String> {
         let _bridge = BRIDGE.lock().map_err(|_| "MPEG-H bridge poisoned")?;
@@ -87,7 +156,8 @@ impl MpeghDecoder {
         }
         Ok(Self { context, pending: Vec::new(), frames: VecDeque::new(), sample_pos: 0, speaker_output: layout == 19,
             source_gain: 1.0, analysis_meter: None, analysis_scene: None, normalization: None,
-            programme_loudness_lufs:None, loudness_locked:false, playback_balance:false })
+            programme_loudness_lufs:None, loudness_locked:false, playback_source_trim:false,
+            playback_balance:false, apple_loudness:false })
     }
     pub fn begin_normalization(&mut self) -> Result<(), String> {
         if self.sample_pos != 0 || !self.pending.is_empty() || !self.frames.is_empty() || self.speaker_output || self.analysis_meter.is_some() {
@@ -111,7 +181,9 @@ impl MpeghDecoder {
                 measurement = scene;
             }
         }
-        let db = measurement.integrated_lufs.map_or(0.0, |lufs| crate::balance::master_gain(lufs, None));
+        let db = measurement.integrated_lufs.map_or(0.0, |lufs| {
+            crate::balance::master_gain_for_target(lufs, None, self.target_lufs())
+        });
         self.source_gain = 10_f64.powf(db / 20.0) as f32;
         measurement.integrated_lufs = measurement.integrated_lufs.map(|v| v + db);
         measurement.true_peak_dbtp = measurement.true_peak_dbtp.map(|v| v + db);
@@ -120,22 +192,29 @@ impl MpeghDecoder {
         self.analysis_meter = None;
         self.analysis_scene = None;
         self.normalization = Some(SourceNormalization {policy:NORMALIZATION_POLICY.into(),frames,
-            source_gain_db:self.source_gain_db(),measurement:measurement.clone()});
+            source_gain_db:self.source_gain_db(),target_lufs:self.target_lufs(),measurement:measurement.clone()});
         Ok(measurement)
     }
     pub fn normalization(&self) -> Option<&SourceNormalization> { self.normalization.as_ref() }
     pub fn use_normalization(&mut self, reference: SourceNormalization) -> Result<crate::balance::Measurement,String> {
         if self.sample_pos != 0 || !self.pending.is_empty() || !self.frames.is_empty() || self.analysis_meter.is_some()
             || reference.policy != NORMALIZATION_POLICY || reference.frames == 0
-            || !reference.source_gain_db.is_finite() || !(-60.00001..=0.0).contains(&reference.source_gain_db)
-            || reference.measurement.integrated_lufs.is_some_and(|v|!v.is_finite() || v > -18.0+1e-6)
+            || !reference.source_gain_db.is_finite() || !reference.target_lufs.is_finite()
+            || !(-70.0..=10.0).contains(&reference.target_lufs)
+            || reference.measurement.integrated_lufs.is_some_and(|v|!v.is_finite())
             || reference.measurement.true_peak_dbtp.is_some_and(|v|!v.is_finite()) {
             return Err("invalid or late 360RA normalization reference".into());
         }
-        self.source_gain = 10_f64.powf(reference.source_gain_db/20.0) as f32;
-        let measurement = reference.measurement.clone();
         self.normalization = Some(reference);
-        Ok(measurement)
+        self.retarget_normalization();
+        let reference = self.normalization.as_ref().unwrap();
+        if !(-60.00001..=0.0).contains(&reference.source_gain_db)
+            || reference.measurement.integrated_lufs.is_some_and(|v| v > self.target_lufs() + 1e-6) {
+            self.normalization = None;
+            self.source_gain = 1.0;
+            return Err("invalid or late 360RA normalization reference".into());
+        }
+        Ok(reference.measurement.clone())
     }
     pub fn reset(&mut self)->Result<(),String>{
         let _bridge = BRIDGE.lock().map_err(|_| "MPEG-H bridge poisoned")?;
@@ -169,7 +248,7 @@ impl MpeghDecoder {
                 let lufs=f64::from(unsafe{sda_programme_loudness()});
                 if lufs.is_finite() && (-70.0..=10.0).contains(&lufs) {
                     self.programme_loudness_lufs=Some(lufs);
-                    if self.playback_balance { self.set_playback_balance(true); }
+                    self.apply_playback_gain();
                 }
             }
             let next = if let Some(frame) = self.take_frame()? {
@@ -460,6 +539,93 @@ mod tests {
         }
     }
     #[test]
+    fn raw_metadata_stays_unity_until_a_playback_trim_path_is_enabled() {
+        let bytes=include_bytes!("../../../packages/core/mpegh/fixtures/motion.mhas");
+        let mut bare=MpeghDecoder::new().unwrap();
+        let mut tagged=MpeghDecoder::new().unwrap();
+        tagged.set_programme_loudness_metadata(Some(-13.75)).unwrap();
+        assert_eq!(bare.source_gain_db(),0.0);
+        assert_eq!(tagged.source_gain_db(),0.0);
+        assert_eq!(tagged.programme_loudness_lufs(),Some(-13.75));
+        bare.push(bytes).unwrap(); tagged.push(bytes).unwrap();
+        let (raw,raw_reference)=bare.next_frame_with_reference().unwrap();
+        let (metadata,metadata_reference)=tagged.next_frame_with_reference().unwrap();
+        assert_eq!(metadata.channels,raw.channels);
+        assert_eq!(metadata_reference,raw_reference);
+        assert_eq!(serde_json::to_string(&metadata.events).unwrap(),serde_json::to_string(&raw.events).unwrap());
+
+        // Both production entry points opt into fixed headroom even with
+        // programme balance disabled; metadata must not add a second cut.
+        let mut balanced=MpeghDecoder::new().unwrap();
+        balanced.set_playback_balance(false);
+        balanced.set_programme_loudness_metadata(Some(-13.75)).unwrap();
+        assert!((balanced.source_gain_db()+12.0).abs()<1e-5);
+        let mut direct=MpeghDecoder::new().unwrap();
+        direct.use_playback_source_trim();
+        direct.set_programme_loudness_metadata(Some(-13.75)).unwrap();
+        assert!((direct.source_gain_db()+12.0).abs()<1e-5);
+    }
+    #[test]
+    fn container_metadata_is_applied_before_first_pcm_and_locks_after_start() {
+        let fixture=include_bytes!("../../../packages/core/mpegh/fixtures/motion.mhas");
+        let mut decoder=MpeghDecoder::new().unwrap();
+        decoder.set_playback_balance(true);
+        decoder.set_apple_loudness(true);
+        decoder.set_programme_loudness_metadata(Some(-10.0)).unwrap();
+        assert!((decoder.source_gain_db()+4.0).abs()<1e-5);
+        decoder.push(fixture).unwrap();
+        assert!(decoder.next_frame().is_some());
+        assert!(decoder.set_programme_loudness_metadata(Some(-30.0)).is_err());
+        assert!((decoder.source_gain_db()+4.0).abs()<1e-5);
+    }
+    #[test]
+    fn normal_metadata_balance_accounts_for_the_fixed_trim_once() {
+        let mut below_target=MpeghDecoder::new().unwrap();
+        below_target.set_playback_balance(true);
+        below_target.set_programme_loudness_metadata(Some(-10.0)).unwrap();
+        assert!((below_target.source_gain_db()+12.0).abs()<1e-5,
+            "the fixed trim already puts -10 LUFS below the -18 LUFS target");
+
+        let mut above_target=MpeghDecoder::new().unwrap();
+        above_target.set_playback_balance(true);
+        above_target.set_programme_loudness_metadata(Some(-5.0)).unwrap();
+        assert!((above_target.source_gain_db()+13.0).abs()<1e-5,
+            "the -12 dB trim plus one extra dB reaches -18 LUFS");
+    }
+    #[test]
+    fn apple_alignment_without_source_metadata_starts_at_unity_without_fixed_trim() {
+        let mut decoder=MpeghDecoder::new().unwrap();
+        decoder.set_playback_balance(true);
+        decoder.set_apple_loudness(true);
+        assert_eq!(decoder.source_gain_db(),0.0);
+        decoder.set_programme_loudness_metadata(Some(-10.0)).unwrap();
+        assert!((decoder.source_gain_db()+4.0).abs()<1e-5);
+    }
+    #[test]
+    fn apple_alignment_requires_volume_balance_and_does_not_retarget_after_first_pcm() {
+        let fixture=include_bytes!("../../../packages/core/mpegh/fixtures/motion.mhas");
+        let mut decoder=MpeghDecoder::new().unwrap();
+        decoder.set_apple_loudness(true);
+        decoder.set_playback_balance(false);
+        decoder.set_programme_loudness_metadata(Some(-10.0)).unwrap();
+        assert!((decoder.source_gain_db()+12.0).abs()<1e-5,"Apple preference while balance is off must preserve fixed trim");
+        decoder.push(fixture).unwrap();
+        assert!(decoder.next_frame().is_some());
+        decoder.set_playback_balance(true);
+        assert!((decoder.source_gain_db()+12.0).abs()<1e-5,"mid-source settings must not add a new gain");
+
+        let mut apple=MpeghDecoder::new().unwrap();
+        apple.set_apple_loudness(true);
+        apple.set_playback_balance(true);
+        apple.set_programme_loudness_metadata(Some(-10.0)).unwrap();
+        assert!((apple.source_gain_db()+4.0).abs()<1e-5);
+        apple.push(fixture).unwrap();
+        assert!(apple.next_frame().is_some());
+        apple.set_apple_loudness(false);
+        apple.set_playback_balance(false);
+        assert!((apple.source_gain_db()+4.0).abs()<1e-5,"live toggles must leave the selected source gain fixed");
+    }
+    #[test]
     fn playback_and_import_have_independent_pcm_metadata_and_loudness_histories() {
         let bytes=include_bytes!("../../../packages/core/mpegh/fixtures/motion.mhas");
         let expected=capture(bytes,997);
@@ -535,6 +701,79 @@ mod tests {
         let mut balance=crate::balance::VolumeBalance::default();
         balance.set_fresh_complete(calibrated).unwrap();balance.enabled=true;
         assert!(matches!(balance.prime_av3a_startup(0,false),Some(sda_native_renderer::Command::SetProgramGain{gain:1.0,..})),"public balance must not repeat the source cut");
+    }
+    #[test]
+    fn apple_normalization_targets_minus_fourteen_and_validates_the_selected_target() {
+        let fixture = include_bytes!("../../../packages/core/mpegh/fixtures/motion.mhas");
+        let mut decoder = MpeghDecoder::new().unwrap();
+        decoder.set_apple_loudness(true);
+        decoder.set_playback_balance(true);
+        decoder.begin_normalization().unwrap();
+        let loud: Vec<Vec<f32>> = (0..2).map(|_| (0..7 * 48000)
+            .map(|i| 0.8 * (i as f32 * std::f32::consts::TAU * 1000.0 / 48000.0).sin())
+            .collect()).collect();
+        decoder.analysis_meter.as_mut().unwrap().push(&loud);
+        decoder.push(fixture).unwrap();
+        let calibrated = decoder.finish_normalization().unwrap();
+        assert!((calibrated.integrated_lufs.unwrap() + 14.0).abs() < 1e-9);
+        assert!(decoder.source_gain_db() <= 0.0);
+
+        let prepared = decoder.normalization().unwrap().clone();
+        let mut replay = MpeghDecoder::new().unwrap();
+        replay.set_apple_loudness(true);
+        replay.set_playback_balance(true);
+        replay.use_normalization(prepared.clone()).unwrap();
+        let mut too_loud = prepared;
+        too_loud.measurement.integrated_lufs = Some(-13.9);
+        let mut reject = MpeghDecoder::new().unwrap();
+        reject.set_apple_loudness(true);
+        reject.set_playback_balance(true);
+        assert!(reject.use_normalization(too_loud).is_err());
+
+        let mut normal = MpeghDecoder::new().unwrap();
+        assert_eq!(normal.target_lufs(), f64::from(crate::balance::PROGRAMME_TARGET_LUFS));
+        let mut normal_too_loud = decoder.normalization().unwrap().clone();
+        normal_too_loud.target_lufs = f64::from(crate::balance::PROGRAMME_TARGET_LUFS);
+        normal_too_loud.measurement.integrated_lufs = Some(-17.9);
+        assert!(normal.use_normalization(normal_too_loud).is_err());
+    }
+    #[test]
+    fn prepared_normalization_retargets_between_standard_and_apple_before_pcm_only() {
+        let fixture = include_bytes!("../../../packages/core/mpegh/fixtures/motion.mhas");
+        let loud: Vec<Vec<f32>> = (0..2)
+            .map(|_| {
+                (0..7 * 48000)
+                    .map(|i| {
+                        0.8 * (i as f32 * std::f32::consts::TAU * 1000.0 / 48000.0).sin()
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut analysis = MpeghDecoder::new().unwrap();
+        analysis.begin_normalization().unwrap();
+        analysis.analysis_meter.as_mut().unwrap().push(&loud);
+        analysis.push(fixture).unwrap();
+        analysis.finish_normalization().unwrap();
+        let prepared = analysis.normalization().unwrap().clone();
+        assert_eq!(prepared.target_lufs, -18.0);
+        assert!(prepared.source_gain_db < 0.0);
+
+        let mut replay = MpeghDecoder::new().unwrap();
+        replay.set_apple_loudness(true);
+        replay.set_playback_balance(true);
+        let apple = replay.use_normalization(prepared.clone()).unwrap();
+        assert!((apple.integrated_lufs.unwrap() + 14.0).abs() < 1e-9);
+        assert!((replay.source_gain_db() - prepared.source_gain_db - 4.0).abs() < 1e-6);
+        assert_eq!(replay.normalization().unwrap().target_lufs, -14.0);
+
+        replay.set_apple_loudness(false);
+        assert!((replay.source_gain_db() - prepared.source_gain_db).abs() < 1e-6);
+        assert_eq!(replay.normalization().unwrap().target_lufs, -18.0);
+
+        replay.push(fixture).unwrap();
+        assert!(replay.next_frame().is_some());
+        replay.set_apple_loudness(true);
+        assert!((replay.source_gain_db() - prepared.source_gain_db).abs() < 1e-6);
     }
     #[test]
     fn normalization_rejects_empty_late_and_truncated_analysis() {

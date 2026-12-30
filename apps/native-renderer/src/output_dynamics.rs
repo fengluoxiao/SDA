@@ -381,7 +381,7 @@ impl FinalMixAttenuator {
         self.process_scaled_with_makeup(frame, manual_gain * programme, makeup_gain)
     }
     pub fn process_scaled_with_makeup(&mut self, frame: [f64; 2], reference_gain: f64, makeup_gain: f64) -> [f64; 2] {
-        const MAX_MAKEUP_GAIN: f64 = 1.4621771744567183; // +3.3 dB: 1.8 calibration + 1.5 Apple offset
+        const MAX_MAKEUP_GAIN: f64 = 1.33352143216332; // +2.5 dB authored programme makeup ceiling
         let makeup_gain = if makeup_gain.is_finite() { makeup_gain.clamp(1., MAX_MAKEUP_GAIN) } else { 1. };
         let reference_gain = reference_gain * makeup_gain;
         self.reference_gain = if reference_gain.is_finite() {
@@ -563,6 +563,18 @@ mod mode_transition_tests {
 #[cfg(test)]
 mod controlled_headroom_tests {
     use super::*;
+    #[test]
+    fn authored_makeup_is_bounded_at_two_point_five_db() {
+        let mut n = FinalMixAttenuator::new(48000, Policy::default()).unwrap();
+        let out = n.process_scaled_with_makeup(
+            [1.0, -0.5],
+            1.0,
+            10_f64.powf(3.3 / 20.0),
+        );
+        let ceiling = 10_f64.powf(2.5 / 20.0);
+        assert!((out[0] - ceiling).abs() < 1e-12);
+        assert!((out[1] + 0.5 * ceiling).abs() < 1e-12);
+    }
     #[test]
     fn common_attenuation_cannot_be_borrowed_as_enhancement_headroom() {
         let mut n = FinalMixAttenuator::new(48000, Policy::default()).unwrap();

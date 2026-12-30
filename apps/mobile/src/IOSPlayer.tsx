@@ -563,7 +563,7 @@ function ThemedPlayer(p: PlayerProps) {
           {heading("播放")}
           <View style={[s.group, { backgroundColor: c.panel, borderColor: c.line }]}>
             {toggle("音量平衡", "节目参考只衰减，保持声部比例；指定空间格式另含 +1.8 dB 输出校准，仍受输出保护", p.volumeBalanceEnabled, p.setVolumeBalance, p.busy)}
-            {toggle("对齐 Apple 响度", "音量平衡开启时额外增加 1.5 dB", p.volumeBalanceEnabled&&!p.authoredPlayback&&p.appleLoudnessEnabled, p.setAppleLoudness, p.busy||!p.volumeBalanceEnabled||p.authoredPlayback)}
+            {toggle("对齐 Apple 响度", "按曲目固定响度元数据以 −14 LUFS 为目标，只衰减；首帧前定值，不在播放中改变音量", p.volumeBalanceEnabled&&!p.authoredPlayback&&p.appleLoudnessEnabled, p.setAppleLoudness, p.busy||!p.volumeBalanceEnabled||p.authoredPlayback)}
             {toggle(JOC_SPARSE_LABEL, JOC_SPARSE_DESCRIPTION, p.jocSparsePredictorRestart, p.setJocSparsePredictorRestart, p.busy||p.authoredPlayback===true)}
           </View>
           {Platform.OS === "ios" && <>{heading("声音增强")}

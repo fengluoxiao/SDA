@@ -19,6 +19,7 @@ function fixture(os='android',options={}) {
  const deps=name=>name==='react'?{Component}:name==='react-native'?{Platform:{OS:os},AppState:{currentState:'active'}}:
   name==='expo-document-picker'?{getDocumentAsync:async()=>({canceled:false,assets})}:
   name.endsWith('/mpeghMp4')?{prepare360RaMp4:async()=>{calls.demux++;return options.prepared??null;}}:
+  name.endsWith('/headphone-profiles')?{isHeadphoneFile:name=>/\.sdaheadphone(?:[?#].*)?$/i.test(name),importHeadphoneAsset:async()=>({name:'test'}),openHeadphoneLink:async()=>false}:
   name.endsWith('/file-open-lyrics')?{FileOpenLyrics:class {configure(){} open(){} bind(){} discard(){} select(){}},lyricTrackMetadata:m=>m}:
   name.endsWith('/lyric-files')?{readFileLyrics:async()=>[],readExternalLyric:async(uri,name)=>({text:'[0:1]歌词',name,source:'external'}),releaseLyricPickerCopy:async()=>{}}:
   name.endsWith('/mobile-lyrics')?{lyricSources:value=>Array.isArray(value)?value:[]}:
@@ -67,15 +68,19 @@ test('stereo import succeeds when the legacy analyser is unavailable',async()=>{
 });
 
 for(const os of ['android','ios'])test(os+': prepared import transfers to one durable file and releases temporary ownership',async()=>{
- let released=0;const prepared={uri:'file:///tmp/raw.mhas',name:'a.m4a.mhas',durationMs:12345,
+ let released=0;const prepared={uri:'file:///tmp/raw.mhas',name:'a.m4a.mhas',durationMs:12345,programmeLoudnessLufs:-10.25,
   release:async()=>{released++;}};
  const {app,calls}=fixture(os,{prepared});await app.chooseFile();
  assert.equal(released,1);assert.equal(app.preparedTracks.size,0);
  assert.deepEqual(calls.discarded,['file:///picker/a.m4a']);
  assert.equal(app.state.queue[0].playbackName,'a.m4a.mhas');
  assert(calls.queues.at(-1).tracks[0].uri.startsWith('file:///files/playback-library/'));
+ assert.equal(calls.queues.at(-1).tracks[0].metadata.programmeLoudnessLufs,-10.25,'native queue keeps the source tag');
  await app.selectTrack(0);assert.equal(calls.demux,1,'playing again must not create another raw file');
  assert.equal(calls.plays[0][0],app.state.queue[0].uri);
+ assert.equal(calls.plays[0][4],-10.25,'direct playback sends the same tag before native PCM starts');
+ await app.selectTrack(0);assert.equal(calls.plays[1][4],-10.25,'repeat playback sends the retained queue tag again');
+ app.syncNativeQueue();assert.equal(calls.queues.at(-1).tracks[0].metadata.programmeLoudnessLufs,-10.25,'queue refresh retains the source tag');
 });
 for(const os of ['android','ios'])test(os+': obsolete analyser errors cannot retain prepared temporary files',async()=>{
  let released=0;const prepared={uri:'file:///tmp/raw.mhas',name:'a.m4a.mhas',durationMs:1,release:async()=>{released++;}};

@@ -599,7 +599,7 @@ final class SdaPlayer {
    self.locked { do { try self.recoverOutputIfNeeded("configurationChange") } catch { self.failure = error.localizedDescription; self.recordPlaybackEvent("outputRecoveryError",detail:String(describing:error)) } }
   })
  }
- func play(_ uri: String, _ name: String, _ yaw: Double, _ hash: String) throws -> String {
+ func play(_ uri: String, _ name: String, _ yaw: Double, _ hash: String, _ sourceProgrammeLoudnessLufs: Double? = nil) throws -> String {
   try locked {
    stopNative(keepMotion:!inBackground && prefs.bool(forKey:"sda.headTracking")); failure = nil; failureDiagnostic=[:]; compressedInputDiagnostic=[:]
    guard let url = URL(string:uri), url.isFileURL else { throw SdaError.message("请选择本地音频文件") }
@@ -622,6 +622,9 @@ final class SdaPlayer {
      systemSpatial = try SystemSpatial360(decodeReply:decodeReply,volume:1, alacUpmix:input.isAlac ? alacUpmixActive : nil, sourceCodec:input.isAv3a ? "av3a" : "mpegh")
      systemSpatial?.setAppleLoudness(prefs.bool(forKey:"sda.appleLoudness"))
      systemSpatial?.setBalance(prefs.bool(forKey:"sda.balance"))
+     if let system=systemSpatial, ["m4a","mp4"].contains(ext) {
+      try system.loadProgrammeLoudness(url.path,codec:system.sourceCodec,decodeReply:decodeReply)
+     }
      hrtfState = input.isAlac ? "ALAC 立体声 → \(alacUpmixActive ? "7.1.4 上混" : "2.0") · 苹果系统输出 · KU100/房间已旁路" : "\(input.isAv3a ? "Audio Vivid" : "360RA") → 7.1.4 · 苹果系统空间音频请求 · KU100/房间已旁路"
     } else { try startNative(codec:input.nativeCodec) }
     playbackYaw = prefs.bool(forKey:"sda.headTracking") || inBackground ? 0 : yaw
@@ -633,6 +636,17 @@ final class SdaPlayer {
      let codec=ext == "mhas" ? "mpegh" : (input.nativeCodec ?? "eac3")
      if let info=(try? command("openIndexed",["path":url.path,"codec":codec])) as? [String:Any],info["seekable"] as? Bool == true { indexedPlayback=true;if let ms=info["durationMs"] as? NSNumber,ms.doubleValue>0 {duration=ms.doubleValue} }
      else if ext == "mhas" { _ = try command("mpegh") }
+    }
+    // Indexed MP4 already loaded its target track's metadata inside native
+    // open_packet_file. Only streaming fallbacks and Apple-decoded ALAC need
+    // this bounded moov read; it precedes the first PCM and never scans audio.
+    if systemSpatial == nil, !input.isSdar, !indexedPlayback, ["m4a","mp4"].contains(ext) {
+     let metadataCodec = input.isAlac ? "alac" : (input.nativeCodec ?? "eac3")
+     _ = try command("programmeLoudness",["path":url.path,"codec":metadataCodec])
+    }
+    if let sourceProgrammeLoudnessLufs {
+     if let system=systemSpatial { try system.setProgrammeLoudness(sourceProgrammeLoudnessLufs,decodeReply:decodeReply) }
+     else { _ = try command("programmeLoudness",["lufs":sourceProgrammeLoudnessLufs]) }
     }
     if input.isSdar {
      _ = try command("sdar",["path":url.path,"tempRoot":NSTemporaryDirectory()])
@@ -793,7 +807,8 @@ final class SdaPlayer {
   let lease = PlaybackPreparationLease(expired: {})
   defer { lease.end() }
   do {
-   _ = try play(uri,name,playbackYaw,hash)
+   let sourceLoudness = (track["metadata"] as? [String:Any])?["programmeLoudnessLufs"] as? Double
+   _ = try play(uri,name,playbackYaw,hash,sourceLoudness)
    setMediaMetadata(hash,track["metadata"] as? [String:Any] ?? [:])
    recordPlaybackEvent("nativeQueueAdvance",detail:hash)
   } catch {

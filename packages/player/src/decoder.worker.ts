@@ -1,9 +1,7 @@
-import { AdmProgrammeReference } from "./adm-programme";
 import {PerformanceSink} from "./performance-sink";
 const perf=new PerformanceSink("decoder");
 import {DecoderDiagnostics} from './decoder-diagnostics';
 const diagnostic=new DecoderDiagnostics(()=>!!perf.endpoint,value=>perf.diagnostic(value));
-import { isStereoMasterFrame, isAv3aBedFrame, AV3A_714_WEIGHTS } from "./stereo-master.js";
 /**
  * Decoder worker script — runs demux + wasm decode off the UI thread.
  * Loaded as a module worker; messages:
@@ -15,10 +13,9 @@ import { isStereoMasterFrame, isAv3aBedFrame, AV3A_714_WEIGHTS } from "./stereo-
  *        { type: "error", message }
  */
 
-import { decoderDiagnosticBuild, configureDecoderDiagnostics, drainDecoderCheckpoints, initCore, SdaDecoder, type CodecName, type DecodedFrameData, type ObjectEvent } from "@sda/core";
+import { decoderDiagnosticBuild, configureDecoderDiagnostics, drainDecoderCheckpoints, initCore, mp4ProgrammeLoudnessFromMetadata, SdaDecoder, type CodecName, type DecodedFrameData, type ObjectEvent } from "@sda/core";
 import { createDemuxer, sniffContainer, type BwfMetadata, type BinauralRenderMetadata, type ContainerKind, type Demuxer, type DemuxedAudioPacket } from "@sda/demux";
 import { canCoalesceObjectEvent } from "./control.js";
-import { LoudnessMeter } from "./bs1770.js";
 import { FrameBatcher } from "./frame-batcher.js";
 import { Mp3Decoder, sniffMp3 } from "./mp3-decoder.js";
 import { AlacResampler } from "./alac-resampler.js";
@@ -38,10 +35,6 @@ let demuxer: Demuxer | null = null;
 let sniffPrefix = new Uint8Array(0);
 let bwfMetadata: BwfMetadata | undefined;
 let decoderConfigurationError: string | null = null;
-let loudnessMeter: LoudnessMeter | null = null;
-let loudnessPostCounter = 0;
-let admReference: AdmProgrammeReference | null = null;
-let decodedReferenceLoudness: DecodedFrameData["referenceLoudness"];
 const lastObjectTargets = new Map<number, ObjectEvent>();
 let frameBatcher = new FrameBatcher(postFrame);
 let outputSampleRate: number | undefined;
@@ -67,31 +60,7 @@ function compactObjectEvents(frame: DecodedFrameData): void {
   });
 }
 
-function measureMpeghReference(channels:Float32Array[],sampleRate:number):void {
-  loudnessMeter ??= new LoudnessMeter(sampleRate,2);
-  const at=perf.endpoint?performance.now():null;
-  loudnessMeter.push(channels);
-  if(at!==null)perf.record("decode.loudness", "mpegh", performance.now()-at,channels[0]?.length??0);
-}
-
 function postFrame(frame: DecodedFrameData): void {
-  if(frame.codec==="adm"){
-    admReference??=new AdmProgrammeReference(frame.sampleRate);
-    frame.referenceLoudness=admReference.measure(frame);
-  }
-  if (frame.referenceLoudness) {decodedReferenceLoudness=frame.referenceLoudness;frame.loudness=frame.referenceLoudness;}
-  if(!frame.referenceLoudness && frame.codec === "mpegh" && loudnessMeter && ++loudnessPostCounter % 8 === 0) frame.loudness=loudnessMeter.integrated();
-  // BS.1770-4 measurement for content without codec loudness metadata (e.g.
-  // ALAC/stereo). Attached on a subset of frames to bound message overhead.
-  // ADM tracks are unrendered sources, not BS.1770 speaker channels. Applying
-  // channel-layout weights to 118 objects is both incorrect and very costly.
-  if (!frame.referenceLoudness && frame.codec !== "mpegh" && (isStereoMasterFrame(frame) || isAv3aBedFrame(frame)) && frame.channels[0]?.length) {
-    loudnessMeter ??= new LoudnessMeter(frame.sampleRate, frame.channels.length, isAv3aBedFrame(frame) ? AV3A_714_WEIGHTS : undefined);
-    const at=perf.endpoint?performance.now():null;
-    loudnessMeter.push(frame.channels);
-    if(at!==null)perf.record("decode.loudness",frame.codec,performance.now()-at,(frame.channels[0]?.length ?? 0));
-    if (++loudnessPostCounter % 8 === 0) frame.loudness = loudnessMeter.integrated();
-  }
   perf.record("decode.output_audio",frame.codec,0,(frame.channels[0]?.length ?? 0)/frame.sampleRate);
   if(perf.endpoint)perf.trace({type:"decodeTrace",sample:frame.samplePos,startedMs:perfDecodeStartMs,epoch,ids:frame.labels.map((label,i)=>label.startsWith("Obj_")?`obj:${label.slice(4)}`:`bed:${i}`)});
   post(
@@ -189,14 +158,10 @@ async function handleMessage(e: MessageEvent,received:number): Promise<void> {
       outputSampleRate = msg.outputSampleRate;
       bwfMetadata = msg.bwfMetadata;
       frameBatcher = new FrameBatcher(postFrame);
-      loudnessMeter = null;
-      loudnessPostCounter = 0;
-      decodedReferenceLoudness = undefined;
-      admReference = null;
       // Keep the existing immediate decoder for raw and legacy MP4 streams.
       // ALAC replaces it in onTrack before MP4Box starts delivering packets,
       // because only the discovered track carries its required codec cookie.
-      decoder = new SdaDecoder(msg.codec as Exclude<CodecName, "alac">);
+      decoder = SdaDecoder.newForPlayback(msg.codec as Exclude<CodecName, "alac">);
       decoderConfigurationError = null;
       sniffPrefix = new Uint8Array(0);
       demuxer = null; // created on first push, after sniffing
@@ -216,7 +181,6 @@ async function handleMessage(e: MessageEvent,received:number): Promise<void> {
         frameBatcher.push(tail);
       }
       frameBatcher.flush();
-      if (decodedReferenceLoudness || loudnessMeter) post({ type: "loudness-complete", loudness: decodedReferenceLoudness ?? loudnessMeter!.integrated() });
       post({ type: "flushed" });
       break;
     }
@@ -245,22 +209,30 @@ async function handleMessage(e: MessageEvent,received:number): Promise<void> {
           decoder = await Mp3Decoder.create(sampleRate => post({ type: "track", track: { codec: "mp3", sampleRate, channels: 2, container: "raw" } }));
         }
         if(kind === "mp4" || isMhas(chunk)) await initMpegh();
-        if(kind === "raw" && isMhas(chunk)) {decoder?.free();decoder=new MpeghDecoder(false,undefined,measureMpeghReference,true);}
+        if(kind === "raw" && isMhas(chunk)) {decoder?.free();decoder=new MpeghDecoder(false,undefined,undefined,true);}
         if(kind === "raw" && isIamf(chunk)) {await initIamf();decoder?.free();decoder=new IamfDecoder();}
         demuxer = createDemuxer(kind, {
           onTrack: (t) => {
+            const { sourceLoudnessMetadata, ...track } = t;
+            const publicTrack: typeof track & { programmeLoudnessLufs?: number } = track;
+            const programmeLoudnessLufs = sourceLoudnessMetadata
+              ? mp4ProgrammeLoudnessFromMetadata(sourceLoudnessMetadata.trackUserData, sourceLoudnessMetadata.itunesIlst)
+              : undefined;
+            if (programmeLoudnessLufs !== undefined && Number.isFinite(programmeLoudnessLufs)) {
+              publicTrack.programmeLoudnessLufs = programmeLoudnessLufs;
+            }
             if(t.codec === "mha1" || t.codec === "mhm1") {
-              decoder?.free();decoder=new MpeghDecoder(t.codec === "mha1",t.decoderConfig,measureMpeghReference,true);
+              decoder?.free();decoder=new MpeghDecoder(t.codec === "mha1",t.decoderConfig,undefined,true);
               decoderConfigurationError=null;
             }
             if (["dts", "dtsc", "dtsh", "dtsl", "dtse"].includes(t.codec)) {
               decoder?.free();
-              decoder = new SdaDecoder("dts");
+              decoder = SdaDecoder.newForPlayback("dts");
               decoderConfigurationError = null;
             }
             if (t.codec === "ac-4" || t.codec === "av3a") {
               decoder?.free();
-              decoder = new SdaDecoder(t.codec === "av3a" ? "av3a" : "ac4");
+              decoder = SdaDecoder.newForPlayback(t.codec === "av3a" ? "av3a" : "ac4");
               decoderConfigurationError = null;
             }
             if (t.codec === "adm" || t.codec === "pcm") {
@@ -272,11 +244,8 @@ async function handleMessage(e: MessageEvent,received:number): Promise<void> {
               try {
                 if (!t.decoderConfig) throw new Error("MP4 ALAC track is missing its decoder configuration");
                 decoder?.free();
-                decoder = SdaDecoder.withConfig("alac", t.decoderConfig);
+                decoder = SdaDecoder.withConfigForPlayback("alac", t.decoderConfig);
                 decoderConfigurationError = null;
-                loudnessMeter = null;
-                loudnessPostCounter = 0;
-      decodedReferenceLoudness = undefined;
               } catch (error) {
                 decoder?.free();
                 decoder = null;
@@ -285,8 +254,8 @@ async function handleMessage(e: MessageEvent,received:number): Promise<void> {
               }
             }
             post(
-              { type: "track", track: t },
-              t.coverArt ? [t.coverArt.bytes.buffer] : [],
+              { type: "track", track: publicTrack },
+              publicTrack.coverArt ? [publicTrack.coverArt.bytes.buffer] : [],
             );
           },
           onPacket: decodePacket,

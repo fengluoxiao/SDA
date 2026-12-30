@@ -149,6 +149,30 @@ pub unsafe extern "C" fn sda_ios_string_free(p: *mut c_char) {
         drop(unsafe { CString::from_raw(p) });
     }
 }
+/// Read a bounded source-file loudness scalar from MP4 metadata only. The
+/// returned JSON is a number or `null`; this does not decode PCM or persist data.
+#[no_mangle]
+pub unsafe extern "C" fn sda_ios_mp4_programme_loudness(
+    path: *const c_char,
+    codec: *const c_char,
+) -> *mut c_char {
+    let value = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Option<f64> {
+        if path.is_null() || codec.is_null() {
+            return None;
+        }
+        let path = unsafe { text(path).ok()? };
+        let codec = unsafe { text(codec).ok()? };
+        if !matches!(codec, "mha1" | "mhm1" | "mpegh" | "av3a" | "ac-4" | "ac4") {
+            return None;
+        }
+        crate::mp4_extract::programme_loudness(std::path::Path::new(path), codec)
+    }))
+    .unwrap_or(None);
+    let text = serde_json::to_string(&value).unwrap_or_else(|_| "null".into());
+    CString::new(text)
+        .unwrap_or_else(|_| CString::new("null").unwrap())
+        .into_raw()
+}
 /// Validate response data using the playback loader without starting audio.
 #[no_mangle]
 pub unsafe extern "C" fn sda_ios_validate_hrtf(path: *const c_char) -> *mut c_char {
@@ -317,6 +341,18 @@ pub unsafe extern "C" fn sda_ios_command(
             "jocSparsePredictorRestart" => e.set_joc_sparse_predictor_restart(boolean("enabled")?)?,
             "balance" => e.set_volume_balance(boolean("enabled")?)?,
             "measured" => e.set_measured_loudness(str_arg("json")?)?,
+            "programmeLoudness" => {
+                if let Some(lufs)=a.get("lufs").and_then(Value::as_f64) {
+                    e.set_programme_loudness(Some(lufs))?;
+                } else {
+                    let codec=str_arg("codec")?;
+                    if !matches!(codec,"ac3"|"eac3"|"ac4"|"av3a"|"truehd"|"mlpa"|"alac"|"mpegh") {
+                        return Err(format!("unsupported programme loudness codec: {codec}"));
+                    }
+                    let lufs=crate::mp4_extract::programme_loudness(std::path::Path::new(str_arg("path")?),codec);
+                    e.set_programme_loudness(lufs)?;
+                }
+            },
             "mpeghNormalizeBegin" => e.mpegh_decoder.as_mut().ok_or("MPEG-H source is not open")?.begin_normalization()?,
             "mpeghNormalizeEnd" => {
                 let measurement = e.mpegh_decoder.as_mut().ok_or("MPEG-H source is not open")?.finish_normalization()?;
@@ -1003,7 +1039,7 @@ mod tests {
         for _ in 0..40 { meter.push(&loud); }
         let m = meter.integrated();
         assert!(m.blocks < crate::balance::MIN_BLOCKS); // Complete short loud part is still valid.
-        let gain = 10_f64.powf(crate::balance::master_gain(m.integrated_lufs.unwrap(),m.true_peak_dbtp)/20.0) as f32;
+        let gain = speaker_target_gain(false, &m);
         assert!(gain < 0.5);
         unsafe {
             let mut error = std::ptr::null_mut();
@@ -1098,8 +1134,7 @@ pub unsafe extern "C" fn sda_ios_alac_feed(p: *mut std::ffi::c_void, bytes: *con
         let mut adapter = host.alac.lock().map_err(|_| "ALAC adapter poisoned")?;
         for pcm in pcm.chunks(8192) {
             let frame = adapter.live_sda_frame(pcm,upmix,e.decoded_sample_pos())?;
-            let reference = vec![pcm.iter().step_by(2).copied().collect(),pcm.iter().skip(1).step_by(2).copied().collect()];
-            e.feed_alac_pcm(frame,reference)?;
+            e.feed_alac_pcm(frame)?;
         }
         Ok(json!(true))
     })
@@ -1109,23 +1144,237 @@ pub unsafe extern "C" fn sda_ios_alac_feed(p: *mut std::ffi::c_void, bytes: *con
 #[cfg(test)]
 mod apple_loudness_tests {
     use super::*;
+    fn norm_mp4(text:&[u8])->(std::path::PathBuf,std::path::PathBuf) {
+        fn atom(kind:&[u8;4],body:&[u8])->Vec<u8> {
+            let mut out=((body.len()+8)as u32).to_be_bytes().to_vec();
+            out.extend_from_slice(kind);out.extend_from_slice(body);out
+        }
+        let mut mean=vec![0;4];mean.extend_from_slice(b"com.apple.iTunes");
+        let mut name=vec![0;4];name.extend_from_slice(b"iTunNORM");
+        let mut data=vec![0,0,0,1,0,0,0,0];data.extend_from_slice(text);
+        let mut entry=atom(b"mean",&mean);entry.extend(atom(b"name",&name));entry.extend(atom(b"data",&data));
+        let mut meta=vec![0;4];meta.extend(atom(b"ilst",&atom(b"----",&entry)));
+        let mut file=atom(b"ftyp",b"isom");file.extend(atom(b"moov",&atom(b"udta",&atom(b"meta",&meta))));
+        let dir=std::env::temp_dir().join(format!("sda-ios-programme-loudness-{}-{}",
+            std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&dir).unwrap();let path=dir.join("tagged.mp4");std::fs::write(&path,&file).unwrap();
+        (dir,path)
+    }
     #[test]
-    fn apple_loudness_speaker_output_includes_alac_and_is_balance_gated() {
+    fn apple_loudness_speaker_output_has_no_global_makeup_and_is_balance_gated() {
         for alac in [false,true] {for balance in [false,true] {for apple in [false,true] {
             let h=unsafe {sda_ios_alac_speakers_create(false)};
             {
                 let host=unsafe {&mut *h.cast::<SpeakerHost>()};
                 if !alac {host.av3a_decoder=Some(sda_core::StreamingDecoder::new("av3a").unwrap());host.channels=12;}
+                host.source_apple_loudness=Some(apple&&balance);
                 host.target_gain=0.5;
-                host.pcm.extend(std::iter::repeat_n(0.02,256*host.channels));
+                let source_trim=if apple&&balance {1.0}else{crate::source_trim::GAIN};
+                host.pcm.extend(std::iter::repeat_n(0.02*source_trim,256*host.channels));
             }
             unsafe {sda_ios_speakers_balance(h,balance);sda_ios_speakers_apple_loudness(h,apple);}
             let mut output=vec![0.;256*12];let frames=unsafe {sda_ios_speakers_read(h,output.as_mut_ptr(),256)};
             assert_eq!(frames,256);
-            let ratio=if balance {0.5*if apple {10_f32.powf(1.5/20.)}else{1.}}else{1.};
-            assert!((output[0]-0.02*ratio).abs()<1e-7,"alac={alac} balance={balance} apple={apple}");
+            let source_trim=if apple&&balance {1.0}else{crate::source_trim::GAIN};
+            let ratio=if balance {0.5}else{1.};
+            assert!((output[0]-0.02*source_trim*ratio).abs()<1e-7,"alac={alac} balance={balance} apple={apple}");
             unsafe {sda_ios_speakers_close(h)};
         }}}
+    }
+    #[test]
+    fn alac_speaker_apple_toggle_does_not_change_source_trim_mid_track() {
+        unsafe {
+            let h=sda_ios_alac_speakers_create(false);
+            let mut input=Vec::new();
+            for _ in 0..8 {input.extend_from_slice(&0.25_f32.to_le_bytes());input.extend_from_slice(&(-0.25_f32).to_le_bytes());}
+            sda_ios_speakers_balance(h,true);
+            let feed=sda_ios_alac_speakers_feed(h,input.as_ptr().cast(),input.len(),false);
+            let result:Value=serde_json::from_str(CStr::from_ptr(feed).to_str().unwrap()).unwrap();
+            sda_ios_string_free(feed);
+            assert_eq!(result["ok"],true);
+            let host=&mut *h.cast::<SpeakerHost>();
+            assert_eq!(host.source_apple_loudness,Some(false));
+            let mut first=[0.0_f32;2];
+            assert_eq!(sda_ios_speakers_read(h,first.as_mut_ptr(),1),1);
+            assert!((first[0]-0.25*crate::source_trim::GAIN).abs()<1e-7);
+
+            sda_ios_speakers_apple_loudness(h,true);
+            let feed=sda_ios_alac_speakers_feed(h,input.as_ptr().cast(),input.len(),false);
+            let result:Value=serde_json::from_str(CStr::from_ptr(feed).to_str().unwrap()).unwrap();
+            sda_ios_string_free(feed);
+            assert_eq!(result["ok"],true);
+            assert_eq!(host.source_apple_loudness,Some(false));
+            let mut second=[0.0_f32;2];
+            assert_eq!(sda_ios_speakers_read(h,second.as_mut_ptr(),1),1);
+            assert!((second[0]-0.25*crate::source_trim::GAIN).abs()<1e-7,"live Apple toggles must not remove the fixed source trim");
+            sda_ios_speakers_close(h);
+        }
+    }
+    #[test]
+    fn speaker_target_is_fixed_before_read_and_cannot_retarget_after_read_started() {
+        unsafe {
+            let h = sda_ios_alac_speakers_create(false);
+            let host = &mut *h.cast::<SpeakerHost>();
+            host.pcm.extend(std::iter::repeat_n(0.02, 256 * 2));
+            sda_ios_speakers_balance(h, true);
+            sda_ios_speakers_apple_loudness(h, true);
+            host.source_apple_loudness=Some(true);
+            let m = CString::new(
+                r#"{"integratedLufs":-10,"blocks":100,"truePeakDbtp":-2}"#,
+            )
+            .unwrap();
+            let reply = sda_ios_speakers_measured(h, m.as_ptr());
+            let response: Value =
+                serde_json::from_str(CStr::from_ptr(reply).to_str().unwrap()).unwrap();
+            sda_ios_string_free(reply);
+            assert_eq!(response["ok"], true);
+            let expected = 0.02 * 10_f32.powf(-4.0 / 20.0);
+            assert!((host.target_gain - 10_f32.powf(-4.0 / 20.0)).abs() < 1e-7);
+            let mut out = [0.0; 256 * 2];
+            assert_eq!(sda_ios_speakers_read(h, out.as_mut_ptr(), 256), 256);
+            assert!((out[0] - expected).abs() < 1e-7);
+            let fixed = host.target_gain;
+
+            let late = CString::new(
+                r#"{"integratedLufs":-30,"blocks":100,"truePeakDbtp":-2}"#,
+            )
+            .unwrap();
+            let reply = sda_ios_speakers_measured(h, late.as_ptr());
+            sda_ios_string_free(reply);
+            sda_ios_speakers_apple_loudness(h, false);
+            assert_eq!(host.target_gain, fixed, "late metadata or a toggle retargeted audible PCM");
+            sda_ios_speakers_close(h);
+        }
+    }
+    #[test]
+    fn speaker_apple_toggle_recomputes_an_explicit_reference_before_read() {
+        unsafe {
+            let h = sda_ios_alac_speakers_create(false);
+            sda_ios_speakers_balance(h, true);
+            let host = &mut *h.cast::<SpeakerHost>();
+            let tone: Vec<f32> = (0..7 * 48000)
+                .map(|i| 0.25 * (i as f32 * std::f32::consts::TAU * 1000.0 / 48000.0).sin())
+                .collect();
+            let mut meter=crate::balance::LoudnessMeter::new(48000);
+            meter.push(&[tone.clone(), tone]);
+            let measured = meter.integrated();
+            assert!(measured.blocks >= crate::balance::MIN_BLOCKS);
+            host.target_gain = speaker_target_gain(false, &measured);
+            host.fixed_measurement = Some(measured);
+            let normal = host.target_gain;
+
+            sda_ios_speakers_apple_loudness(h, true);
+            let apple = host.target_gain;
+            assert!(apple > normal * crate::source_trim::GAIN,
+                "Apple's target plus trim bypass must exceed the normal fixed-trim path");
+            sda_ios_speakers_close(h);
+        }
+    }
+    #[test]
+    fn system_speaker_decoder_applies_the_source_tag_before_its_first_pcm() {
+        let fixture = include_bytes!("../../../packages/core/mpegh/fixtures/motion.mhas");
+        let mut tagged = crate::mp4_extract::programme_loudness_packet(-10.0).unwrap();
+        tagged.extend_from_slice(fixture);
+        unsafe {
+            let h = sda_ios_speakers_create(std::ptr::null_mut());
+            assert!(!h.is_null());
+            sda_ios_speakers_apple_loudness(h, true);
+            sda_ios_speakers_balance(h, true);
+            for chunk in tagged.chunks(60_000) {
+                let reply = sda_ios_speakers_feed(h, chunk.as_ptr(), chunk.len(), false);
+                let response: Value =
+                    serde_json::from_str(CStr::from_ptr(reply).to_str().unwrap()).unwrap();
+                sda_ios_string_free(reply);
+                assert_eq!(response["ok"], true, "{response}");
+            }
+            let host = &*h.cast::<SpeakerHost>();
+            let decoder = host.decoder.as_ref().unwrap();
+            assert_eq!(decoder.programme_loudness_lufs(), Some(-10.0));
+            assert!((decoder.source_gain_db() + 4.0).abs() < 0.01);
+            assert!((host.target_gain - 1.0).abs() < 1e-7);
+
+            // The decoder has now produced PCM, so a later UI toggle cannot
+            // retarget this track.
+            sda_ios_speakers_apple_loudness(h, false);
+            assert!((host.decoder.as_ref().unwrap().source_gain_db() + 4.0).abs() < 0.01);
+            sda_ios_speakers_close(h);
+        }
+    }
+    #[test]
+    fn mp4_loudness_metadata_reaches_native_and_speaker_hosts_before_first_pcm() {
+        let norm=b" 00000C44 00000C44 0000A34B 0000A34B 00000000 00000000 00000000 00000000 00000000 00000000";
+        let(dir,path)=norm_mp4(norm);
+        let path_string=path.to_str().unwrap();
+        let cpath=CString::new(path_string).unwrap();
+        unsafe {
+            // Ordinary iOS native engine command.
+            let host=Host {
+                compressed_codec:None,last_tracking_pose:Mutex::new(None),
+                orientation:Mutex::new(Default::default()),alac:Mutex::new(Default::default()),
+                engine:Mutex::new(MobileEngine::new(EngineConfig::default(),None).unwrap()),
+                output:Arc::new(PullOutput::default()),
+            };
+            let pointer=(&host as *const Host).cast_mut().cast();
+            let operation=CString::new("programmeLoudness").unwrap();
+            let args=CString::new(json!({"path":path_string,"codec":"alac"}).to_string()).unwrap();
+            let reply=sda_ios_command(pointer,operation.as_ptr(),args.as_ptr());
+            let response:Value=serde_json::from_str(CStr::from_ptr(reply).to_str().unwrap()).unwrap();
+            sda_ios_string_free(reply);
+            assert_eq!(response["ok"],true,"{response}");
+            assert_eq!(host.engine.lock().unwrap().balance.programme_loudness_lufs(),Some(-11.0));
+            host.engine.lock().unwrap().compressed_input_bytes=1;
+            let late=sda_ios_command(pointer,operation.as_ptr(),args.as_ptr());
+            let response:Value=serde_json::from_str(CStr::from_ptr(late).to_str().unwrap()).unwrap();
+            sda_ios_string_free(late);
+            assert_eq!(response["ok"],false);
+
+            // ALAC system speaker host: the Apple target correction is the only
+            // gain; fixed source headroom must not make a quiet song quieter.
+            let alac=sda_ios_alac_speakers_create(false);
+            sda_ios_speakers_apple_loudness(alac,true);
+            sda_ios_speakers_balance(alac,true);
+            let codec=CString::new("alac").unwrap();
+            let reply=sda_ios_speakers_load_programme_loudness(alac,cpath.as_ptr(),codec.as_ptr());
+            let response:Value=serde_json::from_str(CStr::from_ptr(reply).to_str().unwrap()).unwrap();
+            sda_ios_string_free(reply);
+            assert_eq!(response["value"]["found"],true,"{response}");
+            let speaker=&*alac.cast::<SpeakerHost>();
+            let measurement=speaker.fixed_measurement.as_ref().unwrap();
+            assert_eq!(measurement.integrated_lufs,Some(-11.0));
+            assert_eq!(measurement.blocks,crate::balance::MIN_BLOCKS);
+            assert_eq!(measurement.true_peak_dbtp,None);
+            assert!((speaker.target_gain-10_f32.powf(-3.0/20.0)).abs()<1e-7);
+            let mut pcm=Vec::new();for _ in 0..4 {pcm.extend_from_slice(&0.25_f32.to_le_bytes());pcm.extend_from_slice(&(-0.25_f32).to_le_bytes());}
+            let fed=sda_ios_alac_speakers_feed(alac,pcm.as_ptr(),pcm.len(),false);
+            let response:Value=serde_json::from_str(CStr::from_ptr(fed).to_str().unwrap()).unwrap();
+            sda_ios_string_free(fed);
+            assert_eq!(response["value"]["queuedFrames"],4);
+            let mut out=[0.0_f32;8];
+            assert_eq!(sda_ios_speakers_read(alac,out.as_mut_ptr(),4),4);
+            let expected=0.25_f32*10_f32.powf(-3.0/20.0);
+            assert!((out[0]-expected).abs()<1e-6);
+            let late=sda_ios_speakers_load_programme_loudness(alac,cpath.as_ptr(),codec.as_ptr());
+            let response:Value=serde_json::from_str(CStr::from_ptr(late).to_str().unwrap()).unwrap();
+            sda_ios_string_free(late);
+            assert_eq!(response["ok"],false,"metadata after PCM must not retarget");
+            sda_ios_speakers_close(alac);
+
+            // MPEG-H speaker decoder owns both fixed headroom and metadata target.
+            let mpegh=sda_ios_speakers_create(std::ptr::null_mut());
+            sda_ios_speakers_apple_loudness(mpegh,true);
+            sda_ios_speakers_balance(mpegh,true);
+            let codec=CString::new("mpegh").unwrap();
+            let reply=sda_ios_speakers_load_programme_loudness(mpegh,cpath.as_ptr(),codec.as_ptr());
+            let response:Value=serde_json::from_str(CStr::from_ptr(reply).to_str().unwrap()).unwrap();
+            sda_ios_string_free(reply);
+            assert_eq!(response["value"]["found"],true,"{response}");
+            let speaker=&*mpegh.cast::<SpeakerHost>();
+            let decoder=speaker.decoder.as_ref().unwrap();
+            assert_eq!(decoder.programme_loudness_lufs(),Some(-11.0));
+            assert!((decoder.source_gain_db()+3.0).abs()<1e-5);
+            sda_ios_speakers_close(mpegh);
+        }
+        let _=std::fs::remove_file(path);let _=std::fs::remove_dir(dir);
     }
 }
 struct SpeakerHost {
@@ -1140,12 +1389,34 @@ struct SpeakerHost {
     meter: crate::balance::LoudnessMeter,
     balance_enabled: bool,
     apple_loudness: bool,
-    measured_frames: usize,
+    source_apple_loudness: Option<bool>,
     target_gain: f32,
     gain: f32,
     read_started: bool,
     measure_only: bool,
     fixed_measurement: Option<crate::balance::Measurement>,
+}
+fn speaker_target_gain(apple_loudness: bool, measurement: &crate::balance::Measurement) -> f32 {
+    let target = f64::from(if apple_loudness {
+        crate::balance::APPLE_TARGET_LUFS
+    } else {
+        crate::balance::PROGRAMME_TARGET_LUFS
+    });
+    let source_trim_db = if apple_loudness { 0.0 } else { crate::source_trim::GAIN_DB };
+    let db = crate::balance::master_gain_for_target(
+        measurement.integrated_lufs.unwrap_or(f64::NAN) + source_trim_db,
+        measurement.true_peak_dbtp.map(|peak| peak + source_trim_db),
+        target,
+    );
+    10_f64.powf(db / 20.0) as f32
+}
+fn update_speaker_target(host: &mut SpeakerHost, measurement: &crate::balance::Measurement) {
+    if !host.read_started {
+        let apple_mode = host.source_apple_loudness.unwrap_or(host.apple_loudness && host.balance_enabled);
+        host.target_gain = measurement
+            .integrated_lufs
+            .map_or(1.0, |_| speaker_target_gain(apple_mode, measurement));
+    }
 }
 #[no_mangle]
 pub unsafe extern "C" fn sda_ios_speakers_create(error: *mut *mut c_char) -> *mut std::ffi::c_void {
@@ -1154,7 +1425,8 @@ pub unsafe extern "C" fn sda_ios_speakers_create(error: *mut *mut c_char) -> *mu
         Ok(mut decoder) => {
             decoder.use_playback_source_trim();
             Box::into_raw(Box::new(SpeakerHost { decoder: Some(decoder), av3a_decoder: None, alac: Default::default(), channels: 12, upmix: false, pcm: Default::default(), events: Default::default(), active: Default::default(),
-            meter: crate::balance::LoudnessMeter::speakers_7_1_4(), balance_enabled: false, apple_loudness: false, measured_frames: 0, target_gain: 1.0, gain: 1.0, read_started: false, measure_only: false, fixed_measurement: None })).cast()
+            meter: crate::balance::LoudnessMeter::speakers_7_1_4(), balance_enabled: false, apple_loudness: false,
+            source_apple_loudness:None, target_gain: 1.0, gain: 1.0, read_started: false, measure_only: false, fixed_measurement: None })).cast()
         },
         Err(e) => { if !error.is_null() { unsafe { *error = reply(Err(e)); } } std::ptr::null_mut() }
     }
@@ -1163,14 +1435,15 @@ pub unsafe extern "C" fn sda_ios_speakers_create(error: *mut *mut c_char) -> *mu
 // HRTF, room, downmix or process-global MPEG-H decoder enters this route.
 #[no_mangle]
 pub unsafe extern "C" fn sda_ios_av3a_speakers_create(error: *mut *mut c_char) -> *mut std::ffi::c_void {
-    let result = std::panic::catch_unwind(|| sda_core::StreamingDecoder::new("av3a"))
+    let result = std::panic::catch_unwind(|| sda_core::StreamingDecoder::new_for_playback("av3a"))
         .unwrap_or_else(|_| Err("Audio Vivid speaker decoder panic".into()));
     match result {
         Ok(decoder) => Box::into_raw(Box::new(SpeakerHost { decoder: None, av3a_decoder: Some(decoder),
             alac: Default::default(), channels: 12, upmix: false, pcm: Default::default(),
             events: Default::default(), active: Default::default(),
             meter: crate::balance::LoudnessMeter::speakers_7_1_4(), balance_enabled: false, apple_loudness: false,
-            measured_frames: 0, target_gain: 1.0, gain: 1.0, read_started: false,
+            source_apple_loudness:None,
+            target_gain: 1.0, gain: 1.0, read_started: false,
             measure_only: false, fixed_measurement: None })).cast(),
         Err(e) => { if !error.is_null() { unsafe { *error = reply(Err(e)); } } std::ptr::null_mut() }
     }
@@ -1192,7 +1465,6 @@ pub unsafe extern "C" fn sda_ios_speakers_feed(p: *mut std::ffi::c_void, bytes: 
             let next = if let Some(decoder) = &mut host.decoder { decoder.next_frame() }
                 else { host.av3a_decoder.as_mut().and_then(|decoder| decoder.next_frame()) };
             let Some(mut frame) = next else { break; };
-            if host.av3a_decoder.is_some() {crate::source_trim::apply(&mut frame,None);}
             if host.av3a_decoder.is_some() && !crate::balance::av3a_bed(&frame) {
                 return Err("Audio Vivid system output requires the verified 7.1.4 speaker order; object scenes use the shared native renderer".into());
             }
@@ -1202,28 +1474,20 @@ pub unsafe extern "C" fn sda_ios_speakers_feed(p: *mut std::ffi::c_void, bytes: 
             }
             let frames = frame.channels[0].len();
             if host.events.len() + frame.events.len() > 262144 { return Err("speaker object timeline backlog exceeded".into()); }
-            if !host.measure_only { host.events.extend(frame.events); }
-            host.events.make_contiguous().sort_by_key(|e| e.sample_pos);
-            if host.fixed_measurement.is_none() { host.meter.push(&frame.channels); }
-            host.measured_frames += 1;
-            if !host.measure_only && host.fixed_measurement.is_none() && (!host.read_started || host.measured_frames % 8 == 0) {
-                let m = host.meter.integrated();
-                if m.blocks >= crate::balance::MIN_BLOCKS {
-                    if let Some(lufs) = m.integrated_lufs { host.target_gain = 10_f64.powf(crate::balance::master_gain(lufs, m.true_peak_dbtp)/20.0) as f32; }
-                }
+            let events = std::mem::take(&mut frame.events);
+            if host.measure_only {
+                host.meter.push(&frame.channels);
+                continue;
             }
-            if host.measure_only { continue; }
+            let apple_mode = *host.source_apple_loudness.get_or_insert(host.apple_loudness && host.balance_enabled);
+            host.events.extend(events);
+            host.events.make_contiguous().sort_by_key(|e| e.sample_pos);
+            if host.av3a_decoder.is_some() { crate::source_trim::apply_with_apple_mode(&mut frame,apple_mode); }
             if host.pcm.len() + frames*12 > 8*48000*12 { return Err("speaker PCM backlog exceeded".into()); }
             for i in 0..frames { for channel in &frame.channels { host.pcm.push_back(channel[i]); } }
         }
-        if finish && host.fixed_measurement.is_none() {
-            let m = host.meter.integrated();
-            if let Some(lufs) = m.integrated_lufs {
-                host.target_gain = 10_f64.powf(crate::balance::master_gain(lufs, m.true_peak_dbtp)/20.0) as f32;
-            }
-        }
         Ok(json!({"queuedFrames":host.pcm.len()/12,"channels":12,"sampleRate":48000,
-            "balanceMeasurementReady":host.fixed_measurement.is_some() || host.meter.integrated().blocks >= crate::balance::MIN_BLOCKS}))
+            "balanceMeasurementReady":host.fixed_measurement.is_some() || host.decoder.as_ref().is_some_and(|decoder| decoder.programme_loudness_lufs().is_some())}))
     })
 }
 // PCM-only speaker host: never acquires the process-global MPEG-H decoder.
@@ -1231,7 +1495,8 @@ pub unsafe extern "C" fn sda_ios_speakers_feed(p: *mut std::ffi::c_void, bytes: 
 pub unsafe extern "C" fn sda_ios_alac_speakers_create(upmix: bool) -> *mut std::ffi::c_void {
     Box::into_raw(Box::new(SpeakerHost { decoder:None, av3a_decoder:None, alac:Default::default(), channels:if upmix {12} else {2}, upmix,
         pcm:Default::default(), events:Default::default(), active:Default::default(), meter:crate::balance::LoudnessMeter::new(48000),
-        balance_enabled:false, apple_loudness:false, measured_frames:0, target_gain:1.0, gain:1.0, read_started:false, measure_only:false, fixed_measurement:None })).cast()
+        balance_enabled:false, apple_loudness:false, source_apple_loudness:None,
+        target_gain:1.0, gain:1.0, read_started:false, measure_only:false, fixed_measurement:None })).cast()
 }
 #[no_mangle]
 pub unsafe extern "C" fn sda_ios_alac_speakers_feed(p: *mut std::ffi::c_void, bytes: *const u8, len: usize, finish: bool) -> *mut c_char {
@@ -1240,29 +1505,22 @@ pub unsafe extern "C" fn sda_ios_alac_speakers_feed(p: *mut std::ffi::c_void, by
         if host.decoder.is_some() || host.av3a_decoder.is_some() || (finish && len != 0) { return Err("invalid ALAC source".into()); }
         if !finish {
             let mut pcm = unsafe { alac_samples(bytes,len)? };
-            crate::source_trim::samples(&mut pcm);
             if !host.measure_only && host.pcm.len() + pcm.len() > 8*48000*2 { return Err("speaker PCM backlog exceeded".into()); }
-            let reference = vec![pcm.iter().step_by(2).copied().collect(),pcm.iter().skip(1).step_by(2).copied().collect()];
-            if host.fixed_measurement.is_none() { host.meter.push(&reference); }
-            host.measured_frames += 1;
-            if !host.measure_only && host.fixed_measurement.is_none() && (!host.read_started || host.measured_frames % 8 == 0) {
-                let m = host.meter.integrated();
-                if m.blocks >= crate::balance::MIN_BLOCKS {
-                    if let Some(lufs) = m.integrated_lufs { host.target_gain = 10_f64.powf(crate::balance::master_gain(lufs,m.true_peak_dbtp)/20.0) as f32; }
+            if host.measure_only {
+                let reference = vec![pcm.iter().step_by(2).copied().collect(),pcm.iter().skip(1).step_by(2).copied().collect()];
+                host.meter.push(&reference);
+            } else {
+                if !pcm.is_empty() {
+                    let apple_mode=*host.source_apple_loudness.get_or_insert(host.apple_loudness && host.balance_enabled);
+                    if !apple_mode { crate::source_trim::samples(&mut pcm); }
                 }
-            }
-            if !host.measure_only {
-                // Keep original stereo until read: queued audio can change mode
-                // without dropping/redecoding samples or mixing queue strides.
+                // Fix the source mode on its first sample; later setting changes
+                // cannot reinterpret already queued PCM.
                 host.pcm.extend(pcm);
             }
         }
-        if finish && host.fixed_measurement.is_none() {
-            let m = host.meter.integrated();
-            host.target_gain = m.integrated_lufs.map_or(1.0,|lufs| 10_f64.powf(crate::balance::master_gain(lufs,m.true_peak_dbtp)/20.0) as f32);
-        }
         Ok(json!({"queuedFrames":host.pcm.len()/2,"channels":host.channels,"sampleRate":48000,
-            "balanceMeasurementReady":host.fixed_measurement.is_some() || host.meter.integrated().blocks >= crate::balance::MIN_BLOCKS}))
+            "balanceMeasurementReady":host.fixed_measurement.is_some()}))
     })
 }
 // Analysis uses a separate decoder and keeps no PCM/object backlog. Never audible.
@@ -1283,11 +1541,12 @@ pub unsafe extern "C" fn sda_ios_speakers_measured(p: *mut std::ffi::c_void, mea
     guarded(|| {
         if p.is_null() || measurement.is_null() { return Err("invalid speaker measurement".into()); }
         let host = unsafe { &mut *p.cast::<SpeakerHost>() };
+        if host.read_started { return Err("speaker reference must precede playback PCM".into()); }
         let m: crate::balance::Measurement = serde_json::from_str(unsafe { CStr::from_ptr(measurement) }.to_str().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         if m.integrated_lufs.is_some_and(|v| !v.is_finite()) || m.true_peak_dbtp.is_some_and(|v| !v.is_finite()) {
             return Err("nonfinite speaker measurement".into());
         }
-        host.target_gain = m.integrated_lufs.map_or(1.0, |lufs| 10_f64.powf(crate::balance::master_gain(lufs, m.true_peak_dbtp)/20.0) as f32);
+        update_speaker_target(host, &m);
         host.fixed_measurement = Some(m);
         Ok(json!(true))
     })
@@ -1306,8 +1565,9 @@ pub unsafe extern "C" fn sda_ios_speakers_read(p: *mut std::ffi::c_void, out: *m
             Ok(frame) => Some(frame), Err(_) => return 0,
         }
     } else { None };
-    let base_gain = if host.balance_enabled {host.target_gain} else {1.0};
-    let selected_gain = base_gain * if host.balance_enabled && host.apple_loudness {10_f32.powf(1.5/20.)} else {1.};
+    // A tagged MPEG-H stream already applied its correction inside the decoder.
+    let decoder_has_reference = host.decoder.as_ref().is_some_and(|decoder| decoder.programme_loudness_lufs().is_some());
+    let selected_gain = if host.balance_enabled && !decoder_has_reference { host.target_gain } else { 1.0 };
     if frames > 0 && !host.read_started {
         host.gain = selected_gain;
         host.read_started = true;
@@ -1346,11 +1606,88 @@ pub unsafe extern "C" fn sda_ios_speakers_objects(p: *mut std::ffi::c_void, cloc
 }
 #[no_mangle]
 pub unsafe extern "C" fn sda_ios_speakers_apple_loudness(p: *mut std::ffi::c_void, enabled: bool) {
-    if !p.is_null() { unsafe { (*p.cast::<SpeakerHost>()).apple_loudness = enabled; } }
+    if let Some(host) = unsafe { p.cast::<SpeakerHost>().as_mut() } {
+        host.apple_loudness = enabled;
+        if let Some(decoder) = &mut host.decoder {
+            decoder.set_apple_loudness(enabled);
+        }
+        if let Some(measurement) = host.fixed_measurement.clone() {
+            update_speaker_target(host, &measurement);
+        }
+    }
 }
 #[no_mangle]
 pub unsafe extern "C" fn sda_ios_speakers_balance(p: *mut std::ffi::c_void, enabled: bool) {
-    if !p.is_null() { unsafe { (*p.cast::<SpeakerHost>()).balance_enabled = enabled; } }
+    if let Some(host) = unsafe { p.cast::<SpeakerHost>().as_mut() } {
+        host.balance_enabled = enabled;
+        if let Some(decoder) = &mut host.decoder {
+            decoder.set_playback_balance(enabled);
+        }
+        if let Some(measurement) = host.fixed_measurement.clone() {
+            update_speaker_target(host, &measurement);
+        }
+    }
+}
+/// Read bounded MP4 programme metadata for the speaker host before its first
+/// compressed/PCM input. ALAC and Audio Vivid keep the fixed -12 dB source trim
+/// in the host and receive only the metadata target correction; MPEG-H applies
+/// both inside its decoder.
+#[no_mangle]
+pub unsafe extern "C" fn sda_ios_speakers_load_programme_loudness(
+    p: *mut std::ffi::c_void, path: *const c_char, codec: *const c_char,
+) -> *mut c_char {
+    guarded(|| {
+        if p.is_null() || path.is_null() || codec.is_null() { return Err("invalid speaker loudness input".into()); }
+        let host = unsafe { &mut *p.cast::<SpeakerHost>() };
+        if host.measure_only { return Err("programme metadata cannot configure a measurement-only host".into()); }
+        if host.read_started || !host.pcm.is_empty() {
+            return Err("programme loudness metadata must precede playback PCM".into());
+        }
+        let codec=unsafe{text(codec)?};
+        let expected=if host.decoder.is_some(){"mpegh"}else if host.av3a_decoder.is_some(){"av3a"}else{"alac"};
+        if codec!=expected { return Err(format!("programme loudness codec {codec} does not match speaker source {expected}")); }
+        let path=unsafe{text(path)?};
+        let lufs=crate::mp4_extract::programme_loudness(std::path::Path::new(path),codec);
+        if let Some(lufs)=lufs {
+            let measurement=crate::balance::Measurement {
+                integrated_lufs:Some(lufs),blocks:crate::balance::MIN_BLOCKS,true_peak_dbtp:None,
+            };
+            if let Some(decoder)=&mut host.decoder {
+                decoder.set_programme_loudness_metadata(Some(lufs))?;
+            } else if host.fixed_measurement.is_none() {
+                update_speaker_target(host,&measurement);
+                host.fixed_measurement=Some(measurement);
+            }
+        }
+        Ok(json!({"found":lufs.is_some()}))
+    })
+}
+/// Install one source-file loudness scalar before any PCM enters the speaker host.
+#[no_mangle]
+pub unsafe extern "C" fn sda_ios_speakers_set_programme_loudness(
+    p: *mut std::ffi::c_void, lufs: f64,
+) -> *mut c_char {
+    guarded(|| {
+        if p.is_null() { return Err("invalid speaker handle".into()); }
+        let host=unsafe { &mut *p.cast::<SpeakerHost>() };
+        if host.measure_only { return Err("programme metadata cannot configure a measurement-only host".into()); }
+        if !lufs.is_finite() || !(-57.75..=6.0).contains(&lufs) {
+            return Err("invalid programme loudness metadata".into());
+        }
+        if host.read_started || !host.pcm.is_empty() {
+            return Err("programme loudness metadata must precede playback PCM".into());
+        }
+        if let Some(decoder)=&mut host.decoder {
+            decoder.set_programme_loudness_metadata(Some(lufs))?;
+        } else {
+            let measurement=crate::balance::Measurement {
+                integrated_lufs:Some(lufs),blocks:crate::balance::MIN_BLOCKS,true_peak_dbtp:None,
+            };
+            update_speaker_target(host,&measurement);
+            host.fixed_measurement=Some(measurement);
+        }
+        Ok(json!({"found":true}))
+    })
 }
 #[no_mangle]
 pub unsafe extern "C" fn sda_ios_speakers_close(p: *mut std::ffi::c_void) {
@@ -1530,7 +1867,7 @@ mod alac_tests {
         let h = unsafe { sda_ios_alac_speakers_create(false) }; let _close=Close(h);
         let pcm: Vec<f32> = (0..20000).flat_map(|i| [0.1+i as f32*0.000001,-0.2]).collect();
         unsafe { value(sda_ios_alac_speakers_feed(h,pcm.as_ptr().cast(),pcm.len()*4,false)); }
-        let cached=CString::new(r#"{"integratedLufs":-12,"truePeakDbtp":-3,"blocks":100}"#).unwrap();
+        let cached=CString::new(r#"{"integratedLufs":0,"truePeakDbtp":-3,"blocks":100}"#).unwrap();
         unsafe { value(sda_ios_speakers_measured(h,cached.as_ptr())); sda_ios_speakers_balance(h,true); }
         let gain=10f32.powf(-6.0/20.0)*crate::source_trim::GAIN;
         let mut consumed=0;
@@ -1571,7 +1908,7 @@ mod alac_tests {
         let mut out=[0.0;12];
         assert_eq!(unsafe { sda_ios_speakers_read(b,out.as_mut_ptr(),1) },0);
         let h=unsafe { sda_ios_alac_speakers_create(true) }; let _close=Close(h);
-        let cached=CString::new(json!({"integratedLufs":-12.0,"truePeakDbtp":-3.0,"blocks":100}).to_string()).unwrap();
+        let cached=CString::new(json!({"integratedLufs":0.0,"truePeakDbtp":-3.0,"blocks":100}).to_string()).unwrap();
         unsafe { value(sda_ios_speakers_measured(h,cached.as_ptr())); sda_ios_speakers_balance(h,true); }
         unsafe { value(sda_ios_alac_speakers_feed(h,pcm.as_ptr().cast(),pcm.len()*4,false)); }
         assert_eq!(unsafe { sda_ios_speakers_read(h,out.as_mut_ptr(),1) },1);
@@ -1581,12 +1918,11 @@ mod alac_tests {
         }
     }
     #[test]
-    fn alac_upmix_uncached_balance_measures_original_stereo() {
-        let mut stereo = crate::balance::VolumeBalance::default();
-        let mut upmixed = crate::balance::VolumeBalance::default();
-        stereo.enabled = true; upmixed.enabled = true;
-        stereo.enable_alac_startup(); upmixed.enable_alac_startup();
+    fn alac_upmix_uncached_meter_uses_original_stereo_and_starts_at_unity() {
+        let mut stereo = crate::balance::VolumeBalance::default(); stereo.enabled = true;
+        let mut upmixed = crate::balance::VolumeBalance::default(); upmixed.enabled = true;
         let mut adapter = crate::alac_pcm::AlacPcm::default();
+        let mut latest: (Option<crate::balance::Measurement>, Option<crate::balance::Measurement>) = (None, None);
         for start in (0..48000*8).step_by(4096) {
             let pcm: Vec<f32> = (start..start+4096).flat_map(|i| {
                 [0.5*(i as f32*0.13).sin(),0.25*(i as f32*0.17).sin()]
@@ -1595,11 +1931,16 @@ mod alac_tests {
             let reference=dry.channels.clone();
             let wet=adapter.frame(&pcm,true,start as u64).unwrap();
             let a=stereo.measure(dry,None); let b=upmixed.measure(wet,Some(reference));
+            if let Some(m) = a.measurement.clone() { latest.0 = Some(m); }
+            if let Some(m) = b.measurement.clone() { latest.1 = Some(m); }
             stereo.route(&a); upmixed.route(&b);
             assert_eq!(stereo.gain_db,upmixed.gain_db);
+            assert_eq!(stereo.gain_db,0.0,"cold ALAC must not acquire a late programme cut");
             assert!(stereo.eligible && upmixed.eligible);
         }
-        assert!(upmixed.gain_db < -3.0,"uncached ALAC must attenuate a loud master: {}",upmixed.gain_db);
+        assert_eq!(serde_json::to_value(&latest.0).unwrap(),serde_json::to_value(&latest.1).unwrap(),
+            "upmix metering must describe the original stereo master");
+        assert!(latest.0.unwrap().integrated_lufs.unwrap() > -18.0);
         stereo.finish(); upmixed.finish();
         assert_eq!(serde_json::to_value(stereo.complete_measurement()).unwrap(),
             serde_json::to_value(upmixed.complete_measurement()).unwrap());
@@ -1618,7 +1959,7 @@ mod alac_tests {
             impl Drop for NativeClose { fn drop(&mut self) { unsafe { sda_ios_close(self.0); } } }
             let _close = NativeClose(h);
             for (op,args) in [("balance",json!({"enabled":enabled})),
-                ("measured",json!({"json":r#"{"integratedLufs":-12,"blocks":100,"truePeakDbtp":-3}"#}))] {
+                ("measured",json!({"json":r#"{"integratedLufs":0,"blocks":100,"truePeakDbtp":-3}"#}))] {
                 if op == "measured" && !cached { continue; }
                 let op=CString::new(op).unwrap(); let args=CString::new(args.to_string()).unwrap();
                 unsafe { value(sda_ios_command(h,op.as_ptr(),args.as_ptr())); }
@@ -1693,7 +2034,7 @@ mod alac_tests {
         let mut engine=MobileEngine::new(EngineConfig::default(),None).unwrap();
         let pcm=vec![0.2f32;8192];
         let frame=crate::alac_pcm::AlacPcm::default().frame(&pcm,true,0).unwrap();
-        engine.feed_alac_pcm(frame,vec![vec![0.2;4096];2]).unwrap();
+        engine.feed_alac_pcm(frame).unwrap();
         assert_eq!(engine.decoded_sample_pos(),4096);
         let mut pending=engine.pending.lock().unwrap(); let frame=pending.pop_front().unwrap(); drop(pending);
         engine.balance.route(&frame);

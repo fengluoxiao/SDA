@@ -163,7 +163,9 @@ public final class SdaModule: Module {
    player.uncommittedRetained.remove(uri)
   } }.runOnQueue(imports.queue)
   Function("currentTrackHash") { player.locked { player.trackHash } }
-  AsyncFunction("playUri") { (uri:String,name:String,yaw:Double,hash:String) in try player.play(uri,name,yaw,hash) }
+  AsyncFunction("playUri") { (uri:String,name:String,yaw:Double,hash:String,sourceProgrammeLoudnessLufs:Double?) in
+   try player.play(uri,name,yaw,hash,sourceProgrammeLoudnessLufs)
+  }
   AsyncFunction("seekTo") { (positionMs:Double,hash:String) in try player.requestSeek(positionMs,expectedHash:hash) }
   AsyncFunction("durationMs") { (uri:String) in guard let u = URL(string:uri) else { return 0.0 }; return player.mediaDuration(u) }.runOnQueue(imports.queue)
   AsyncFunction("metadata") { (uri:String) in
@@ -195,6 +197,9 @@ public final class SdaModule: Module {
   }.runOnQueue(imports.queue)
   AsyncFunction("extractMp4ImportNative") { (token:String) in
    try imports.session(token).extractNative(player.decodeReply)
+  }.runOnQueue(imports.queue)
+  AsyncFunction("mp4ImportProgrammeLoudness") { (token:String,codec:String) in
+   imports.session(token).programmeLoudness(codec)
   }.runOnQueue(imports.queue)
   AsyncFunction("readMp4Import") { (token:String,offset:Double,count:Int) in
    try imports.session(token).read(offset:offset,count:count)

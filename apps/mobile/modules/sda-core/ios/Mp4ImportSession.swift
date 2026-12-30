@@ -25,6 +25,12 @@ final class Mp4ImportSession {
   try FileManager.default.moveItem(at:nativeOutput,to:output)
   return String(data:try JSONSerialization.data(withJSONObject:value),encoding:.utf8)!
  }
+ func programmeLoudness(_ codec:String) -> String {
+  let pointer=source.path.withCString { path in codec.withCString { codec in sda_ios_mp4_programme_loudness(path,codec) } }
+  guard let pointer else { return "null" }
+  defer { sda_ios_string_free(pointer) }
+  return String(cString:pointer)
+ }
  func read(offset:Double,count:Int) throws -> String {
   guard let reader,offset.isFinite,offset>=0,offset.rounded(.towardZero)==offset,offset<=Double(size),count>0,count<=1024*1024 else {throw SdaError.message("导入参数无效")}
   let at=UInt64(offset);if at != readOffset {try reader.seek(toOffset:at)}

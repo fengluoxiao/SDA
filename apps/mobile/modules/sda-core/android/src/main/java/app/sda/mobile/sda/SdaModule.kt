@@ -16,9 +16,6 @@ class SdaModule : Module() {
     private val headphoneResultLock = Object()
     private var headphoneImportResult: String? = null
     private val headphoneImports = java.util.concurrent.Executors.newSingleThreadExecutor { task -> Thread(task, "SDA headphone imports") }
-    private val stereoReferences = PreparedStereoReference()
-    private data class PlayingProgramme(val hash:String,val path:String,val bytes:Long,val modified:Long,val measurement:String)
-    @Volatile private var playingProgramme: PlayingProgramme? = null
     private val playbackQueue = NativePlaybackQueue()
     private val playbackCommands = java.util.concurrent.Executors.newSingleThreadExecutor { task -> Thread(task, "SDA native queue") }
     @Volatile private var preservePlaybackLease = false
@@ -393,7 +390,9 @@ class SdaModule : Module() {
             .put("input", JSONObject().put("codec", activeSourceCodec).put("layout", activeLayout)
                 .put("bytesSubmitted", inputBytesSubmitted).put("dspCpuBudget", dspCpuBudget).put("audioCpuPolicy", audioCpuPolicy).put("feedThreadAlive", feedThread?.isAlive == true)
                 .put("feedThreadState", feedThread?.state?.name ?: "NONE"))
-            .put("referencePreparations", stereoReferences.diagnostics())
+            // Ordinary playback reads source tags before the first frame and never
+            // runs or retains a whole-track PCM analysis.
+            .put("referencePreparations", org.json.JSONArray())
             .put("backgroundPlayback", lease)
             .put("graphics", JSONObject().put("sceneLoopRequested", sceneRenderingRequested))
             .put("accelerators", JSONObject(SdaEngine.nativeAccelerators()))
@@ -429,6 +428,10 @@ class SdaModule : Module() {
         playbackQueue.snapshot().forEach { row -> rows.put(JSONObject().put("hash", row.hash).put("uri", row.uri)
             .put("name", row.name).put("originalName", row.originalName).put("metadata", JSONObject(row.metadata))) }
     }
+    private fun programmeLoudness(metadata: String): Double? = runCatching {
+        val value = JSONObject(metadata).opt("programmeLoudnessLufs")
+        (value as? Number)?.toDouble()?.takeIf { it.isFinite() && it in -57.75..6.0 }
+    }.getOrNull()
     private fun configureQueue(text: String, mode: String): Unit = synchronized(nativeLock) {
         val rows = org.json.JSONArray(text)
         val tracks = (0 until rows.length()).map { index ->
@@ -441,7 +444,6 @@ class SdaModule : Module() {
         // The native queue belongs to this running session, never to disk.
         NativePlaybackQueue().configure(tracks, mode)
         playbackQueue.configure(tracks, mode)
-        stereoReferences.retain(tracks.map { it.hash }.toSet() + backgroundHash)
         PlaybackKeepAlive.configureQueue(text)
         uncommittedRetained.removeAll(tracks.mapNotNull { Uri.parse(it.uri).path?.let { path -> java.io.File(path).canonicalPath } }.toSet())
     }
@@ -463,7 +465,7 @@ class SdaModule : Module() {
                     return@execute
                 }
                 try {
-                    startPlayback(next.uri, next.name, playbackYaw, next.hash)
+                    startPlayback(next.uri, next.name, playbackYaw, next.hash, programmeLoudness(next.metadata))
                     PlaybackKeepAlive.setMetadata(next.hash, next.metadata)
                     diagnostics?.event("nativeQueueAdvance", generation)
                 } catch (error: Throwable) {
@@ -475,14 +477,14 @@ class SdaModule : Module() {
         } catch (_: java.util.concurrent.RejectedExecutionException) { false }
     }
 
-    private fun startPlayback(uriString: String, displayName: String, headYawDegrees: Double, contentHash: String): String {
+    private fun startPlayback(uriString: String, displayName: String, headYawDegrees: Double, contentHash: String,
+                              sourceProgrammeLoudnessLufs: Double? = null): String {
             require(headYawDegrees.isFinite() && headYawDegrees in -180.0..180.0) { "Head yaw must be finite and between -180 and 180 degrees" }
             require(contentHash.matches(Regex("[0-9a-f]{64}"))) { "Invalid track content hash" }
             val targetLayout = if (displayName.endsWith(".mhas", true)) "360RA-13" else "7.1.4"
             val reusePrepared = synchronized(nativeLock) { handle != 0L && handle == preparedHandle && backgroundSession == 0L && activeLayout == targetLayout }
             stopFeedThread(keepSession = true)
             failureCategory = ""; inputBytesSubmitted = 0L; activeIndexedDurationMs = 0L
-            if (playingProgramme?.hash != contentHash) playingProgramme=null
             val context = appContext?.reactContext ?: throw RuntimeException("no react context")
             val uri = Uri.parse(uriString)
             synchronized(nativeLock) {
@@ -579,6 +581,17 @@ class SdaModule : Module() {
                     if (isMp3 && mp3Cache != null) check(SdaEngine.nativeOpenMp3(it, mp3Cache.absolutePath) > 0) {
                         "MP3 打开失败: ${SdaEngine.nativeLastError()}"
                     }
+                    // M4A/MP4 containers use a bounded native moov metadata read.
+                    // This never decodes PCM, scans audio, waits, or caches a result.
+                    if (isContainer && !isAlac && !isMpegh && !indexed && mp3Cache != null) {
+                        val metadataError = SdaEngine.nativeLoadProgrammeLoudness(it, mp3Cache.absolutePath, indexedCodec ?: "eac3")
+                        check(metadataError.isEmpty()) { metadataError }
+                    }
+                    if (sourceProgrammeLoudnessLufs != null) {
+                        check(SdaEngine.nativeSetProgrammeLoudness(it, sourceProgrammeLoudnessLufs).isEmpty()) {
+                            "Imported programme loudness could not be applied before playback"
+                        }
+                    }
                     check(SdaEngine.nativeSetAppleLoudness(it, renderingSettings().getBoolean("appleLoudnessEnabled")).isEmpty()) { "Apple loudness configuration failed" }
                     val balanceError = SdaEngine.nativeSetVolumeBalance(it, renderingSettings().getBoolean("volumeBalanceEnabled"))
                     check(balanceError.isEmpty()) { balanceError }
@@ -627,26 +640,6 @@ class SdaModule : Module() {
                 try {
                     try { android.os.Process.setThreadPriority(-4) } catch (_: SecurityException) { }
                     audioCpuPolicy = JSONObject(SdaEngine.nativePrepareDecoderThread())
-
-                    // Loaded queue sources retain only scalar programme parameters.
-                    // Restored/changed files still take a complete fallback measurement.
-                    if (!isSdar && (isAlac || isMp3 || isAv3a)) {
-                        val file = mp3Cache ?: error("立体声分析输入缺失")
-                        // This is the current loaded track's live programme setting, not
-                        // a persistent analysis lookup. Keep it while this source remains loaded,
-                        // including seeking after EOF; clear it on a different source.
-                        val referenceHrtf=if(isAv3a) canonicalReferenceHrtf() else null
-                        val active = playingProgramme?.takeIf { it.hash == contentHash && it.path == file.canonicalPath && it.bytes == file.length() && it.modified == file.lastModified() }
-                        val measurement = active?.measurement ?: stereoReferences.forSource(file, contentHash, referenceHrtf) ?: stereoReferences.prepare(file, contentHash, isAlac, isAv3a, keepPending = true, referenceHrtf = referenceHrtf) {
-                            stopped || destroyed || generation != workerGeneration || handle != ptr || !PlaybackKeepAlive.owns(playbackSession)
-                        }
-                        synchronized(nativeLock) {
-                            if (stopped || destroyed || generation != workerGeneration || handle != ptr || !PlaybackKeepAlive.owns(playbackSession)) return@Thread
-                            playingProgramme=PlayingProgramme(contentHash,file.canonicalPath,file.length(),file.lastModified(),measurement)
-                            val error = SdaEngine.nativeSetMeasuredLoudness(ptr, measurement)
-                            check(error.isEmpty()) { error }
-                        }
-                    }
 
                     input.use { stream ->
                         val buffer = ByteArray(4 * 1024)
@@ -897,15 +890,9 @@ class SdaModule : Module() {
             }
         }
         AsyncFunction("prepareStereoTrack") { uri: String, name: String, hash: String ->
-            require(hash.matches(Regex("[0-9a-f]{64}")))
-            val ext = name.substringAfterLast('.', "").lowercase()
-            if (ext in setOf("mp3", "m4a", "mp4", "av3a")) {
-                val file = Uri.parse(uri).path?.let { java.io.File(it) } ?: error("请选择本地文件")
-                if (!SdaEngine.nativeIsSdar(file.absolutePath)) {
-                    val alac = ext != "mp3" && SdaEngine.nativeIsAlac(file.absolutePath)
-                    if (alac || ext == "mp3" || ext == "av3a") stereoReferences.prepare(file, hash, alac, ext == "av3a", referenceHrtf = if(ext=="av3a") canonicalReferenceHrtf() else null) { destroyed || Thread.currentThread().isInterrupted }
-                }
-            }
+            require(hash.matches(Regex("[0-9a-f]{64}"))) { "文件标识无效" }
+            val parsed = Uri.parse(uri)
+            require(parsed.scheme.equals("file", ignoreCase = true) && !parsed.path.isNullOrBlank()) { "请选择本地音频文件" }
             true
         }
         Function("setNowPlayingMetadata") { hash: String, text: String -> PlaybackKeepAlive.setMetadata(hash, text) }
@@ -1099,13 +1086,14 @@ class SdaModule : Module() {
             mpeghImport.begin(appContext.reactContext ?: error("no react context"), Uri.parse(uri))
         }
         AsyncFunction("extractMp4ImportNative") { token: String -> mpeghImport.extractNative(token) }
+        AsyncFunction("mp4ImportProgrammeLoudness") { token: String, codec: String -> mpeghImport.programmeLoudness(token, codec) }
         AsyncFunction("readMp4Import") { token: String, offset: Double, count: Int -> mpeghImport.read(token, offset, count) }
         AsyncFunction("appendMp4Import") { token: String, bytes: String -> mpeghImport.append(token, bytes) }
         AsyncFunction("finishMp4Import") { token: String -> mpeghImport.finish(token) }
         AsyncFunction("discardMp4Import") { token: String -> mpeghImport.discard(token) }
 
-        AsyncFunction("playUri") { uriString: String, displayName: String, headYawDegrees: Double, contentHash: String ->
-            playbackCommands.submit<String> { startPlayback(uriString, displayName, headYawDegrees, contentHash) }.get()
+        AsyncFunction("playUri") { uriString: String, displayName: String, headYawDegrees: Double, contentHash: String, sourceProgrammeLoudnessLufs: Double? ->
+            playbackCommands.submit<String> { startPlayback(uriString, displayName, headYawDegrees, contentHash, sourceProgrammeLoudnessLufs) }.get()
         }
 
 
@@ -1115,7 +1103,7 @@ class SdaModule : Module() {
                 check(contentHash == backgroundHash) { "歌曲已经切换，请重新定位" }
                 if (feedDone || handle == 0L) {
                     val track=playbackQueue.snapshot().firstOrNull { it.hash == contentHash } ?: error("当前歌曲不在播放队列中")
-                    startPlayback(track.uri,track.name,playbackYaw,track.hash)
+                    startPlayback(track.uri,track.name,playbackYaw,track.hash,programmeLoudness(track.metadata))
                 }
                 synchronized(nativeLock) {
                     check(handle != 0L && activeSeekable && !feedDone) { "当前音轨没有可用的快速定位会话" }
@@ -1178,7 +1166,6 @@ class SdaModule : Module() {
             appContext.currentActivity?.runOnUiThread { sceneDisplay.restore() }
             destroyed = true
             playbackCommands.shutdownNow().forEach { (it as? java.util.concurrent.Future<*>)?.cancel(true) }
-            stereoReferences.clear();playingProgramme=null
             audioPolicyMonitor?.shutdownNow(); audioPolicyMonitor = null
             diagnostics?.configure(false) { JSONObject() }
             synchronized(nativeLock) {

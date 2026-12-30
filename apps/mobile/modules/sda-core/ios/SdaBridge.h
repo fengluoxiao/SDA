@@ -50,6 +50,8 @@ size_t sda_ios_speakers_read(void *decoder, float *pcm, size_t capacity_frames);
 char *sda_ios_speakers_objects(void *decoder, uint64_t consumed_frames);
 void sda_ios_speakers_apple_loudness(void *handle, bool enabled);
 void sda_ios_speakers_balance(void *decoder, bool enabled);
+char *sda_ios_speakers_load_programme_loudness(void *decoder, const char *path, const char *codec);
+char *sda_ios_speakers_set_programme_loudness(void *decoder, double lufs);
 void sda_ios_speakers_measure_only(void *decoder);
 char *sda_ios_speakers_measurement(void *decoder);
 char *sda_ios_speakers_measured(void *decoder, const char *measurement);
@@ -60,4 +62,5 @@ char *sda_ios_sources_feed(void *decoder, const uint8_t *bytes, size_t length, b
 char *sda_ios_sources_next(void *decoder);
 void sda_ios_sources_close(void *decoder);
 char *sda_ios_extract_mpegh_mp4(const char *source, const char *output);
+char *sda_ios_mp4_programme_loudness(const char *path, const char *codec);
 #endif

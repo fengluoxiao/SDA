@@ -76,7 +76,9 @@ assert.ok(mono.integrated().blocks > 8, "mono meter accumulates blocks");
 // unchanged; a loud track gets one programme-wide attenuation. Stereo retains
 // its existing peak-bounded positive-gain policy.
 assert.equal(masterBalanceGainDb(-10, null), -8);
+assert.equal(masterBalanceGainDb(-10, null, -14), -4, "Apple Sound Check target must be -14 LUFS");
 assert.equal(masterBalanceGainDb(-26, null), 0);
+assert.equal(masterBalanceGainDb(-26, null, -14), 0, "Apple target must remain attenuation-only");
 assert.equal(masterBalanceGainDb(-26, -20), 0, "quiet content must retain its source level");
 assert.equal(masterBalanceGainDb(-26, -0.2), -0.8, "true-peak ceiling must prevent quiet content from being raised above -1 dBTP");
 assert.equal(masterBalanceGainDb(NaN, null), 0);

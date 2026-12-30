@@ -64,7 +64,7 @@ fn av3a_system_speakers_match_shared_pcm_without_hrtf_or_channel_swaps() {
     while let Some(f) = decoder.next_frame() {
         for i in 0..f.channels[0].len() {
             for ch in &f.channels {
-                expected.push(ch[i]);
+                expected.push(ch[i] * crate::source_trim::GAIN);
             }
         }
     }
@@ -88,15 +88,17 @@ fn av3a_system_balance_is_one_protective_gain_for_all_twelve_channels() {
     assert!(!host.measure_only);
     assert!(host.decoder.is_none());
     let input: Vec<f32> = (0..12).map(|ch| 0.01 * (ch + 1) as f32).collect();
+    let trimmed: Vec<f32> = input.iter().map(|sample| sample * crate::source_trim::GAIN).collect();
     for _ in 0..128 {
-        host.pcm.extend(input.iter().copied());
+        host.pcm.extend(trimmed.iter().copied());
     }
     let mut out = vec![0.0; 128 * 12];
     assert_eq!(
         unsafe { sda_ios_speakers_read(handle, out.as_mut_ptr(), 128) },
         128
     );
-    let gain = 10f32.powf(-13.0 / 20.0);
+    let correction_gain = 10f32.powf(-1.0 / 20.0);
+    let gain = crate::source_trim::GAIN * correction_gain;
     for frame in out.chunks_exact(12) {
         for ch in 0..12 {
             assert!((frame[ch] - input[ch] * gain).abs() < 1e-7);
@@ -107,9 +109,9 @@ fn av3a_system_balance_is_one_protective_gain_for_all_twelve_channels() {
     }
     let host = unsafe { &mut *handle.cast::<SpeakerHost>() };
     assert!(host.fixed_measurement.is_some());
-    assert!((host.target_gain - gain).abs() < 1e-6);
+    assert!((host.target_gain - correction_gain).abs() < 1e-6);
     for _ in 0..12000 {
-        host.pcm.extend(input.iter().copied());
+        host.pcm.extend(trimmed.iter().copied());
     }
     let mut tail = vec![0.0; 1024 * 12];
     let mut last = vec![];
@@ -121,7 +123,7 @@ fn av3a_system_balance_is_one_protective_gain_for_all_twelve_channels() {
         last = tail[(n - 1) * 12..n * 12].to_vec();
     }
     for ch in 0..12 {
-        assert!((last[ch] - input[ch]).abs() < 1e-7);
+        assert!((last[ch] - trimmed[ch]).abs() < 1e-7);
     }
     unsafe {
         sda_ios_speakers_close(handle);

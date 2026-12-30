@@ -42,6 +42,7 @@ pub struct Ac4Pipeline {
     expected_sample: Option<u64>,
     failed: bool,
     reference: Option<crate::scene_reference::SceneMeter>,
+    programme_reference_enabled: bool,
 }
 
 impl Ac4Pipeline {
@@ -59,6 +60,7 @@ impl Ac4Pipeline {
             expected_sample: None,
             failed: false,
             reference: None,
+            programme_reference_enabled: true,
         }
     }
 
@@ -93,10 +95,12 @@ impl Ac4Pipeline {
                 return Err("AC-4 scene timeline is discontinuous".into());
             }
             self.expected_sample = Some(frame.sample_pos + frame.channels[0].len() as u64);
-            if self.reference.as_ref().is_none_or(|reference|reference.sample_rate()!=frame.sample_rate) {
-                self.reference=Some(crate::scene_reference::SceneMeter::with_sample_rate(frame.sample_rate));
+            if self.programme_reference_enabled {
+                if self.reference.as_ref().is_none_or(|reference|reference.sample_rate()!=frame.sample_rate) {
+                    self.reference=Some(crate::scene_reference::SceneMeter::with_sample_rate(frame.sample_rate));
+                }
+                frame.reference_loudness=Some(self.reference.as_mut().expect("reference initialized").measure(&frame));
             }
-            frame.reference_loudness=Some(self.reference.as_mut().expect("reference initialized").measure(&frame));
             out.push_back(frame);
         }
         Ok(())
@@ -104,6 +108,10 @@ impl Ac4Pipeline {
 }
 
 impl Pipeline for Ac4Pipeline {
+    fn set_programme_reference_enabled(&mut self, enabled: bool) {
+        self.programme_reference_enabled = enabled;
+    }
+
     fn codec_name(&self) -> &'static str {
         "ac4"
     }

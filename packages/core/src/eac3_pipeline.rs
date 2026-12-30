@@ -23,6 +23,7 @@ pub struct Eac3Pipeline {
     declared: Option<Vec<ObjectChannelDecl>>,
     last_joc_layout: Option<JocPresentationLayout>,
     reference: crate::loudness::SpeakerReference,
+    programme_reference_enabled: bool,
     last_trims: Option<crate::dolby_trim::DolbyTrims>,
     last_trim_time: u64,
 }
@@ -39,6 +40,7 @@ impl Eac3Pipeline {
             declared: None,
             last_joc_layout: None,
             reference: Default::default(),
+            programme_reference_enabled: true,
             last_trims: None,
             last_trim_time: 0,
         }
@@ -313,6 +315,7 @@ impl Eac3Pipeline {
     }
 
     fn measure_reference(&mut self, frame: &mut FrameData) {
+        if !self.programme_reference_enabled { return; }
         // Plain stereo keeps its established measurement/cache route.
         if frame.compatibility_bed.is_none() && frame.labels == ["FrontLeft", "FrontRight"] && frame.object_channels.is_empty() && frame.events.is_empty() {return;}
 
@@ -339,6 +342,10 @@ impl Eac3Pipeline {
 }
 
 impl Pipeline for Eac3Pipeline {
+    fn set_programme_reference_enabled(&mut self, enabled: bool) {
+        self.programme_reference_enabled = enabled;
+    }
+
     fn set_joc_sparse_predictor_restart(&mut self, enabled: bool) {
         self.object_decoder.set_joc_sparse_predictor_restart(enabled);
     }

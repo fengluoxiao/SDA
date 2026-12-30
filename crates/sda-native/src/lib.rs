@@ -279,6 +279,8 @@ pub struct MobileEngine {
     mp3_decoder: Option<mp3::Mp3FileDecoder>,
     alac_decoder: Option<mp3::Mp3FileDecoder>,
     packet_source: Option<packet_source::PacketSource>,
+    /// Existing container loudness metadata, consumed before the first frame.
+    /// This is not an analysis result and is never written to disk.
     decode_origin: u64,
     alac_adapter: alac_pcm::AlacPcm,
     mpegh_decoder: Option<mpegh::MpeghDecoder>,
@@ -319,7 +321,7 @@ impl MobileEngine {
         }
         Ok(MobileEngine {
             renderer: Some(Box::new(renderer)),
-            decoder: StreamingDecoder::new("auto")?,
+            decoder: StreamingDecoder::new_for_playback("auto")?,
             compressed_input_bytes: 0,
             config,
             hrtf_directions: 0,
@@ -597,7 +599,7 @@ impl MobileEngine {
                 raw_bed_labels: vec!["FrontLeft".into(), "FrontRight".into()],
                 events: Vec::new(), object_channels: Vec::new(), program_loudness: None, ramp_duration: 0,
             };
-            self.pending.lock().expect("pending lock").push_back(source_trim::measure(&mut self.balance,frame,None));
+            self.pending.lock().expect("pending lock").push_back(source_trim::playback(&mut self.balance,frame));
             *self.newest_sample_pos.lock().expect("clock lock") = start + frames as u64;
             self.drain_pending_into_pipeline()?;
         }
@@ -612,6 +614,7 @@ impl MobileEngine {
             return Err("engine already has an active media source".into());
         }
         let decoder = mp3::Mp3FileDecoder::open_alac(path)?;
+        self.set_programme_loudness(mp4_extract::programme_loudness(std::path::Path::new(path),"alac"))?;
         let rate = decoder.input_rate();
         self.alac_decoder = Some(decoder);
         self.alac_adapter = Default::default();
@@ -623,15 +626,13 @@ impl MobileEngine {
             .read_interleaved(max_frames.clamp(1, 4096))?;
         let frames = samples.len() / 2;
         if frames > 0 {
-            let reference = vec![samples.iter().step_by(2).copied().collect(), samples.iter().skip(1).step_by(2).copied().collect()];
             let frame = self.alac_adapter.live_sda_frame(&samples, upmix, self.decoded_sample_pos())?;
-            self.feed_alac_pcm(frame, reference)?;
+            self.feed_alac_pcm(frame)?;
         }
         Ok((frames, self.alac_decoder.as_ref().is_some_and(mp3::Mp3FileDecoder::is_finished)))
     }
 
-    pub(crate) fn feed_alac_pcm(&mut self, frame: FrameData, reference: Vec<Vec<f32>>) -> EngineResult<()> {
-        self.balance.enable_alac_startup();
+    pub(crate) fn feed_alac_pcm(&mut self, frame: FrameData) -> EngineResult<()> {
         // Reserve all buses once, before the first ALAC PCM. Live dry/wet
         // transitions change samples, not the convolution graph or its tails.
         if self.config.layout != "7.1.4" {
@@ -644,15 +645,18 @@ impl MobileEngine {
         }
         self.stereo_bed_mode = frame.channels.len() == 2;
         let end = frame.sample_pos + frame.channels[0].len() as u64;
-        self.pending.lock().expect("pending lock").push_back(source_trim::measure(&mut self.balance,frame,Some(reference)));
+        self.pending.lock().expect("pending lock").push_back(source_trim::playback(&mut self.balance,frame));
         *self.newest_sample_pos.lock().expect("clock lock") = end;
         self.drain_pending_into_pipeline()
     }
 
     pub fn open_packet_file(&mut self,path:&str,codec:&str)->EngineResult<u64>{
         let source=packet_source::PacketSource::open(path,codec)?;
+        self.set_programme_loudness(mp4_extract::programme_loudness(std::path::Path::new(path),codec))?;
         if codec=="mpegh" { if self.mpegh_decoder.is_none(){self.open_mpegh()?;} }
-        else {self.select_compressed_codec(codec)?;}
+        else {
+            self.select_compressed_codec(codec)?;
+        }
         let duration=source.duration_samples;self.packet_source=Some(source);Ok(duration/48)
     }
     pub fn has_packet_file(&self)->bool{self.packet_source.is_some()}
@@ -681,7 +685,7 @@ impl MobileEngine {
         self.mpegh_decoder = None;
         self.stereo_bed_mode = false;
         let sparse_restart = self.decoder.joc_sparse_predictor_restart();
-        self.decoder = StreamingDecoder::new("auto").expect("known decoder type");
+        self.decoder = StreamingDecoder::new_for_playback("auto").expect("known decoder type");
         self.decoder.set_joc_sparse_predictor_restart(sparse_restart);
         self.compressed_input_bytes = 0;
         self.pending.lock().expect("pending lock").clear();
@@ -702,7 +706,11 @@ impl MobileEngine {
             return Err("engine already has an active media source".into());
         }
         let mut decoder = mpegh::MpeghDecoder::new()?;
+        decoder.set_apple_loudness(self.balance.apple_loudness());
         decoder.set_playback_balance(self.balance.enabled);
+        if let Some(lufs)=self.balance.programme_loudness_lufs() {
+            decoder.set_programme_loudness_metadata(Some(lufs))?;
+        }
         // Windows auto-layout selects its authored below-ear speaker layer.
         self.config.layout = "360RA-13".into();
         if let Some(pipeline) = &self.pipeline {
@@ -724,7 +732,7 @@ impl MobileEngine {
         if !matches!(codec,"eac3"|"truehd"|"ac4"|"dts"|"av3a") {
             return Err(format!("unsupported compressed codec: {codec}"));
         }
-        let mut decoder=StreamingDecoder::new(codec)?;
+        let mut decoder=StreamingDecoder::new_for_playback(codec)?;
         decoder.set_object_rendering(self.config.object_rendering);
         decoder.set_joc_sparse_predictor_restart(self.decoder.joc_sparse_predictor_restart());
         self.decoder=decoder;self.announced_codec=None;
@@ -753,26 +761,24 @@ impl MobileEngine {
         let consumed_sample_pos = self.playback_status().consumed_sample_pos;
         {
             let mut pending = self.pending.lock().expect("pending lock");
-            while let Some((mut frame, reference)) = if let Some(decoder) = &mut self.mpegh_decoder {
-                decoder.next_frame_with_reference().map(|(frame, reference)| (frame, Some(reference)))
-            } else { self.decoder.next_frame().map(|frame| (frame, None)) } {
+            while let Some(frame) = if let Some(decoder) = &mut self.mpegh_decoder {
+                decoder.next_frame()
+            } else { self.decoder.next_frame() } {
                 #[cfg(feature = "desktop-output")]
                 let frames = self.desktop_converter.push(frame)?;
                 #[cfg(not(feature = "desktop-output"))]
                 let frames = vec![frame];
-                let mut reference = reference;
                 for mut frame in frames {
                 frame.sample_pos=frame.sample_pos.saturating_add(self.decode_origin);
                 for event in &mut frame.events {event.sample_pos=event.sample_pos.saturating_add(self.decode_origin);}
                 for trim in &mut frame.downmix_trims {trim.sample_pos=trim.sample_pos.saturating_add(self.decode_origin);}
-                self.balance.source_trim_gain_db=source_trim::apply(&mut frame,reference.as_mut());
                 if !self.config.object_rendering { frame.select_compatibility_bed(); }
                 if frame.sample_rate != self.config.sample_rate {
                     return Err(format!("Native {} Hz output requires sample-clock conversion for {} {} Hz", self.config.sample_rate, frame.codec, frame.sample_rate));
                 }
                 sample_pos = frame.sample_pos + frame.channels.first().map_or(0, |pcm| pcm.len()) as u64;
                 self.queue_object_visual_events(&frame.events, consumed_sample_pos)?;
-                pending.push_back(self.balance.measure(frame, reference.take()));
+                pending.push_back(source_trim::playback(&mut self.balance,frame));
                 frames_pushed += 1;
                 }
             }
@@ -800,7 +806,7 @@ impl MobileEngine {
             for trim in &mut frame.downmix_trims { trim.sample_pos += self.decode_origin; }
             self.queue_object_visual_events(&frame.events, self.playback_status().consumed_sample_pos)?;
             *self.newest_sample_pos.lock().expect("clock lock") = frame.sample_pos + frame.channels[0].len() as u64;
-            self.pending.lock().expect("pending lock").push_back(source_trim::measure(&mut self.balance,frame,None));
+            self.pending.lock().expect("pending lock").push_back(source_trim::playback(&mut self.balance,frame));
         }
         self.balance.finish();
         self.startup.lock().expect("startup lock").ended = true;
@@ -950,6 +956,9 @@ impl MobileEngine {
             pipeline.commands.push(render_command::RenderCommand::Command(Command::SetAppleLoudness {enabled})).map_err(|_| "Apple loudness command queue full")?;
         }
         self.apple_loudness=enabled;
+        self.balance.set_apple_loudness(enabled);
+        if let Some(decoder) = &mut self.mpegh_decoder { decoder.set_apple_loudness(enabled); }
+        self.drain_pending_into_pipeline()?;
         Ok(())
     }
     pub fn set_volume_balance(&mut self, enabled: bool) -> EngineResult<()> {
@@ -976,6 +985,23 @@ impl MobileEngine {
             let measurement: balance::Measurement = serde_json::from_value(value).map_err(|e| e.to_string())?;
             self.balance.set_cached(measurement);
         }
+        Ok(())
+    }
+    /// Apply existing container loudness metadata before any audio enters the
+    /// decoder. This is one fixed per-track reference: no PCM scan, cache, or
+    /// late retarget after playback has started.
+    pub fn set_programme_loudness(&mut self, lufs: Option<f64>) -> EngineResult<()> {
+        if self.sdar_source.is_some() { return Ok(()); }
+        if self.compressed_input_bytes != 0 || self.decoded_sample_pos() != 0 {
+            return Err("programme loudness metadata must precede playback audio".into());
+        }
+        if lufs.is_some_and(|value| !value.is_finite() || !(-57.75..=6.0).contains(&value)) {
+            return Err("invalid programme loudness metadata".into());
+        }
+        if let Some(decoder) = &mut self.mpegh_decoder {
+            decoder.set_programme_loudness_metadata(lufs)?;
+        }
+        self.balance.set_programme_loudness_lufs(lufs);
         Ok(())
     }
     pub fn complete_loudness_json(&self) -> String {
@@ -1260,17 +1286,20 @@ impl MobileEngine {
     fn drain_pending_into_pipeline(&mut self) -> EngineResult<()> {
         let Some(pipeline) = &self.pipeline else { return Ok(()) };
         let mut pending = self.pending.lock().expect("pending lock");
-        if self.balance.enabled && pending.front().is_some_and(|p| balance::startup_program(&p.frame)) {
+        let startup_metadata = pending.front().is_some_and(|p| balance::startup_program(&p.frame));
+        if self.balance.enabled && startup_metadata {
             let startup = self.startup.lock().expect("startup lock");
             if !startup.started {
                 let origin = pending.front().unwrap().frame.sample_pos;
                 let last = &pending.back().unwrap().frame;
                 let end = last.sample_pos + last.channels[0].len() as u64;
-                if !startup.ended && !self.balance.startup_measurement_ready()
-                    && end.saturating_sub(origin) < balance::AV3A_STARTUP_MAX_SECONDS * u64::from(self.config.sample_rate) {
+                let timed_out = end.saturating_sub(origin)
+                    >= balance::AV3A_STARTUP_MAX_SECONDS * u64::from(self.config.sample_rate);
+                if !startup.ended && !timed_out && !self.balance.startup_measurement_ready() {
                     return Ok(());
                 }
-                if let Some(command) = self.balance.prime_av3a_startup(origin, startup.ended) {
+                let released = startup.ended || timed_out;
+                if let Some(command) = self.balance.prime_startup(origin, released, released) {
                     pipeline.commands.push(render_command::RenderCommand::Command(command))
                         .map_err(|_| "startup balance command queue full")?;
                 }
@@ -1789,6 +1818,51 @@ mod tests {
         assert_eq!(status.program_gain_db, -8.0,"seek retains the selected source gain even while this unreferenced object route bypasses it");
         let status=wait_mobile_status(&engine,|s|!s.renderer_program_enabled);
         assert!(!status.renderer_program_enabled);
+        engine.stop();
+    }
+
+    #[test]
+    fn mobile_metadata_spatial_programme_settles_on_first_frame_and_never_retargets() {
+        let mut engine = MobileEngine::new(EngineConfig::default(), None).unwrap();
+        engine.load_hrtf(concat!(env!("CARGO_MANIFEST_DIR"),
+            "/../../apps/mobile/android/app/src/main/assets/hrtf-dense/hrtf-set.json")).unwrap();
+        engine.start(Arc::new(MobileTestOutput)).unwrap();
+        engine.set_volume_balance(true).unwrap();
+        engine.set_apple_loudness(true).unwrap();
+        assert!(engine.balance.apple_loudness());
+
+        let mut frame = FrameData {
+            downmix_trims: vec![], reference_loudness: None, compatibility_bed: None,
+            codec: "eac3", sample_rate: 48000, sample_pos: 0,
+            channels: vec![vec![0.001; 1024]; 3],
+            labels: vec!["L".into(), "R".into(), "C".into()],
+            raw_bed_labels: vec!["L".into(), "R".into(), "C".into()],
+            events: vec![], object_channels: vec![], program_loudness: None, ramp_duration: 128,
+        };
+        frame.reference_loudness = Some(balance::Measurement {
+            integrated_lufs: Some(-10.0), blocks: 10, true_peak_dbtp: Some(-2.0),
+        });
+        let first = engine.balance.measure(frame, None);
+        engine.pending.lock().unwrap().push_back(first);
+        engine.drain_pending_into_pipeline().unwrap();
+        assert!(engine.pending.lock().unwrap().is_empty(), "metadata codec waited for 57 blocks");
+        assert_eq!(engine.playback_status().program_gain_db, 0.0);
+
+        let mut later = FrameData {
+            downmix_trims: vec![], reference_loudness: None, compatibility_bed: None,
+            codec: "eac3", sample_rate: 48000, sample_pos: 48000,
+            channels: vec![vec![0.001; 1024]; 3],
+            labels: vec!["L".into(), "R".into(), "C".into()],
+            raw_bed_labels: vec!["L".into(), "R".into(), "C".into()],
+            events: vec![], object_channels: vec![], program_loudness: None, ramp_duration: 128,
+        };
+        later.reference_loudness = Some(balance::Measurement {
+            integrated_lufs: Some(-10.0), blocks: 100, true_peak_dbtp: Some(-2.0),
+        });
+        let later = engine.balance.measure(later, None);
+        engine.pending.lock().unwrap().push_back(later);
+        engine.drain_pending_into_pipeline().unwrap();
+        assert_eq!(engine.playback_status().program_gain_db, 0.0, "late metadata retargeted playback");
         engine.stop();
     }
 
@@ -2337,6 +2411,19 @@ mod tests {
         assert_eq!(engine.decoded_sample_pos(),decoded);
         engine.set_binaural_enabled(false).unwrap();engine.set_binaural_enabled(true).unwrap();
         assert!(engine.object_snapshot().len()>=2);engine.stop();
+    }
+
+    #[test]
+    fn programme_loudness_metadata_is_pre_pcm_and_cleared_with_the_source() {
+        let mut engine=MobileEngine::new(EngineConfig::default(),None).unwrap();
+        engine.set_programme_loudness(Some(-10.0)).unwrap();
+        assert_eq!(engine.balance.programme_loudness_lufs(),Some(-10.0));
+        assert!(engine.set_programme_loudness(Some(f64::NAN)).is_err());
+        engine.compressed_input_bytes=1;
+        assert!(engine.set_programme_loudness(Some(-12.0)).is_err());
+        engine.reset_source_state();
+        assert_eq!(engine.balance.programme_loudness_lufs(),None);
+        assert_eq!(engine.compressed_input_bytes,0);
     }
 
 }

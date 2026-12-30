@@ -1,7 +1,7 @@
 //! Common output controls remain independent of source-group balance.
 use super::*;
 #[test]
-fn apple_loudness_live_toggle_output_audit() {
+fn apple_loudness_live_toggle_adds_no_global_output_gain() {
     let fifo=stereo_fifo::StereoFifo::new(4096);let telemetry=RuntimeTelemetry::default();
     for codec in ["alac","eac3","mpegh"] {for amplitude in [0.003_f32,0.3,4.0] {
         let mut base=Engine::new(48000,2);let mut apple=Engine::new(48000,2);
@@ -23,7 +23,7 @@ fn apple_loudness_live_toggle_output_audit() {
         let _=measure(&mut base,&mut apple);
         protocol::apply_render_command(&mut apple,render_command::RenderCommand::Command(Command::SetAppleLoudness{enabled:true}),&fifo,&telemetry);
         let (delta,peak)=measure(&mut base,&mut apple);
-        if amplitude<1. {assert!((delta-1.5).abs()<0.001,"live {codec} delta {delta}");}
+        assert!(delta.abs()<0.001,"live {codec} delta {delta}");
         for e in [&mut base,&mut apple] {protocol::apply_render_command(e,render_command::RenderCommand::Command(Command::SetProgramEnabled{enabled:false}),&fifo,&telemetry);}
         let (disabled,_)=measure(&mut base,&mut apple);
         assert!(disabled.abs()<0.001,"disabled {codec} delta {disabled}");
@@ -31,7 +31,7 @@ fn apple_loudness_live_toggle_output_audit() {
     }}
 }
 #[test]
-fn apple_loudness_adds_only_one_point_five_db_to_every_balanced_programme() {
+fn apple_loudness_adds_no_global_makeup_to_any_programme() {
     let fifo=stereo_fifo::StereoFifo::new(4096);let telemetry=RuntimeTelemetry::default();
     for codec in ["eac3","truehd","mlpa","mpegh","av3a","ac4","adm","alac","mp3","aac","flac","pcm","vorbis","dts","future-object-format"] {
         let immersive=["eac3","truehd","mlpa","mpegh","av3a","ac4","adm"].contains(&codec);
@@ -41,19 +41,17 @@ fn apple_loudness_adds_only_one_point_five_db_to_every_balanced_programme() {
             declare_makeup_source(e,immersive,if immersive{""}else{"FrontLeft"});
         }
         assert!(protocol::apply_render_command(&mut apple,render_command::RenderCommand::Command(Command::SetAppleLoudness{enabled:true}),&fifo,&telemetry));
-        assert_eq!(apple.programme_output_makeup.target_db(),if immersive{3.3}else{1.5});
-        let ratio=10_f32.powf(1.5/20.);
+        assert_eq!(apple.programme_output_makeup.target_db(),if immersive{1.8}else{0.});
         for i in 0..2400 {let x=(i as f32*0.13).sin()*0.003;let a=base.process_final_output([x,-0.4*x]);let b=apple.process_final_output([x,-0.4*x]);
-            for ear in 0..2 {assert!((a[ear]*ratio-b[ear]).abs()<2e-7,"{codec}: repeated/incorrect gain");}}
+            for ear in 0..2 {assert!((a[ear]-b[ear]).abs()<2e-7,"{codec}: Apple alignment changed global output");}}
         // Disabled balance gates the option, but remembers it across transport resets.
         for balance in [false,true] {
             protocol::apply_render_command(&mut apple,render_command::RenderCommand::Command(Command::SetProgramEnabled{enabled:balance}),&fifo,&telemetry);
-            assert_eq!(apple.programme_output_makeup.target_db(),if balance {if immersive{3.3}else{1.5}} else {0.});
+            assert_eq!(apple.programme_output_makeup.target_db(),if balance {if immersive{1.8}else{0.}} else {0.});
         }
         apple.output_active=true;apple.paused=false;let before=apple.programme_output_makeup.gain();
         protocol::apply_render_command(&mut apple,render_command::RenderCommand::Command(Command::SetAppleLoudness{enabled:false}),&fifo,&telemetry);
-        assert_eq!(apple.programme_output_makeup.gain(),before,"live switch must ramp");
-        for _ in 0..960{apple.advance_output_envelopes();}
+        assert_eq!(apple.programme_output_makeup.gain(),before,"live switch must not create a global makeup transition");
         assert!((apple.programme_output_makeup.gain()-10_f32.powf(if immersive{1.8/20.}else{0.})).abs()<1e-6);
     }
 }

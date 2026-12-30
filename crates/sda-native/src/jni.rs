@@ -4,7 +4,7 @@
 //! (`DecodeStatus`) and the playback watermark.
 
 use jni::objects::{JByteArray, JClass, JString};
-use jni::sys::{jbyteArray, jint, jlong};
+use jni::sys::{jbyteArray, jdouble, jint, jlong};
 use jni::JNIEnv;
 
 use crate::{EngineConfig, MobileEngine};
@@ -456,6 +456,36 @@ pub extern "system" fn Java_com_sda_nativebridge_SdaEngine_nativeSetMeasuredLoud
     })();
     env.new_string(result.err().unwrap_or_default()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
+/// Read bounded MP4 programme-loudness metadata and install it on an engine
+/// that has not received audio yet. Missing metadata is valid and leaves the
+/// shared fixed source trim in effect.
+#[no_mangle]
+pub extern "system" fn Java_com_sda_nativebridge_SdaEngine_nativeLoadProgrammeLoudness(
+    mut env: JNIEnv, _class: JClass, ptr: jlong, path: JString, codec: JString,
+) -> jni::sys::jstring {
+    let result = (|| -> Result<(), String> {
+        let path: String = env.get_string(&path).map_err(|e| e.to_string())?.into();
+        let codec: String = env.get_string(&codec).map_err(|e| e.to_string())?.into();
+        if !matches!(codec.as_str(), "ac3"|"eac3"|"ac4"|"av3a"|"truehd"|"mlpa"|"alac"|"mpegh") {
+            return Err(format!("unsupported programme loudness codec: {codec}"));
+        }
+        let engine = take_engine(ptr).ok_or("engine unavailable")?;
+        let lufs = crate::mp4_extract::programme_loudness(std::path::Path::new(&path), &codec);
+        engine.set_programme_loudness(lufs)
+    })();
+    env.new_string(result.err().unwrap_or_default()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+/// Install one source-file loudness scalar before any PCM is submitted.
+#[no_mangle]
+pub extern "system" fn Java_com_sda_nativebridge_SdaEngine_nativeSetProgrammeLoudness(
+    _env: JNIEnv, _class: JClass, ptr: jlong, lufs: jdouble,
+) -> jni::sys::jstring {
+    let result = (|| -> Result<(), String> {
+        let engine=take_engine(ptr).ok_or("engine unavailable")?;
+        engine.set_programme_loudness(Some(lufs))
+    })();
+    _env.new_string(result.err().unwrap_or_default()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
 #[no_mangle]
 pub extern "system" fn Java_com_sda_nativebridge_SdaEngine_nativeCompleteLoudness(
     env: JNIEnv, _class: JClass, ptr: jlong,
@@ -675,6 +705,25 @@ pub extern "system" fn Java_com_sda_nativebridge_SdaEngine_nativeExtractMpeghMp4
         serde_json::to_string(&crate::mp4_extract::extract(source,output)?).map_err(|e|e.to_string())
     })).unwrap_or_else(|_|Err("MPEG-H extraction failed".into()));
     match result {Ok(json)=>env.new_string(json).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut()),Err(error)=>{let _=env.throw_new("java/lang/IllegalStateException",error);std::ptr::null_mut()}}
+}
+
+/// Return a source-file loudness scalar from MP4 metadata only. `null` means
+/// the selected audio track has no supported tag; no PCM is decoded or cached.
+#[no_mangle]
+pub extern "system" fn Java_com_sda_nativebridge_SdaEngine_nativeProgrammeLoudness(
+    mut env: JNIEnv, _class: JClass, path: JString, codec: JString,
+) -> jni::sys::jstring {
+    let value = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Option<f64> {
+        let path: String = env.get_string(&path).ok()?.into();
+        let codec: String = env.get_string(&codec).ok()?.into();
+        if !matches!(codec.as_str(), "mha1" | "mhm1" | "mpegh" | "av3a" | "ac-4" | "ac4") {
+            return None;
+        }
+        crate::mp4_extract::programme_loudness(std::path::Path::new(&path), &codec)
+    }))
+    .unwrap_or(None);
+    let text = serde_json::to_string(&value).unwrap_or_else(|_| "null".into());
+    env.new_string(text).map(|value| value.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
 fn headphone_jni_reply(env:&mut JNIEnv,result:Result<serde_json::Value,String>)->jni::sys::jstring {

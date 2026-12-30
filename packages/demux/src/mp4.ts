@@ -25,6 +25,8 @@ export interface Mp4AudioTrack {
   album?: string;
   /** Movie duration from the container header (seconds), when known. */
   durationSec?: number;
+  /** Small MP4 loudness boxes retained only until the decoder worker parses them. */
+  sourceLoudnessMetadata?: { trackUserData: Uint8Array; itunesIlst: Uint8Array };
 }
 
 export interface Mp4Packet {
@@ -136,6 +138,101 @@ interface Mp4AlacTrack {
 
 function readU32(bytes: Uint8Array, offset: number): number {
   return new DataView(bytes.buffer, bytes.byteOffset + offset, 4).getUint32(0);
+}
+
+const MAX_TRACK_LOUDNESS_BOX_BYTES = 16 * 1024;
+const LOUDNESS_ILST_NAMES = new Set(["itunnorm", "replaygain_track_gain", "replaygain_reference_loudness"]);
+
+function asBytes(value: unknown): Uint8Array | undefined {
+  if (value instanceof Uint8Array) return value;
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  return undefined;
+}
+
+function serializeMp4Box(type: string, body: Uint8Array): Uint8Array {
+  const bytes = new Uint8Array(body.length + 8);
+  new DataView(bytes.buffer).setUint32(0, bytes.length);
+  for (let i = 0; i < 4; i++) bytes[4 + i] = type.charCodeAt(i);
+  bytes.set(body, 8);
+  return bytes;
+}
+
+function joinBytes(parts: readonly Uint8Array[]): Uint8Array {
+  const result = new Uint8Array(parts.reduce((length, part) => length + part.length, 0));
+  let offset = 0;
+  for (const part of parts) { result.set(part, offset); offset += part.length; }
+  return result;
+}
+
+function readBoxRange(bytes: Uint8Array, offset: number): { size: number; type: string } | undefined {
+  if (offset + 8 > bytes.length) return undefined;
+  const size = readU32(bytes, offset);
+  const type = atomType(bytes, offset + 4);
+  if (size < 8 || size > bytes.length - offset) return undefined;
+  return { size, type };
+}
+
+/** Keep only small iTunes freeform boxes relevant to the shared Rust parser. */
+export function mp4LoudnessIlst(ilst?: Uint8Array): Uint8Array {
+  if (!ilst) return new Uint8Array(0);
+  const matches: Uint8Array[] = [];
+  for (let offset = 0; offset < ilst.length;) {
+    const entry = readBoxRange(ilst, offset);
+    if (!entry) break;
+    const end = offset + entry.size;
+    if (entry.type === "----" && entry.size <= 4096) {
+      let name: string | undefined;
+      for (let child = offset + 8; child < end;) {
+        const field = readBoxRange(ilst.subarray(0, end), child);
+        if (!field) break;
+        if (field.type === "name" && field.size >= 12) {
+          name = new TextDecoder().decode(ilst.subarray(child + 12, child + field.size));
+          break;
+        }
+        child += field.size;
+      }
+      if (name && LOUDNESS_ILST_NAMES.has(name.toLowerCase())) matches.push(ilst.subarray(offset, end));
+    }
+    offset = end;
+  }
+  const total = matches.reduce((length, entry) => length + entry.length, 0);
+  return total <= MAX_TRACK_LOUDNESS_BOX_BYTES ? joinBytes(matches) : new Uint8Array(0);
+}
+
+/** Serialize only selected-track `ludt`/`tlou` payloads, not the whole track. */
+export function mp4TrackLoudnessUserData(track: any): Uint8Array {
+  const boxes: Uint8Array[] = [];
+  let total = 0;
+  for (const box of track?.udta?.boxes ?? []) {
+    if (box?.type === "tlou") {
+      const payload = asBytes(box.data);
+      if (!payload || payload.length > 4096) continue;
+      const serialized = serializeMp4Box("tlou", payload);
+      if (total + serialized.length > MAX_TRACK_LOUDNESS_BOX_BYTES) break;
+      boxes.push(serialized); total += serialized.length;
+    } else if (box?.type === "ludt") {
+      let payload = asBytes(box.data);
+      if (!payload && Array.isArray(box.boxes)) {
+        const tlouBoxes = box.boxes.flatMap((child: any) => {
+          if (child?.type !== "tlou") return [];
+          const childPayload = asBytes(child.data);
+          return childPayload && childPayload.length <= 4096 ? [serializeMp4Box("tlou", childPayload)] : [];
+        });
+        if (tlouBoxes.length) payload = joinBytes(tlouBoxes);
+      }
+      if (!payload || payload.length > 4096) continue;
+      const serialized = serializeMp4Box("ludt", payload);
+      if (total + serialized.length > MAX_TRACK_LOUDNESS_BOX_BYTES) break;
+      boxes.push(serialized); total += serialized.length;
+    }
+  }
+  return joinBytes(boxes);
+}
+
+export function mp4SourceLoudnessMetadata(track: any, ilst?: Uint8Array): Mp4AudioTrack["sourceLoudnessMetadata"] {
+  const trackUserData = mp4TrackLoudnessUserData(track);
+  const itunesIlst = mp4LoudnessIlst(ilst);
+  return trackUserData.length || itunesIlst.length ? { trackUserData, itunesIlst } : undefined;
 }
 
 /** mp4box 0.5 retains unknown ALAC sample-entry bytes but does not classify
@@ -262,6 +359,10 @@ export class Mp4Demuxer {
       for (const track of candidates) {
         if (this.wantedTrackId !== null) break;
         Object.assign(track, embeddedMusicTags(this.file.moov?.udta?.meta?.ilst?.data));
+        track.sourceLoudnessMetadata = mp4SourceLoudnessMetadata(
+          this.file.getTrackById?.(track.trackId),
+          this.file.moov?.udta?.meta?.ilst?.data,
+        );
         const coverArt = embeddedCoverArt(this.file);
         if (coverArt) track.coverArt = coverArt;
         this.cb.onTrack?.(track);

@@ -2028,7 +2028,10 @@ impl Engine {
             } else {
                 0.0
             };
-            calibration + if self.apple_loudness { 1.5 } else { 0.0 }
+            // Apple Sound Check alignment is a per-track target selected in the
+            // native source gain before PCM; it adds no global output makeup.
+            let _ = self.apple_loudness;
+            calibration
         } else {
             0.0
         };
@@ -2995,8 +2998,9 @@ impl Engine {
     // foreground/auxiliary ratio; the linked final-output guard handles excess
     // processed-output loudness, then true-peak protection handles intersample peaks.
     fn process_final_output(&mut self, mix: [f32; 2]) -> [f32; 2] {
-        // Keep format calibration and the optional +1.5 dB balance offset outside
-        // programme measurement, and include both in the final guard policy.
+        // Keep the shared format calibration outside programme measurement and
+        // include it in the final guard policy. Per-track Apple alignment is
+        // already part of the native source gain.
         let gain =
             self.comparison_gain * self.cinema.monitor.master_gain() * self.master_preamp.gain();
         let enabled = self.binaural_enabled && !self.cinema.monitor.hardware.enabled;

@@ -1,20 +1,26 @@
 //! Native programme normalization: one selected gain per source instance.
-//! Measure the stereo master / verified speaker beds / MPEG-H reference, never raw objects
-//! or the HRTF output. Gain uses the shared renderer's sample-clock envelope.
+//! Standard playback uses existing source metadata. Explicit analysis and ADM
+//! can still supply their own programme references.
 use sda_core::FrameData;
 use sda_native_renderer::Command;
 
 pub const MIN_BLOCKS: usize = 57;
 pub const PROGRAMME_BALANCE_POLICY: &str = "fixed-startup-reference-v1";
-pub const MPEGH_BALANCE_POLICY: &str = "source-tag-or-fixed-360ra-v1";
+pub const MPEGH_BALANCE_POLICY: &str = "fixed-360ra-trim-and-metadata-target-v2";
+pub const PROGRAMME_TARGET_LUFS: f32 = -18.0;
+pub const APPLE_TARGET_LUFS: f32 = -14.0;
+pub const APPLE_LOUDNESS_POLICY: &str = "fixed-per-track-sound-check-v1";
 /// Shared stereo / Audio Vivid decoded preroll; silence must not hold playback forever.
 pub const AV3A_STARTUP_MAX_SECONDS: u64 = 7;
 pub use sda_core::loudness::{LoudnessMeter, ReferenceLoudness as Measurement};
 pub fn master_gain(lufs: f64, peak: Option<f64>) -> f64 {
+    master_gain_for_target(lufs, peak, f64::from(PROGRAMME_TARGET_LUFS))
+}
+pub fn master_gain_for_target(lufs: f64, peak: Option<f64>, target_lufs: f64) -> f64 {
     if !lufs.is_finite() {
         return 0.0;
     }
-    let target = (-18.0 - lufs).clamp(-60.0, 60.0).min(0.0);
+    let target = (target_lufs - lufs).clamp(-60.0, 60.0).min(0.0);
     peak.filter(|v| v.is_finite())
         .map_or(target, |v| target.min(-1.0 - v))
 }
@@ -35,10 +41,16 @@ pub(crate) fn av3a_bed(frame: &FrameData) -> bool {
 /// Verified programme masters, including the MPEG-H pre-limiter stereo tap.
 /// Never infer a master from a subset of an object programme.
 pub(crate) fn startup_program(frame: &FrameData) -> bool {
-    // These programmes start with a fixed source trim. Optional programme
-    // balance measures during playback, without a scan or measurement preroll.
-    !matches!(frame.codec,"mpegh"|"av3a") && !stereo_master(frame)
-        && !crate::alac_pcm::is_upmixed(frame) && frame.reference_loudness.is_some()
+    frame.codec != "mpegh" && !immediate_startup_program(frame) && frame.reference_loudness.is_some()
+}
+/// Programmes that must start on their first decoded frame without waiting for
+/// a measurement. An untagged stream keeps its codec's existing base level.
+pub(crate) fn immediate_startup_program(frame: &FrameData) -> bool {
+    matches!(
+        frame.codec,
+        "alac" | "ac3" | "eac3" | "ac4" | "av3a" | "truehd" | "mlpa"
+    ) || stereo_master(frame)
+        || crate::alac_pcm::is_upmixed(frame)
 }
 pub struct PendingFrame {
     pub frame: FrameData,
@@ -53,6 +65,7 @@ pub struct VolumeBalance {
     decoded_reference: Option<Measurement>,
     /// Keep the first usable reference independent of decoder batch size or bypass state.
     startup_reference: Option<Measurement>,
+    programme_loudness_lufs: Option<f64>,
     post_counter: usize,
     cached: Option<Measurement>,
     settled: bool,
@@ -62,17 +75,32 @@ pub struct VolumeBalance {
     pub source_trim_gain_db:f64,
     completed: bool,
     seek_preserved: bool,
-    early_alac_balance: bool,
     mpegh_reference: bool,
+    apple_loudness: bool,
+    source_apple_loudness: Option<bool>,
 }
 impl VolumeBalance {
-    /// Only the Apple-decoded ALAC route opts in. Other codec scheduling and
-    /// full-track cache validity keep the established desktop policy.
-    pub fn enable_alac_startup(&mut self) { self.early_alac_balance = true; }
+    pub fn set_apple_loudness(&mut self, enabled: bool) { self.apple_loudness = enabled; }
+    pub fn apple_loudness(&self) -> bool { self.apple_loudness }
+    pub(crate) fn lock_source_apple_loudness(&mut self) -> bool {
+        *self.source_apple_loudness.get_or_insert(self.enabled && self.apple_loudness)
+    }
+    fn effective_apple_loudness(&self) -> bool {
+        self.source_apple_loudness.unwrap_or(self.enabled && self.apple_loudness)
+    }
+    pub fn target_lufs(&self) -> f64 {
+        f64::from(if self.effective_apple_loudness() { APPLE_TARGET_LUFS } else { PROGRAMME_TARGET_LUFS })
+    }
+    pub(crate) fn set_programme_loudness_lufs(&mut self, value: Option<f64>) {
+        self.programme_loudness_lufs = value;
+    }
+    pub(crate) fn programme_loudness_lufs(&self) -> Option<f64> { self.programme_loudness_lufs }
     pub fn reset(&mut self) {
         let enabled = self.enabled;
+        let apple_loudness = self.apple_loudness;
         *self = Self {
             enabled,
+            apple_loudness,
             ..Default::default()
         };
     }
@@ -111,9 +139,51 @@ impl VolumeBalance {
         self.set_fresh_complete(source)?;self.rendered_reference=rendered;Ok(())
     }
     fn selected_gain(&self,measurement:&Measurement,peak:Option<f64>)->Option<f64>{
-        let source=measurement.integrated_lufs.filter(|v|v.is_finite()).map(|v|master_gain(v,peak));
-        let rendered=self.rendered_reference.as_ref().and_then(|m|m.integrated_lufs.filter(|v|v.is_finite()).map(|v|master_gain(v,m.true_peak_dbtp)));
+        let target=self.target_lufs();
+        let trim_db=self.source_trim_gain_db;
+        let source=measurement.integrated_lufs.filter(|v|v.is_finite()).map(|v|
+            master_gain_for_target(v+trim_db,peak.map(|value|value+trim_db),target));
+        let rendered=self.rendered_reference.as_ref().and_then(|m|m.integrated_lufs.filter(|v|v.is_finite()).map(|v|
+            master_gain_for_target(v+trim_db,m.true_peak_dbtp.map(|value|value+trim_db),target)));
         match(source,rendered){(Some(a),Some(b))=>Some(a.min(b)),(a,b)=>a.or(b)}
+    }
+    fn metadata_gain(&self, source_lufs: f64) -> f64 {
+        master_gain_for_target(
+            source_lufs + self.source_trim_gain_db,
+            None,
+            self.target_lufs(),
+        )
+    }
+    pub(crate) fn prepare_playback(&mut self, frame: FrameData) -> PendingFrame {
+        self.mpegh_reference = frame.codec == "mpegh";
+        if self.mpegh_reference {
+            return PendingFrame { frame, measurement: None };
+        }
+        if immediate_startup_program(&frame) {
+            let measurement = frame.reference_loudness.clone();
+            if let Some(reference) = &measurement {
+                self.record_decoded_reference(reference);
+            }
+            return PendingFrame { frame, measurement };
+        }
+        self.measure(frame, None)
+    }
+    fn record_decoded_reference(&mut self, measurement: &Measurement) {
+        if self.decoded_reference.is_none() && !self.fresh_complete {
+            self.cached = None;
+            if !self.settled {
+                self.meter = None;
+                self.post_counter = 0;
+                self.startup_reference = None;
+            }
+        }
+        self.decoded_reference = Some(measurement.clone());
+        if self.startup_reference.is_none()
+            && measurement.blocks >= MIN_BLOCKS
+            && measurement.integrated_lufs.is_some_and(f64::is_finite)
+        {
+            self.startup_reference = Some(measurement.clone());
+        }
     }
     pub fn measure(&mut self, frame: FrameData, reference: Option<Vec<Vec<f32>>>) -> PendingFrame {
         self.mpegh_reference = frame.codec == "mpegh";
@@ -131,15 +201,7 @@ impl VolumeBalance {
         };
         let mut measurement = frame.reference_loudness.clone();
         if measurement.is_some() {
-            if self.decoded_reference.is_none() && !self.fresh_complete {
-                self.cached = None;
-                if !self.settled {
-                    self.meter = None;
-                    self.post_counter = 0;
-                    self.startup_reference = None;
-                }
-            }
-            self.decoded_reference = measurement.clone();
+            self.record_decoded_reference(measurement.as_ref().expect("checked above"));
         }
         if let Some(channels) = channels.filter(|_| measurement.is_none()) {
             self.meter
@@ -151,8 +213,7 @@ impl VolumeBalance {
             }
         }
         if self.startup_reference.is_none() {
-            let required = if self.early_alac_balance && frame.codec == "alac" { 7 } else { MIN_BLOCKS };
-            self.startup_reference = measurement.as_ref().filter(|m| m.blocks >= required
+            self.startup_reference = measurement.as_ref().filter(|m| m.blocks >= MIN_BLOCKS
                 && m.integrated_lufs.is_some_and(|v| v.is_finite())).cloned();
         }
         PendingFrame { frame, measurement }
@@ -164,19 +225,41 @@ impl VolumeBalance {
     /// Use the normal measurement/target before any PCM is made audible. This
     /// consumes the existing decode preroll, never a second pass or cache.
     pub fn prime_av3a_startup(&mut self, origin: u64, ended: bool) -> Option<Command> {
+        self.prime_startup(origin, ended, false)
+    }
+    /// Select one fixed programme gain before the first audible PCM. Immediate
+    /// metadata codecs settle to unity when no complete reference is available,
+    /// so a later measurement cannot retarget an already-started track.
+    pub fn prime_startup(&mut self, origin: u64, ended: bool, allow_unmeasured: bool) -> Option<Command> {
         if self.mpegh_reference || !self.enabled || self.settled { return None; }
-        let m = self.cached.clone().or_else(|| self.startup_reference.clone()).or_else(|| self.decoded_reference.clone()).or_else(|| self.meter.as_ref().map(LoudnessMeter::integrated))?;
-        // A frozen reference has already passed its route-specific threshold,
-        // including the existing Apple ALAC early-start opt-in.
-        if !ended && m.blocks < MIN_BLOCKS && self.startup_reference.is_none() && !self.fresh_complete { return None; }
-        self.gain_db = self.selected_gain(&m,m.true_peak_dbtp)?;
+        let m = self.cached.clone().or_else(|| self.startup_reference.clone()).or_else(|| self.decoded_reference.clone()).or_else(|| self.meter.as_ref().map(LoudnessMeter::integrated));
+        if let Some(lufs) = self.programme_loudness_lufs {
+            self.gain_db = self.metadata_gain(lufs);
+            self.settled = true;
+            return Some(Command::SetProgramGain { gain: 10_f64.powf(self.gain_db / 20.0) as f32, at: Some(origin) });
+        }
+        // A frozen reference has already passed its route-specific threshold.
+        let ready = m.as_ref().is_some_and(|m| ended || m.blocks >= MIN_BLOCKS || self.startup_reference.is_some() || self.fresh_complete);
+        if !ready {
+            if !allow_unmeasured { return None; }
+            self.gain_db = 0.0;
+            self.settled = true;
+            return Some(Command::SetProgramGain { gain: 1.0, at: Some(origin) });
+        }
+        self.gain_db = m.as_ref().and_then(|m| self.selected_gain(m,m.true_peak_dbtp)).unwrap_or(0.0);
         self.settled = true;
         Some(Command::SetProgramGain { gain: 10_f64.powf(self.gain_db / 20.0) as f32, at: Some(origin) })
     }
     pub fn route(&mut self, frame: &PendingFrame) -> Vec<Command> {
         let f = &frame.frame;
         let stereo = f.codec != "mpegh" && (stereo_master(f) || crate::alac_pcm::is_upmixed(f));
-        let referenced = av3a_bed(f) || f.reference_loudness.is_some();
+        // A source tag describes the entire selected track, even when later
+        // frames carry no reference or switch between bed and object data.
+        let dolby_reference = matches!(f.codec, "ac3" | "eac3") && (f.compatibility_bed.is_some()
+            || (f.object_channels.is_empty() && f.events.is_empty()
+                && !f.labels.iter().any(|label| label.starts_with("Obj_"))));
+        let referenced = self.programme_loudness_lufs.is_some() || f.reference_loudness.is_some()
+            || matches!(f.codec, "av3a" | "ac4") || dolby_reference;
         if f.codec != "mpegh" && !referenced && !stereo {
             self.non_stereo_seen = true;
         }
@@ -206,12 +289,27 @@ impl VolumeBalance {
         // must not acquire a second normalization envelope for this source.
         // Metering continues in measure() so a complete decode can be cached.
         if self.settled { return commands; }
-        let early = self.early_alac_balance && f.codec == "alac";
-        let required_blocks = if early { 7 } else { MIN_BLOCKS };
+        if immediate_startup_program(f) {
+            let ready = self.cached.as_ref()
+                .or(self.startup_reference.as_ref())
+                .or(self.decoded_reference.as_ref())
+                .or(frame.measurement.as_ref())
+                .filter(|m| self.fresh_complete || m.blocks >= MIN_BLOCKS);
+            self.gain_db = self.programme_loudness_lufs
+                .map(|lufs| self.metadata_gain(lufs))
+                .or_else(|| ready.and_then(|m| self.selected_gain(m, m.true_peak_dbtp)))
+                .unwrap_or(0.0);
+            self.settled = true;
+            commands.push(Command::SetProgramGain {
+                gain: 10_f64.powf(self.gain_db / 20.0) as f32,
+                at: Some(f.sample_pos),
+            });
+            return commands;
+        }
         let measurement = self.cached.as_ref()
             .or(self.startup_reference.as_ref())
             .or(frame.measurement.as_ref());
-        if let Some(m) = measurement.filter(|m| self.fresh_complete || m.blocks >= required_blocks) {
+        if let Some(m) = measurement.filter(|m| self.fresh_complete || m.blocks >= MIN_BLOCKS) {
             if let Some(gain) = self.selected_gain(m,if f.codec != "mpegh" && (stereo || referenced) {m.true_peak_dbtp}else{None}) {
                 self.gain_db = gain;
                 self.settled = true;
@@ -271,7 +369,9 @@ mod tests {
             let mut b=VolumeBalance::default();b.enabled=true;
             let mut f=frame(codec,0);f.labels=vec!["Obj_42".into()];f.channels=vec![vec![0.;1024]];f.object_channels=vec![sda_core::ObjectChannelDecl{id:42,channel:0}];
             f.reference_loudness=Some(Measurement{integrated_lufs:Some(-10.),blocks:100,true_peak_dbtp:Some(-2.)});
-            assert_eq!(startup_program(&f),codec!="av3a");let pending=b.measure(f,None);
+            assert_eq!(startup_program(&f),codec=="future-object-format",
+                "known immediate codecs settle on the first frame; unknown object codecs retain the reference gate");
+            let pending=b.measure(f,None);
             assert!(b.startup_measurement_ready());assert!(b.prime_av3a_startup(0,false).is_some());
             let commands=b.route(&pending);assert!(b.eligible);assert_eq!(b.gain_db,-8.);
             assert!(commands.iter().any(|c|matches!(c,Command::SetProgramEnabled{enabled:true})));
@@ -296,17 +396,19 @@ mod tests {
         }
     }
     #[test]
-    fn av3a_balance_reuses_the_existing_stereo_policy_and_schedule() {
+    fn av3a_balance_settles_before_first_pcm_and_never_acquires_a_late_cut() {
         let mut vivid=VolumeBalance {enabled:true,..Default::default()};
-        let mut stereo=VolumeBalance {enabled:true,..Default::default()};
         for (at,blocks,lufs,peak) in [(0,0,None,3.0),(19200,1,Some(-5.0),3.0),(268800,56,Some(-5.0),3.0),
             (273600,57,Some(-5.0),3.0),(513600,107,Some(-1.0),3.0),(753600,157,Some(-28.0),-20.0),(993600,207,Some(-5.0),3.0)] {
             let m=Measurement {integrated_lufs:lufs,blocks,true_peak_dbtp:Some(peak)};
             let extract=|commands:Vec<Command>| commands.into_iter().filter_map(|c|if let Command::SetProgramGain{gain,at}=c {Some((gain,at))}else{None}).collect::<Vec<_>>();
             let actual=extract(vivid.route(&PendingFrame{frame:av3a_frame(at),measurement:Some(m.clone())}));
-            let expected=extract(stereo.route(&PendingFrame{frame:frame("alac",at),measurement:Some(m)}));
-            assert_eq!(actual,expected,"AV3A must not use a separate volume policy");
-            assert_eq!(vivid.gain_db,stereo.gain_db);assert!(actual.iter().all(|(gain,_)|*gain<=1.0));
+            if at == 0 {
+                assert!(actual.iter().any(|(gain,at)|*gain==1.0 && *at==Some(0)),"the shared source trim is already active before first PCM");
+            } else {
+                assert!(actual.is_empty(),"late decoder references must not change an audible programme");
+            }
+            assert_eq!(vivid.gain_db,0.0);
         }
     }
     #[test]
@@ -318,43 +420,54 @@ mod tests {
 
 
     #[test]
-    fn native_alac_startup_does_not_wait_six_seconds_or_schedule_seconds_ahead() {
+    fn cold_alac_starts_at_unity_without_a_late_measurement_cut() {
         let mut b = VolumeBalance { enabled: true, ..Default::default() };
-        b.enable_alac_startup();
         let early = PendingFrame {
             frame: frame("alac", 61440),
             measurement: Some(Measurement { integrated_lufs: Some(-10.0), blocks: 10, true_peak_dbtp: Some(-2.0) }),
         };
         let commands = b.route(&early);
-        assert_eq!(b.gain_db, -8.0);
-        assert!(commands.iter().any(|c| matches!(c, Command::SetProgramGain { gain, at: Some(61440) } if (*gain-10f32.powf(-8.0/20.0)).abs()<1e-6)));
-        // A provisional estimate is never promoted to a full-track cache.
+        assert!(b.settled);
+        assert_eq!(b.gain_db, 0.0);
+        assert!(commands.iter().any(|c| matches!(c, Command::SetProgramGain { gain, at: Some(61440) } if *gain == 1.0)));
+        let later = PendingFrame {
+            frame: frame("alac", 122880),
+            measurement: Some(Measurement { integrated_lufs: Some(-4.0), blocks: MIN_BLOCKS, true_peak_dbtp: Some(-1.0) }),
+        };
+        let commands = b.route(&later);
+        assert!(!commands.iter().any(|c| matches!(c, Command::SetProgramGain { .. })));
+        assert_eq!(b.gain_db, 0.0);
         assert!(b.complete_measurement().is_none());
     }
 
     #[test]
-    fn native_alac_early_balance_respects_silence_cache_and_other_codecs() {
+    fn alac_first_frame_is_immediate_while_full_cache_and_other_codecs_keep_their_rules() {
         let pending = |codec, blocks, lufs| PendingFrame {
             frame: frame(codec,48000),
             measurement: Some(Measurement { integrated_lufs:lufs, blocks, true_peak_dbtp:Some(-3.0) }),
         };
-        let mut b=VolumeBalance::default(); b.enable_alac_startup();
+        let mut b=VolumeBalance::default();
         b.route(&pending("alac",0,None));
-        assert!(!b.settled); assert_eq!(b.gain_db,0.0);
+        assert!(b.settled); assert_eq!(b.gain_db,0.0);
         b.route(&pending("alac",6,Some(-10.0)));
-        assert!(!b.settled); assert_eq!(b.gain_db,0.0);
-        b.route(&pending("alac",7,Some(-25.0)));
-        assert!(b.settled); assert_eq!(b.gain_db,0.0); // Never boost quiet audio.
-        b.reset(); b.enable_alac_startup();
+        assert!(b.settled); assert_eq!(b.gain_db,0.0);
+        b.reset();
         b.set_cached(Measurement { integrated_lufs:Some(-12.0), blocks:100, true_peak_dbtp:Some(-3.0) });
         b.route(&pending("alac",7,Some(-6.0)));
         assert_eq!(b.gain_db,-6.0); // Full measurement wins over provisional data.
-        b.reset(); b.enable_alac_startup();
+        b.reset();
         b.route(&pending("mp3",7,Some(-10.0)));
+        assert!(b.settled); assert_eq!(b.gain_db,0.0);
+        b.reset();
+        let mut spatial = pending("adm",7,Some(-10.0));
+        let measurement = spatial.measurement.clone();
+        spatial.frame.labels=vec!["Obj_0".into()]; spatial.frame.raw_bed_labels=vec!["Obj_0".into()];
+        spatial.frame.channels=vec![vec![0.0;1024]]; spatial.frame.reference_loudness=measurement;
+        b.route(&spatial);
         assert!(!b.settled); assert_eq!(b.gain_db,0.0);
         b.reset();
         b.route(&pending("alac",7,Some(-10.0)));
-        assert!(!b.settled); // New sources cannot inherit the opt-in.
+        assert!(b.settled); assert_eq!(b.gain_db,0.0); // No delayed cold-start cut.
     }
 
     #[test]
@@ -371,7 +484,7 @@ mod tests {
     }
     #[test]
     fn startup_and_live_toggle_use_the_same_first_ready_programme_reference() {
-        for codec in ["eac3", "av3a"] {
+        for codec in ["adm"] {
             let mut startup = VolumeBalance { enabled: true, ..Default::default() };
             let mut live = VolumeBalance::default();
             for (blocks, lufs) in [(56, -15.0), (57, -14.75), (61, -14.5)] {
@@ -391,11 +504,10 @@ mod tests {
         }
     }
     #[test]
-    fn frozen_reference_preserves_alac_early_start_threshold() {
+    fn alac_metadata_reference_settles_before_first_pcm() {
         let mut b = VolumeBalance { enabled: true, ..Default::default() };
-        b.enable_alac_startup();
         let mut f = frame("alac", 48000);
-        f.reference_loudness = Some(Measurement { integrated_lufs: Some(-14.75), blocks: 7, true_peak_dbtp: Some(-1.5) });
+        f.reference_loudness = Some(Measurement { integrated_lufs: Some(-14.75), blocks: MIN_BLOCKS, true_peak_dbtp: Some(-1.5) });
         b.measure(f, None);
         assert!(b.startup_measurement_ready());
         assert!(b.prime_av3a_startup(0, false).is_some());
@@ -499,7 +611,10 @@ mod tests {
         for step in fixture()["schedule"].as_array().unwrap() {
             let m=Measurement {integrated_lufs:step["lufs"].as_f64(),blocks:step["blocks"].as_u64().unwrap() as usize,true_peak_dbtp:step["peak"].as_f64()};
             let at=step["at"].as_u64().unwrap();
-            let commands=balance.route(&PendingFrame{frame:frame("alac",at),measurement:Some(m.clone())});
+            let mut f=frame("adm",at);
+            f.labels=vec!["Obj_0".into()]; f.raw_bed_labels=vec!["Obj_0".into()];
+            f.channels=vec![vec![0.0;1024]]; f.reference_loudness=Some(m.clone());
+            let commands=balance.route(&PendingFrame{frame:f,measurement:Some(m.clone())});
             let gains:Vec<_>=commands.iter().filter_map(|c|if let Command::SetProgramGain{gain,at}=c {Some((*gain,*at))}else{None}).collect();
             if selected.is_none() && m.blocks>=MIN_BLOCKS && m.integrated_lufs.is_some_and(|v|v.is_finite()) {
                 let db=master_gain(m.integrated_lufs.unwrap(),m.true_peak_dbtp);selected=Some(db);
@@ -594,7 +709,7 @@ mod tests {
             at += 1024;
         }
         assert!(!b.enabled);
-        assert!(b.gain_db < 0.0);
+        assert_eq!(b.gain_db, 0.0);
         assert!(
             b.complete_measurement().is_none(),
             "stopped/aborted intro must not cache"
@@ -638,14 +753,12 @@ mod fixed_programme_tests {
     fn programme_balance_stays_fixed_after_startup_for_every_reference_route() {
         for codec in ["alac","mp3","av3a","eac3","mpegh"] {
             let mut b=VolumeBalance{enabled:true,..Default::default()};
-            if codec=="alac" {b.enable_alac_startup();}
-            let blocks=if codec=="alac" {7} else {MIN_BLOCKS};
-            let first=b.route(&pending(codec,0,blocks,-10.));
+            let first=b.route(&pending(codec,0,MIN_BLOCKS,-10.));
             let expected=if codec=="mpegh" {0.} else {-8.};
             assert_eq!(b.gain_db,expected);
             assert_eq!(gain_commands(&first),1,"startup must schedule one calibration, not a future staircase");
             for (i,lufs) in [-5.,-30.,-4.,-22.].into_iter().enumerate() {
-                let commands=b.route(&pending(codec,(i as u64+1)*240000,blocks+(i+1)*60,lufs));
+                let commands=b.route(&pending(codec,(i as u64+1)*240000,MIN_BLOCKS+(i+1)*60,lufs));
                 assert_eq!(gain_commands(&commands),0,"{codec}: playback acquired an automatic gain update");
                 assert_eq!(b.gain_db,expected,"{codec}: selected programme gain drifted");
             }
@@ -653,8 +766,8 @@ mod fixed_programme_tests {
     }
     #[test]
     fn programme_balance_late_cache_reference_and_toggle_cannot_retune_a_track() {
-        let mut b=VolumeBalance::default();b.enable_alac_startup();
-        b.route(&pending("alac",0,7,-10.));assert_eq!(b.gain_db,-8.);
+        let mut b=VolumeBalance::default();
+        b.route(&pending("alac",0,MIN_BLOCKS,-10.));assert_eq!(b.gain_db,-8.);
         b.set_cached(Measurement{integrated_lufs:Some(-2.),blocks:200,true_peak_dbtp:Some(-2.)});
         b.enabled=true;
         let commands=b.route(&pending("alac",480000,107,-4.));
@@ -670,7 +783,7 @@ mod fixed_programme_tests {
     }
     #[test]
     fn programme_balance_keeps_full_track_metering_without_retargeting_playback() {
-        let mut b=VolumeBalance{enabled:true,..Default::default()};b.enable_alac_startup();
+        let mut b=VolumeBalance{enabled:true,..Default::default()};
         for chunk in 0..120 {
             let at=chunk*4096;
             let level=if chunk<24 {0.04} else {0.65};
@@ -696,7 +809,6 @@ mod fresh_complete_tests {
     #[test]
     fn complete_short_reference_is_used_from_origin_and_survives_late_intro_data() {
         let mut balance=VolumeBalance { enabled:true,..Default::default() };
-        balance.enable_alac_startup();
         balance.set_fresh_complete(Measurement { integrated_lufs:Some(-8.),blocks:3,true_peak_dbtp:Some(-1.) }).unwrap();
         assert!(balance.startup_measurement_ready());
         let Command::SetProgramGain {gain,at}=balance.prime_av3a_startup(0,false).unwrap() else {panic!()};
@@ -741,4 +853,141 @@ mod fresh_complete_tests {
   let mut quiet=VolumeBalance::default();quiet.enabled=true;quiet.set_fresh_complete_with_renderer(Measurement{integrated_lufs:Some(-30.),blocks:100,true_peak_dbtp:Some(-10.)},Some(Measurement{integrated_lufs:Some(-28.),blocks:100,true_peak_dbtp:Some(-8.)})).unwrap();quiet.prime_av3a_startup(0,false);assert_eq!(quiet.gain_db,0.);
   let mut peak=VolumeBalance::default();peak.enabled=true;peak.set_fresh_complete_with_renderer(Measurement{integrated_lufs:Some(-20.),blocks:100,true_peak_dbtp:Some(6.)},Some(Measurement{integrated_lufs:Some(-20.),blocks:100,true_peak_dbtp:Some(-4.)})).unwrap();peak.prime_av3a_startup(0,false);assert_eq!(peak.gain_db,-7.);
  }
+}
+
+#[cfg(test)]mod apple_target_tests {
+    use super::*;
+    fn metadata(codec: &'static str, at: u64, blocks: usize, lufs: f64) -> FrameData {
+        let mut f = FrameData {
+            downmix_trims: vec![],
+            reference_loudness: None,
+            compatibility_bed: None,
+            codec,
+            sample_rate: 48000,
+            sample_pos: at,
+            channels: vec![vec![0.0; 1024]; 2],
+            labels: vec!["L".into(), "R".into()],
+            raw_bed_labels: vec!["L".into(), "R".into()],
+            object_channels: vec![],
+            events: vec![],
+            program_loudness: None,
+            ramp_duration: 0,
+        };
+        f.reference_loudness = Some(Measurement {
+            integrated_lufs: Some(lufs),
+            blocks,
+            true_peak_dbtp: Some(-2.0),
+        });
+        f
+    }
+    #[test]
+    fn apple_target_is_minus_fourteen_attenuation_only_and_peak_guarded() {
+        assert_eq!(PROGRAMME_TARGET_LUFS, -18.0);
+        assert_eq!(APPLE_TARGET_LUFS, -14.0);
+        assert_eq!(APPLE_LOUDNESS_POLICY, "fixed-per-track-sound-check-v1");
+        assert_eq!(master_gain_for_target(-10.0, None, f64::from(PROGRAMME_TARGET_LUFS)), -8.0);
+        assert_eq!(master_gain_for_target(-10.0, None, f64::from(APPLE_TARGET_LUFS)), -4.0);
+        assert_eq!(master_gain_for_target(-22.0, None, f64::from(APPLE_TARGET_LUFS)), 0.0);
+        assert_eq!(master_gain_for_target(-10.0, Some(6.0), f64::from(APPLE_TARGET_LUFS)), -7.0);
+    }
+    #[test]
+    fn volume_balance_selects_apple_target_and_keeps_it_across_reset() {
+        let measurement = Measurement {
+            integrated_lufs: Some(-10.0),
+            blocks: 100,
+            true_peak_dbtp: Some(-2.0),
+        };
+        let mut normal = VolumeBalance { enabled: true, ..Default::default() };
+        normal.set_fresh_complete(measurement.clone()).unwrap();
+        normal.prime_av3a_startup(0, false).unwrap();
+        assert_eq!(normal.gain_db, -8.0);
+
+        let mut apple = VolumeBalance { enabled: true, ..Default::default() };
+        apple.set_apple_loudness(true);
+        apple.set_fresh_complete(measurement).unwrap();
+        apple.prime_av3a_startup(0, false).unwrap();
+        assert_eq!(apple.gain_db, -4.0);
+        apple.reset();
+        assert!(apple.apple_loudness());
+        assert_eq!(apple.target_lufs(), f64::from(APPLE_TARGET_LUFS));
+    }
+    #[test]
+    fn mobile_metadata_codecs_settle_one_value_before_first_pcm_and_never_retarget() {
+        for codec in ["ac3", "eac3", "ac4", "av3a", "truehd", "mlpa"] {
+            let mut balance = VolumeBalance { enabled: true, ..Default::default() };
+            balance.set_apple_loudness(true);
+            let first = balance.measure(metadata(codec, 0, 10, -10.0), None);
+            assert!(immediate_startup_program(&first.frame), "{codec}");
+            let command = balance.prime_startup(0, false, true).expect("immediate settlement");
+            assert!(matches!(command, Command::SetProgramGain { gain: 1.0, at: Some(0) }));
+            assert!(balance.settled);
+            assert_eq!(balance.gain_db, 0.0);
+
+            let first_commands = balance.route(&first);
+            assert!(!first_commands.iter().any(|c| matches!(c, Command::SetProgramGain { .. })));
+            let later = balance.measure(metadata(codec, 48000, 100, -10.0), None);
+            let later_commands = balance.route(&later);
+            assert!(!later_commands.iter().any(|c| matches!(c, Command::SetProgramGain { .. })), "{codec}");
+            assert_eq!(balance.gain_db, 0.0, "{codec}: late metadata retargeted playback");
+        }
+    }
+    #[test]
+    fn immediate_metadata_codec_uses_ready_apple_reference_once() {
+        let mut balance = VolumeBalance { enabled: true, ..Default::default() };
+        balance.set_apple_loudness(true);
+        let first = balance.measure(metadata("eac3", 0, MIN_BLOCKS, -10.0), None);
+        let command = balance.prime_startup(0, false, true).expect("ready reference");
+        let Command::SetProgramGain { gain, at } = command else { panic!() };
+        assert_eq!(at, Some(0));
+        assert!((f64::from(gain) - 10_f64.powf(-4.0 / 20.0)).abs() < 1e-6);
+        assert_eq!(balance.gain_db, -4.0);
+        assert!(!balance.route(&first).iter().any(|c| matches!(c, Command::SetProgramGain { .. })));
+    }
+    #[test]
+    fn untagged_stereo_metadata_codec_settles_unity_before_first_pcm() {
+        let mut balance = VolumeBalance { enabled: true, ..Default::default() };
+        balance.set_apple_loudness(true);
+        let mut frame = metadata("eac3", 0, 0, -10.0);
+        frame.reference_loudness = None;
+        let first = balance.measure(frame, None);
+        assert!(immediate_startup_program(&first.frame));
+        let commands = balance.route(&first);
+        assert!(commands.iter().any(|c| matches!(c, Command::SetProgramGain { gain: 1.0, at: Some(0) })));
+        assert!(balance.settled);
+        let later = balance.measure(metadata("eac3", 48000, MIN_BLOCKS, -10.0), None);
+        let commands = balance.route(&later);
+        assert!(!commands.iter().any(|c| matches!(c, Command::SetProgramGain { .. })));
+        assert_eq!(balance.gain_db, 0.0);
+    }
+    #[test]
+    fn stereo_and_upmix_settle_on_first_frame_without_a_late_cut() {
+        for codec in ["mp3", "mp3-stereo-bed", "aac", "flac", "pcm"] {
+            let mut balance = VolumeBalance { enabled: true, ..Default::default() };
+            let mut first = metadata(codec, 0, 0, -10.0);
+            first.reference_loudness = None;
+            let pending = balance.measure(first, None);
+            assert!(immediate_startup_program(&pending.frame), "{codec}");
+            let commands = balance.route(&pending);
+            assert!(
+                commands.iter().any(|c| matches!(c, Command::SetProgramGain { gain, at: Some(0) } if *gain == 1.0)),
+                "{codec}"
+            );
+            assert!(balance.settled);
+            let later = balance.measure(metadata(codec, 48000, MIN_BLOCKS, -4.0), None);
+            let commands = balance.route(&later);
+            assert!(!commands.iter().any(|c| matches!(c, Command::SetProgramGain { .. })), "{codec}");
+            assert_eq!(balance.gain_db, 0.0, "{codec}");
+        }
+
+        let mut upmix = crate::alac_pcm::AlacPcm::default()
+            .frame(&[0.1; 2048], true, 0)
+            .unwrap();
+        upmix.reference_loudness = None;
+        let mut balance = VolumeBalance { enabled: true, ..Default::default() };
+        let pending = balance.measure(upmix, None);
+        assert!(immediate_startup_program(&pending.frame));
+        balance.route(&pending);
+        assert!(balance.settled);
+        assert_eq!(balance.gain_db, 0.0);
+    }
 }
