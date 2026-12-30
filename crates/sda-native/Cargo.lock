@@ -667,8 +667,8 @@ dependencies = [
 
 [[package]]
 name = "macindecode-ac4-bitstream"
-version = "0.1.0"
-source = "git+https://github.com/SakuzyPeng/MacinDecode-AC4-Core.git?rev=a23965312a53d3cfb1a63cbae692a788efe46123#a23965312a53d3cfb1a63cbae692a788efe46123"
+version = "0.3.0"
+source = "git+https://github.com/SakuzyPeng/MacinDecode-AC4-Core.git?rev=adc69b032d9aa9d6f19b96d3564e6d7df4288c7c#adc69b032d9aa9d6f19b96d3564e6d7df4288c7c"
 
 [[package]]
 name = "macindecode-ac4-decode"

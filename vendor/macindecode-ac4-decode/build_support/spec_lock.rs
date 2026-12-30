@@ -8,4 +8,4 @@ pub(crate) const PART1_TABLES_C_SHA256: &str =
 pub(crate) const PART2_TABLES_C_SHA256: &str =
     "2ee628a25e61eeed1ead1fa94cf21eac314e3c2f312e5aac6130763b9926cb7e";
 pub(crate) const PDF_TABLES_RS_SHA256: &str =
-    "b29bd5fd133d505f9abab4839308f1cd8804dfe3114c7b113ed8397edb5ba32a";
+    "c310d9a4b810fc80cbea426aa749e5c0ad46f5e1fb5f63a86e3640963fb29318";

@@ -5,14 +5,16 @@ import { resolve, dirname } from 'node:path';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const source = resolve(root, 'tmp/MacinDecode-AC4-Core');
-const revision = 'a23965312a53d3cfb1a63cbae692a788efe46123';
+const revision = 'adc69b032d9aa9d6f19b96d3564e6d7df4288c7c';
+const releaseTag = 'v0.3.0';
 const python = process.env.PYTHON ?? 'python';
 const env = { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONPATH: resolve(root, 'tmp/ac4-python') };
 const run = (command, args, cwd = root) => execFileSync(command, args, { cwd, env, stdio: 'inherit', windowsHide: true });
 if (!existsSync(source)) {
   run('git', ['clone', 'https://github.com/SakuzyPeng/MacinDecode-AC4-Core.git', source]);
-  run('git', ['switch', '--detach', revision], source);
 }
+run('git', ['fetch', 'origin', `+refs/tags/${releaseTag}:refs/tags/${releaseTag}`], source);
+run('git', ['switch', '--detach', revision], source);
 const actual = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: source, encoding: 'utf8', windowsHide: true }).trim();
 if (actual !== revision) throw new Error(`AC-4 source must be at ${revision}; found ${actual} in ${source}`);
 run(python, ['-m', 'pip', 'install', '--target', env.PYTHONPATH, '-r', resolve(source, 'scripts/requirements-spec.txt')]);

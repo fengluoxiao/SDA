@@ -1,7 +1,9 @@
 # AC-4 Playback
 
 SDA integrates the MIT-licensed MacinDecode-AC4-Core scene decoder by
-SakuzyPeng, pinned to `a23965312a53d3cfb1a63cbae692a788efe46123`:
+SakuzyPeng. The `macindecode-ac4-bitstream` dependency and spec preparation
+tools are pinned to the upstream v0.3.0 commit
+`adc69b032d9aa9d6f19b96d3564e6d7df4288c7c`:
 https://github.com/SakuzyPeng/MacinDecode-AC4-Core
 
 The reference integration is MacinDecode-AC4-Player:
@@ -30,12 +32,14 @@ and HRTF configuration. It does not require Dolby Access.
 IMS investigation and the requested mutually exclusive rendering paths are
 tracked in [ac4-ims.md](ac4-ims.md). IMS spatial playback is not yet implemented.
 
-SDA vendors the scene adapter with an opt-in opaque one-byte presentation
-tail policy and the DSP crate at the same upstream revision. The DSP fork raises
-the reconstructed-source storage bound from 20 to 128; see
+SDA vendors the scene adapter and DSP crate from the original source revision
+`a23965312a53d3cfb1a63cbae692a788efe46123`. The scene adapter applies an opt-in
+opaque one-byte presentation tail policy, and the DSP fork raises the
+reconstructed-source storage bound from 20 to 128; see
+`vendor/macindecode-ac4-scene/SDA-PATCH.md` and
 `vendor/macindecode-ac4-decode/SDA-PATCHES.md`. The bitstream crate remains a
 pinned Git dependency.
-See `vendor/macindecode-ac4-scene/SDA-PATCH.md`. The complete original metadata
+The complete original metadata
 payload is retained, strict syntax must succeed before the tail, and audio
 substream/CRC validation stays strict. This is a playback compatibility policy,
 not a claim that unknown metadata bytes are standard padding.
