@@ -53,7 +53,7 @@ paths.push('apps/mobile/src/lyric-identity.ts','scripts/lyric-identity-entry.mjs
 for (const name of ['index.js','index.d.ts','opencc.js','wanakana.js','pinyin.js','provenance.json','NOTICE.md','WANAKANA-LICENSE.txt','OPENCC-LICENSE.txt','OPENCC-DATA-LICENSE.txt','PINYIN-LICENSE.txt','THIRD_PARTY_LICENSES.md']) paths.push('apps/mobile/src/vendor/lyric-identity/'+name);
 for (const name of ['index.js','provenance.json','LICENSE.txt','NOTICE.md']) paths.push('apps/mobile/src/vendor/accompanist-lyrics-core/'+name);
 paths.push('apps/mobile/modules/sda-core/ios/TrackImportQueue.swift');
-paths.push('crates/sda-native/src/source_trim.rs','crates/sda-native/src/source_loudness.rs');
+paths.push('crates/sda-native/src/source_trim.rs','packages/core/src/source_loudness.rs');
 paths.push('scripts/patch-ios-tab-accessory.cjs');
 paths.push('scripts/patch-ios-tab-accessory-selection.cjs');
 paths.push('apps/mobile/src/joc-settings.ts','harletty-bridge/eac3/src/eac3dec/joc.rs','harletty-bridge/eac3/src/eac3dec/pcm.rs','packages/core/src/eac3_pipeline.rs');
