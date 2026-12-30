@@ -41,7 +41,7 @@ paths.push('apps/native-renderer/src/head_motion.rs','apps/native-renderer/src/s
 paths.push('apps/mobile/modules/sda-core/ios/MotionArtworkBackdrop.swift');
 paths.push('apps/mobile/src/motion-artwork-header.ts','apps/mobile/src/AndroidSettings.tsx','apps/mobile/src/AndroidChrome.tsx');
 paths.push('apps/mobile/src/LyricsDisplayControls.tsx','apps/mobile/src/AndroidSymbol.tsx','apps/mobile/modules/sda-core/android/src/main/java/app/sda/mobile/sda/SdaAndroidSymbolModule.kt');
-paths.push('apps/native-renderer/src/near_field.rs','apps/native-renderer/src/authored.rs');
+paths.push('apps/native-renderer/src/near_field.rs','apps/native-renderer/src/authored.rs','apps/native-renderer/assets/near-field/ku100-nf-residual-v1.f32','apps/native-renderer/assets/near-field/ku100-nf-residual-v1.json','apps/native-renderer/assets/near-field/NOTICE.md','scripts/build-ku100-near-field.py');
 paths.push('apps/native-renderer/src/headphone.rs','apps/native-renderer/src/render_command.rs','apps/native-renderer/src/perceptual_masking.rs');
 paths.push('apps/native-renderer/src/bed_export.rs');
 if(hasDispatchStackTest)paths.push('crates/sda-native/src/ios_stack_tests.rs');
@@ -154,7 +154,7 @@ info.outputDeviceCompensation={algorithm:outputDeviceProfile.algorithm,sourceRev
     deviceDiscoveryAtFileOpen:false,deviceNameUsedForMatching:false,deviceSelectionEvents:'module-route-capability-foreground-settings',
     xm5SystemPathFallback:'native-binaural-on-file-open',programmeAnalysis:false,persistentAudioCache:false,
     deviceListeningVerified:false};
-info.headphoneProfiles={format:'sdaheadphone/1.1',monitorParameters:['level','outputs','bass','hardware'],nativeMonitorExecution:true,magic:'SDAHPF\r\n',sharedNativeCodec:true,sampleRate:48000,
+info.headphoneProfiles={format:'sdaheadphone/1.3',monitorParameters:['level','outputs','bass','hardware'],perEarHptf:['bands','gainDb','delaySamples','inverted','firCoefficients'],nativeMonitorExecution:true,magic:'SDAHPF\r\n',sharedNativeCodec:true,sampleRate:48000,
     maxFileBytes:262144,maxBands:32,mobileParametersReadOnly:true,importBeforeBinding:true,deviceIdentityInProfile:false,
     selection:'native-prepared-profile-per-local-output-uid',deviceDiscoveryAtSongOpen:false,programmeAnalysis:false,persistentAudioCache:false,
     desktopEditor:'native-authoring-tool',debug:{transport:'paired-tls-direct-ip',phoneApprovalRequired:true,previewInMemory:true,

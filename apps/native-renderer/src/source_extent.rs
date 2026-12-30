@@ -97,48 +97,58 @@ pub fn route(
     adm_zone::apply(&mut out, solver, zones);
     out
 }
-struct Allpass {
-    data: Vec<f32>,
-    cursor: usize,
-    pristine: bool,
+/// Deterministic spatialized velvet-noise kernels, one independent sparse FIR
+/// per virtual speaker. Sixteen stratified random taps over 21.3 ms give each
+/// bus unit energy without a common impulse or shared phase trajectory. This
+/// replaces the former single allpass per bus, whose identical diffusion shape
+/// could cohere when `route_diffuse` sent the same signal to every speaker.
+const DIFFUSER_TAPS: usize = 16;
+const DIFFUSER_WINDOW: usize = 1024;
+const DIFFUSER_STRATUM: usize = (DIFFUSER_WINDOW - 1) / DIFFUSER_TAPS;
+
+fn diffuser_taps(bus: usize) -> [(usize, f32); DIFFUSER_TAPS] {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64 ^ (bus as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    std::array::from_fn(|tap| {
+        // Each virtual speaker takes one unique slot in every 64-sample
+        // stratum. The odd permutation keeps buses distinct at every tap
+        // index, while the deterministic hash varies position and sign.
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let jitter = ((state >> 32) as usize).wrapping_mul(0x9e37) % DIFFUSER_STRATUM;
+        let position = 1
+            + tap * DIFFUSER_STRATUM
+            + (jitter + bus.wrapping_mul(17)) % DIFFUSER_STRATUM;
+        let sign = if state & 1 == 0 { 1.0 } else { -1.0 };
+        (position, sign / (DIFFUSER_TAPS as f32).sqrt())
+    })
 }
-impl Allpass {
-    fn process(&mut self, x: f32) -> f32 {
-        if self.pristine && x == 0. {
-            // No diffuse input has ever excited this delay. Advance its exact
-            // clock without touching a large all-zero delay line on every tick.
-            self.cursor += 1;
-            if self.cursor == self.data.len() { self.cursor = 0; }
-            return 0.;
-        }
-        self.pristine = false;
-        let delayed = self.data[self.cursor];
-        let y = delayed - 0.5 * x;
-        self.data[self.cursor] = x + 0.5 * y;
-        self.cursor += 1;
-        if self.cursor == self.data.len() {
-            self.cursor = 0;
-        }
-        y
-    }
-}
+
 pub struct Diffuser {
-    filters: Vec<Allpass>,
+    rings: Vec<Vec<f32>>,
+    taps: Vec<[(usize, f32); DIFFUSER_TAPS]>,
+    cursor: usize,
+    remaining: usize,
 }
 impl Diffuser {
     pub(crate) fn reset(&mut self) {
-        for filter in &mut self.filters {filter.data.fill(0.0);filter.cursor=0;filter.pristine=true;}
+        for ring in &mut self.rings {
+            ring.fill(0.0);
+        }
+        self.cursor = 0;
+        self.remaining = 0;
     }
-    pub(crate) fn allocated_samples(&self)->usize {self.filters.iter().map(|f|f.data.len()).sum()}
+    pub(crate) fn allocated_samples(&self) -> usize {
+        self.rings.iter().map(Vec::len).sum()
+    }
     pub fn new() -> Self {
         Self {
-            filters: (0..vbap::MAX_BUS_COUNT)
-                .map(|i| Allpass {
-                    data: vec![0.0; 149 + i * 46],
-                    cursor: 0,
-                    pristine: true,
-                })
+            rings: (0..vbap::MAX_BUS_COUNT)
+                .map(|_| vec![0.0; DIFFUSER_WINDOW])
                 .collect(),
+            taps: (0..vbap::MAX_BUS_COUNT).map(diffuser_taps).collect(),
+            cursor: 0,
+            remaining: 0,
         }
     }
     #[cfg(test)]
@@ -146,21 +156,58 @@ impl Diffuser {
         self.process_inputs([x; vbap::MAX_BUS_COUNT])
     }
     pub fn process_inputs(&mut self, x: [f32; vbap::MAX_BUS_COUNT]) -> [f32; vbap::MAX_BUS_COUNT] {
-        std::array::from_fn(|i| self.filters[i].process(x[i]))
+        let active = self.remaining > 0 || x.iter().any(|sample| *sample != 0.0);
+        if !active {
+            return [0.0; vbap::MAX_BUS_COUNT];
+        }
+        let cursor = self.cursor;
+        let mut output = [0.0; vbap::MAX_BUS_COUNT];
+        for bus in 0..vbap::MAX_BUS_COUNT {
+            output[bus] = self.rings[bus][cursor];
+            self.rings[bus][cursor] = 0.0;
+            let input = x[bus];
+            if input != 0.0 {
+                for &(delay, gain) in &self.taps[bus] {
+                    let index = cursor + delay;
+                    let index = if index >= DIFFUSER_WINDOW {
+                        index - DIFFUSER_WINDOW
+                    } else {
+                        index
+                    };
+                    self.rings[bus][index] += input * gain;
+                }
+            }
+        }
+        self.cursor = if cursor + 1 == DIFFUSER_WINDOW {
+            0
+        } else {
+            cursor + 1
+        };
+        if x.iter().any(|sample| *sample != 0.0) {
+            self.remaining = DIFFUSER_WINDOW;
+        } else {
+            self.remaining -= 1;
+        }
+        output
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn unexcited_diffuser_skip_preserves_the_first_signal_phase_and_all_tails() {
-        let mut a=Diffuser::new();let mut b=Diffuser::new();
-        for filter in &mut b.filters {filter.pristine=false;}
-        for i in 0..14000 {
-            let mut x=[0.;vbap::MAX_BUS_COUNT];
-            if (7000..8000).contains(&i) {for (bus,x) in x.iter_mut().enumerate(){*x=(i as f32*0.19+bus as f32).sin()*0.01;}}
-            assert_eq!(a.process_inputs(x).map(f32::to_bits),b.process_inputs(x).map(f32::to_bits));
+    fn diffuser_zero_skip_and_finite_tail_are_exact() {
+        let mut diffuser = Diffuser::new();
+        for _ in 0..7000 {
+            assert_eq!(diffuser.process(0.0), [0.0; vbap::MAX_BUS_COUNT]);
         }
+        assert_eq!(diffuser.process(0.25), [0.0; vbap::MAX_BUS_COUNT]);
+        let mut tail_energy = 0.0;
+        for _ in 1..DIFFUSER_WINDOW {
+            let output = diffuser.process(0.0);
+            tail_energy += output.iter().map(|sample| sample * sample).sum::<f32>();
+        }
+        assert!((tail_energy - vbap::MAX_BUS_COUNT as f32 * 0.0625).abs() < 1e-4);
+        assert_eq!(diffuser.process(0.0), [0.0; vbap::MAX_BUS_COUNT]);
     }
     #[test]
     #[ignore = "offline performance measurement"]

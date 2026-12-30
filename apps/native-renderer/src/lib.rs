@@ -901,6 +901,7 @@ pub struct Source {
     auto_sky_directional: bool,
     fast_mixed: bool,
     near_target: [f32; 2],
+    near_spatial: near_field::Target,
     samples: pcm_ring::AbsolutePcmRing,
     kind: SourceKind,
     /// Canonical decoder bed label retained so a layout change can re-resolve it.
@@ -994,6 +995,7 @@ impl Default for Source {
             auto_sky_directional: false,
             fast_mixed: false,
             near_target: [1.0; 2],
+            near_spatial: near_field::Target::identity(),
             kind: SourceKind::Bed,
             bed_label: None,
             authored_bed_position: None,
@@ -4387,22 +4389,24 @@ impl Engine {
                             enabled: near_active || source.distance_m.is_some(),
                             ..self.near_field
                         };
-                        source.near_target = if let Some(position) =
+                        let near = if let Some(position) =
                             Self::physical_near_position(source, near_settings)
                         {
-                            near_field::gains(position, head_pose, near_settings)
+                            near_field::target(position, head_pose, near_settings)
                         } else if near_active && !source.distance_infinite {
-                            near_field::gains(source.render_position(), head_pose, near_settings)
+                            near_field::target(source.render_position(), head_pose, near_settings)
                         } else {
-                            [1.0; 2]
+                            near_field::Target::identity()
                         };
+                        source.near_target = near.gain;
+                        source.near_spatial = near;
                     }
                     let object_sample = sample * ROOM_SPEAKER_REFERENCE_GAIN * self.direct_mix;
                     if let Some(direct) = &mut source.direct {
                         if block_index == 0 {
                             direct.occlusion_targets = source.occlusion_targets;
                         }
-                        direct.near_targets[block_index] = source.near_target;
+                        direct.near_targets[block_index] = source.near_spatial;
                         direct.input[block_index] = object_sample * (1.0 - source.continuous_mix);
                     }
                     let reflection_position = source.render_position();
@@ -4424,7 +4428,7 @@ impl Engine {
                         }
                         let input = object_sample * source.continuous_mix;
                         continuous.frames[block_index].input = input;
-                        continuous.frames[block_index].near = source.near_target;
+                        continuous.frames[block_index].near = source.near_spatial;
                         if input != 0.0 || continuous.tracks_reflection_routes() {
                             // Near sources sit outside the reverberant field:
                             // fade their room contribution as they close in.

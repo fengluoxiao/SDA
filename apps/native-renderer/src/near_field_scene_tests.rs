@@ -177,7 +177,7 @@ fn proximity_and_spatial_balance_share_real_output_headroom_without_common_ducki
                 enabled: true,
                 ..Default::default()
             };
-            let target = near_field::gains(position, None, settings);
+            let target = near_field::target(position, None, settings);
             let mut near = near_field::Filter::default();
             for i in 0..rate * 5 {
                 let t = i as f32 / rate as f32;

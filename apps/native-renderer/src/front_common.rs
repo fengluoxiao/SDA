@@ -626,9 +626,9 @@ impl FrontCommon {
             center_route.3,
         );
         let near_targets = if near.enabled {
-            near_field::gains([0.0, 1.0, 0.0], head, near)
+            near_field::target([0.0, 1.0, 0.0], head, near)
         } else {
-            [1.0; 2]
+            near_field::Target::identity()
         };
         let target = if active { 1.0 } else { 0.0 };
         for (i, (l, r)) in inputs.into_iter().enumerate() {

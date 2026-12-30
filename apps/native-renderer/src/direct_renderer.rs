@@ -350,7 +350,7 @@ pub(super) struct DirectSource {
     pending_route: Option<Route>,
     idle_route: Option<Route>,
     pub input: [f32; DEFAULT_PARTITION],
-    pub near_targets: [[f32; 2]; DEFAULT_PARTITION],
+    pub near_targets: [crate::near_field::Target; DEFAULT_PARTITION],
     /// Per-ear occlusion amounts for the current block (1 = open), fed by the
     /// engine's pairwise pass; applied to the binaural output next to near-field.
     pub occlusion_targets: [f32; 2],
@@ -519,7 +519,8 @@ mod tests {
                         source.input[0] = 0.1;
                     }
                 }
-                near.near_targets.fill([1.3, 0.6]);
+                near.near_targets
+                    .fill(crate::near_field::Target::from_gains([1.3, 0.6]));
                 finish_sources(
                     [&mut original, &mut near].into_iter(),
                     &mut set,
@@ -912,7 +913,7 @@ impl DirectSource {
             route: None,
             pending_route: None,
             idle_route: None,
-            near_targets: [[1.0; 2]; DEFAULT_PARTITION],
+            near_targets: [crate::near_field::Target::identity(); DEFAULT_PARTITION],
             near_filter: Default::default(),
             occlusion_targets: [1.0; 2],
             occlusion: Default::default(),
@@ -1122,7 +1123,8 @@ impl DirectSource {
             self.left[i] += shaded[0] - dry[0];
             self.right[i] += shaded[1] - dry[1];
         }
-        self.near_targets.fill([1.0; 2]);
+        self.near_targets
+            .fill(crate::near_field::Target::identity());
         self.occlusion_targets = [1.0; 2];
         self.input.fill(0.0);
     }

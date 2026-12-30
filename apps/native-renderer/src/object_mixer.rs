@@ -500,14 +500,17 @@ fn mix_source(
                 enabled: ctx.near_active || source.distance_m.is_some(),
                 ..ctx.near_field
             };
-            source.near_target =
-                if let Some(position) = Engine::physical_near_position(source, near_settings) {
-                    crate::near_field::gains(position, head_pose, near_settings)
-                } else if ctx.near_active && !source.distance_infinite {
-                    crate::near_field::gains(source.render_position(), head_pose, near_settings)
-                } else {
-                    [1.0; 2]
-                };
+            let near = if let Some(position) =
+                Engine::physical_near_position(source, near_settings)
+            {
+                crate::near_field::target(position, head_pose, near_settings)
+            } else if ctx.near_active && !source.distance_infinite {
+                crate::near_field::target(source.render_position(), head_pose, near_settings)
+            } else {
+                crate::near_field::Target::identity()
+            };
+            source.near_target = near.gain;
+            source.near_spatial = near;
         }
         let cue_gain = source.motion_cues.next(
             [
@@ -526,7 +529,7 @@ fn mix_source(
             continuous.occlusion_targets = source.occlusion_targets;
         }
         continuous.frames[block_index].input = input;
-        continuous.frames[block_index].near = source.near_target;
+        continuous.frames[block_index].near = source.near_spatial;
         let reflection_sample = if input != 0.0 || continuous.tracks_reflection_routes() {
             // Near sources sit outside the reverberant field: fade their room
             // contribution as they close in (mirror of the general path).

@@ -11,6 +11,15 @@ pub use monitor::Settings as MonitorSettings;
 pub const MAGIC: &[u8; 8] = b"SDAHPF\r\n";
 pub const MAX_BYTES: usize = 262144;
 pub const SAMPLE_RATE: u32 = 48000;
+pub const HPTF_ALGORITHM: u16 = 1;
+pub const HPTF_ALGORITHM_FIR: u16 = 2;
+pub const MAX_HPTF_BANDS_PER_EAR: usize = 32;
+pub const MAX_HPTF_DELAY_SAMPLES: u32 = 480;
+pub const MAX_HPTF_FIR_TAPS_PER_EAR: usize = 1024;
+pub const MAX_HPTF_FIR_COEFFICIENT_ABS: f64 = 64.0;
+const MAX_JSON_ARRAY_ELEMENTS: usize = MAX_HPTF_FIR_TAPS_PER_EAR;
+pub const MAX_HPTF_BYTES: usize =
+    48 + 2 * (MAX_HPTF_BANDS_PER_EAR * 32 + MAX_HPTF_FIR_TAPS_PER_EAR * 8);
 pub type Result<T> = std::result::Result<T, String>;
 
 pub fn sha256(bytes: &[u8]) -> String {
@@ -62,13 +71,66 @@ pub enum Kind {
     LowShelf,
     HighShelf,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Band {
     pub kind: Kind,
     pub frequency_hz: f64,
     pub q: f64,
     pub gain_db: f64,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct HptfEar {
+    pub bands: Vec<Band>,
+    pub gain_db: f64,
+    pub delay_samples: u32,
+    pub inverted: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fir_coefficients: Vec<f64>,
+}
+impl Default for HptfEar {
+    fn default() -> Self {
+        Self {
+            bands: Vec::new(),
+            gain_db: 0.0,
+            delay_samples: 0,
+            inverted: false,
+            fir_coefficients: Vec::new(),
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Hptf {
+    pub left: HptfEar,
+    pub right: HptfEar,
+}
+impl Hptf {
+    fn has_fir(&self) -> bool {
+        !self.left.fir_coefficients.is_empty() || !self.right.fir_coefficients.is_empty()
+    }
+    fn validate(&self) -> Result<()> {
+        for ear in [&self.left, &self.right] {
+            if ear.bands.len() > MAX_HPTF_BANDS_PER_EAR
+                || !ear.gain_db.is_finite()
+                || !(-24.0..=12.0).contains(&ear.gain_db)
+                || ear.delay_samples > MAX_HPTF_DELAY_SAMPLES
+                || ear.fir_coefficients.len() > MAX_HPTF_FIR_TAPS_PER_EAR
+                || ear.fir_coefficients.iter().any(|coefficient| {
+                    !coefficient.is_finite() || coefficient.abs() > MAX_HPTF_FIR_COEFFICIENT_ABS
+                })
+                || (!ear.fir_coefficients.is_empty()
+                    && ear
+                        .fir_coefficients
+                        .iter()
+                        .all(|coefficient| *coefficient == 0.0))
+            {
+                return Err("invalid_dsp: HPTF ear parameters".into());
+            }
+        }
+        Ok(())
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -82,6 +144,21 @@ pub struct Document {
     pub licenses: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monitor: Option<MonitorSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hptf: Option<Hptf>,
+}
+#[derive(Clone, Debug)]
+pub struct PreparedHptfEar {
+    pub coefficients: Vec<[f64; 5]>,
+    pub fir_coefficients: Vec<f64>,
+    /// Linear gain including polarity; the fixed shared preamp is applied separately.
+    pub gain: f64,
+    pub delay_samples: usize,
+}
+#[derive(Clone, Debug)]
+pub struct PreparedHptf {
+    pub left: PreparedHptfEar,
+    pub right: PreparedHptfEar,
 }
 #[derive(Clone, Debug)]
 pub struct Prepared {
@@ -92,6 +169,7 @@ pub struct Prepared {
     pub preamp_db: f64,
     pub maximum_response_db: f64,
     pub monitor: Option<MonitorSettings>,
+    pub hptf: Option<PreparedHptf>,
 }
 impl Prepared {
     pub fn identity() -> Arc<Self> {
@@ -103,10 +181,26 @@ impl Prepared {
             preamp_db: 0.0,
             maximum_response_db: 0.0,
             monitor: None,
+            hptf: None,
         })
     }
     pub fn response_db(&self, f: f64) -> f64 {
-        20.0 * (magnitude(&self.coefficients, f) * self.gain).log10()
+        self.response_db_for_ear(0, f)
+            .max(self.response_db_for_ear(1, f))
+    }
+    pub fn response_db_for_ear(&self, ear: usize, f: f64) -> f64 {
+        let shared = magnitude(&self.coefficients, f) * self.gain;
+        let response = match &self.hptf {
+            Some(hptf) => {
+                let ear = if ear == 0 { &hptf.left } else { &hptf.right };
+                shared
+                    * magnitude(&ear.coefficients, f)
+                    * fir_magnitude(&ear.fir_coefficients, f)
+                    * ear.gain.abs()
+            }
+            None => shared,
+        };
+        20.0 * response.max(f64::MIN_POSITIVE).log10()
     }
 }
 #[derive(Clone, Debug)]
@@ -120,11 +214,31 @@ impl Profile {
         json!({"id":self.prepared.file_sha256,"profileId":self.document.profile_id,
         "name":self.document.meta["name"],"meta":self.document.meta,"preampDb":self.prepared.preamp_db,
         "bands":self.document.bands,"sources":self.document.sources,"licenses":self.document.licenses,
-        "maximumResponseDb":self.prepared.maximum_response_db,"monitor":self.document.monitor,"ready":true})
+        "maximumResponseDb":self.prepared.maximum_response_db,"monitor":self.document.monitor,
+        "hptf":self.document.hptf,"ready":true})
     }
     pub fn inspect(&self) -> Value {
-        json!({"document":self.document,"summary":self.summary(),"response":(0..=160).map(|i| {
-        let f=20.0*1000_f64.powf(i as f64/160.0);[f,self.prepared.response_db(f)]}).collect::<Vec<_>>()})
+        let points = |ear: Option<usize>| {
+            (0..=160)
+                .map(|i| {
+                    let f = 20.0 * 1000_f64.powf(i as f64 / 160.0);
+                    [
+                        f,
+                        ear.map_or_else(
+                            || self.prepared.response_db(f),
+                            |ear| self.prepared.response_db_for_ear(ear, f),
+                        ),
+                    ]
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut inspection =
+            json!({"document":self.document,"summary":self.summary(),"response":points(None)});
+        if self.document.hptf.is_some() {
+            inspection["responseLeft"] = json!(points(Some(0)));
+            inspection["responseRight"] = json!(points(Some(1)));
+        }
+        inspection
     }
 }
 
@@ -174,7 +288,7 @@ impl<'de> Deserialize<'de> for Strict {
             ) -> std::result::Result<Strict, A::Error> {
                 let mut values = Vec::new();
                 while let Some(v) = a.next_element::<Strict>()? {
-                    if values.len() >= 128 {
+                    if values.len() >= MAX_JSON_ARRAY_ELEMENTS {
                         return Err(serde::de::Error::custom("array too large"));
                     }
                     values.push(v.0);
@@ -229,6 +343,7 @@ pub fn blank_document(name: &str) -> Result<Document> {
         meta: json!({"schema":"sdaheadphone.meta/1","name":name,"manufacturer":"","model":"","author":"Personal profile","creationKind":"manual","scope":"model","rendererSampleRate":48000,"stereoMode":"shared-coefficients","conditions":{"anc":"unspecified","vendorEq":"off","padsOrTips":"stock","connection":"unspecified","firmware":"unspecified"},"description":"User-authored fixed equalizer; no headphone measurement is claimed."}),
         preamp_db: None,
         monitor: None,
+        hptf: None,
         bands: vec![],
         sources: json!({"schema":"sdaheadphone.sources/1","entries":[{"id":"author","kind":"manual","title":"User-authored equalizer"}]}),
         licenses: json!({"schema":"sdaheadphone.licenses/1","entries":[{"sourceIds":["author"],"license":"CC0-1.0","attribution":"Personal profile","text":"The author dedicates this original configuration to the public domain under CC0 1.0. No third-party measurement data is included.","url":"https://creativecommons.org/publicdomain/zero/1.0/"}]}),
@@ -325,6 +440,9 @@ fn text<'a>(v: &'a Value, k: &str, max: usize, empty: bool) -> Result<&'a str> {
 fn metadata(d: &Document) -> Result<()> {
     if let Some(m) = &d.monitor {
         m.validate()?;
+    }
+    if let Some(h) = &d.hptf {
+        h.validate()?;
     }
     let m = &d.meta;
     if text(m, "schema", 64, false)? != "sdaheadphone.meta/1"
@@ -517,20 +635,165 @@ fn magnitude(sections: &[[f64; 5]], f: f64) -> f64 {
         .sqrt()
     })
 }
-fn maximum(sections: &[[f64; 5]], bands: &[Band]) -> Result<f64> {
+fn fir_magnitude(fir: &[f64], f: f64) -> f64 {
+    if fir.is_empty() {
+        return 1.0;
+    }
+    let w = std::f64::consts::TAU * f / f64::from(SAMPLE_RATE);
+    let (sin, cos) = w.sin_cos();
+    let (step_re, step_im) = (cos, -sin);
+    let (mut re, mut im) = (0.0_f64, 0.0_f64);
+    let (mut basis_re, mut basis_im) = (1.0_f64, 0.0_f64);
+    for &coefficient in fir {
+        re += coefficient * basis_re;
+        im += coefficient * basis_im;
+        let next_re = basis_re * step_re - basis_im * step_im;
+        basis_im = basis_re * step_im + basis_im * step_re;
+        basis_re = next_re;
+    }
+    re.hypot(im)
+}
+const HPTF_HEADROOM_FFT: usize = 65536;
+fn fir_magnitude_spectrum(fir: &[f64]) -> Vec<f64> {
+    debug_assert!(!fir.is_empty() && fir.len() <= HPTF_HEADROOM_FFT);
+    let n = HPTF_HEADROOM_FFT;
+    let mut re = vec![0.0_f64; n];
+    let mut im = vec![0.0_f64; n];
+    re[..fir.len()].copy_from_slice(fir);
+    let bits = n.trailing_zeros();
+    for i in 0..n {
+        let j = i.reverse_bits() >> (usize::BITS - bits);
+        if j > i {
+            re.swap(i, j);
+            im.swap(i, j);
+        }
+    }
+    let mut width = 2;
+    while width <= n {
+        let angle = -std::f64::consts::TAU / width as f64;
+        let (step_im, step_re) = angle.sin_cos();
+        let half = width / 2;
+        for start in (0..n).step_by(width) {
+            let (mut basis_re, mut basis_im) = (1.0_f64, 0.0_f64);
+            for offset in 0..half {
+                let left = start + offset;
+                let right = left + half;
+                let rotated_re = re[right] * basis_re - im[right] * basis_im;
+                let rotated_im = re[right] * basis_im + im[right] * basis_re;
+                let (left_re, left_im) = (re[left], im[left]);
+                re[left] = left_re + rotated_re;
+                im[left] = left_im + rotated_im;
+                re[right] = left_re - rotated_re;
+                im[right] = left_im - rotated_im;
+                let next_re = basis_re * step_re - basis_im * step_im;
+                basis_im = basis_re * step_im + basis_im * step_re;
+                basis_re = next_re;
+            }
+        }
+        width <<= 1;
+    }
+    (0..=n / 2).map(|k| re[k].hypot(im[k])).collect()
+}
+fn maximum(
+    sections: &[[f64; 5]],
+    bands: &[Band],
+    hptf: Option<(&Hptf, &PreparedHptf)>,
+) -> Result<f64> {
+    let left_spectrum = hptf.and_then(|(_, prepared)| {
+        (!prepared.left.fir_coefficients.is_empty())
+            .then(|| fir_magnitude_spectrum(&prepared.left.fir_coefficients))
+    });
+    let right_spectrum = hptf.and_then(|(_, prepared)| {
+        (!prepared.right.fir_coefficients.is_empty())
+            .then(|| fir_magnitude_spectrum(&prepared.right.fir_coefficients))
+    });
+    let has_fir = left_spectrum.is_some() || right_spectrum.is_some();
+    let fir_gain = |spectrum: &Option<Vec<f64>>, f: f64| {
+        spectrum.as_ref().map_or(1.0, |spectrum| {
+            let bin = (f * HPTF_HEADROOM_FFT as f64 / f64::from(SAMPLE_RATE))
+                .round()
+                .clamp(0.0, (spectrum.len() - 1) as f64) as usize;
+            spectrum[bin]
+        })
+    };
+    let linear_points = if has_fir { 32768 } else { 16384 };
+    let mut points = Vec::with_capacity(
+        linear_points
+            + 16385
+            + bands.len()
+            + hptf.map_or(0, |(raw, _)| raw.left.bands.len() + raw.right.bands.len()),
+    );
+    points.extend((0..=linear_points).map(|k| (k as f64 * 24000.0 / linear_points as f64, true)));
+    points.extend((0..=16384).map(|k| (20.0 * 1000_f64.powf(f64::from(k) / 16384.0), false)));
+    points.extend(bands.iter().map(|band| (band.frequency_hz, false)));
+    if let Some((raw, _)) = hptf {
+        points.extend(
+            raw.left
+                .bands
+                .iter()
+                .chain(&raw.right.bands)
+                .map(|band| (band.frequency_hz, false)),
+        );
+    }
     let mut maximum = 0.0_f64;
-    for f in (0..=16384)
-        .map(|k| f64::from(k) * 24000.0 / 16384.0)
-        .chain((0..=16384).map(|k| 20.0 * 1000_f64.powf(f64::from(k) / 16384.0)))
-        .chain(bands.iter().map(|b| b.frequency_hz))
-    {
-        let gain = magnitude(sections, f);
-        if !gain.is_finite() || gain <= 0.0 {
+    for (f, use_fft) in points {
+        let shared = magnitude(sections, f);
+        let gain = match hptf {
+            Some((_, prepared)) => [
+                shared
+                    * magnitude(&prepared.left.coefficients, f)
+                    * if use_fft {
+                        fir_gain(&left_spectrum, f)
+                    } else {
+                        fir_magnitude(&prepared.left.fir_coefficients, f)
+                    }
+                    * prepared.left.gain.abs(),
+                shared
+                    * magnitude(&prepared.right.coefficients, f)
+                    * if use_fft {
+                        fir_gain(&right_spectrum, f)
+                    } else {
+                        fir_magnitude(&prepared.right.fir_coefficients, f)
+                    }
+                    * prepared.right.gain.abs(),
+            ]
+            .into_iter()
+            .fold(0.0_f64, f64::max),
+            None => shared,
+        };
+        if !gain.is_finite() || (!has_fir && gain <= 0.0) {
             return Err("invalid_dsp: response".into());
         }
         maximum = maximum.max(gain);
     }
+    if !maximum.is_finite() || maximum <= 0.0 {
+        return Err("invalid_dsp: response".into());
+    }
     Ok(20.0 * maximum.log10())
+}
+fn prepare_hptf(hptf: &Hptf) -> Result<PreparedHptf> {
+    hptf.validate()?;
+    let ear = |ear: &HptfEar| -> Result<PreparedHptfEar> {
+        let coefficients = ear
+            .bands
+            .iter()
+            .map(coefficients)
+            .collect::<Result<Vec<_>>>()?;
+        let gain = 10_f64.powf(ear.gain_db / 20.0) * if ear.inverted { -1.0 } else { 1.0 };
+        if !gain.is_finite() || gain == 0.0 {
+            return Err("invalid_dsp: HPTF gain".into());
+        }
+        Ok(PreparedHptfEar {
+            coefficients,
+            fir_coefficients: ear.fir_coefficients.clone(),
+            gain,
+            delay_samples: ear.delay_samples as usize,
+        })
+    };
+    Ok(PreparedHptf {
+        left: ear(&hptf.left)?,
+        right: ear(&hptf.right)?,
+    })
 }
 fn prepare(d: &Document, hash: String) -> Result<Prepared> {
     if d.bands.len() > 32 {
@@ -541,7 +804,8 @@ fn prepare(d: &Document, hash: String) -> Result<Prepared> {
         .iter()
         .map(coefficients)
         .collect::<Result<Vec<_>>>()?;
-    let peak = maximum(&coeff, &d.bands)?;
+    let hptf = d.hptf.as_ref().map(prepare_hptf).transpose()?;
+    let peak = maximum(&coeff, &d.bands, d.hptf.as_ref().zip(hptf.as_ref()))?;
     let preamp = d.preamp_db.unwrap_or_else(|| (-peak - 0.5).min(0.0));
     if !preamp.is_finite() || !(-30.0..=0.0).contains(&preamp) {
         return Err("invalid_dsp: preamp must be -30..0 dB".into());
@@ -560,6 +824,7 @@ fn prepare(d: &Document, hash: String) -> Result<Prepared> {
         preamp_db: preamp,
         maximum_response_db: peak + preamp,
         monitor: d.monitor.clone(),
+        hptf,
     })
 }
 fn align(n: usize) -> usize {
@@ -584,6 +849,65 @@ fn u64_at(b: &[u8], n: usize) -> u64 {
 fn f64_at(b: &[u8], n: usize) -> f64 {
     f64::from_le_bytes(b[n..n + 8].try_into().unwrap())
 }
+fn push_band(out: &mut Vec<u8>, band: &Band) {
+    out.extend(
+        (match band.kind {
+            Kind::Peaking => 0_u16,
+            Kind::LowShelf => 1,
+            Kind::HighShelf => 2,
+        })
+        .to_le_bytes(),
+    );
+    out.extend([0_u8; 6]);
+    out.extend(band.frequency_hz.to_le_bytes());
+    out.extend(band.q.to_le_bytes());
+    out.extend(band.gain_db.to_le_bytes());
+}
+fn encode_hptf(hptf: &Hptf) -> Vec<u8> {
+    let has_fir = hptf.has_fir();
+    let header_bytes = if has_fir { 48 } else { 40 };
+    let mut bytes = Vec::with_capacity(
+        header_bytes
+            + 32 * (hptf.left.bands.len() + hptf.right.bands.len())
+            + 8 * (hptf.left.fir_coefficients.len() + hptf.right.fir_coefficients.len()),
+    );
+    bytes.extend(
+        if has_fir {
+            HPTF_ALGORITHM_FIR
+        } else {
+            HPTF_ALGORITHM
+        }
+        .to_le_bytes(),
+    );
+    bytes.extend(0_u16.to_le_bytes());
+    bytes.extend((hptf.left.bands.len() as u32).to_le_bytes());
+    bytes.extend((hptf.right.bands.len() as u32).to_le_bytes());
+    bytes.extend(hptf.left.delay_samples.to_le_bytes());
+    bytes.extend(hptf.right.delay_samples.to_le_bytes());
+    bytes.extend(
+        (u32::from(hptf.left.inverted) | (u32::from(hptf.right.inverted) << 1)).to_le_bytes(),
+    );
+    bytes.extend(hptf.left.gain_db.to_le_bytes());
+    bytes.extend(hptf.right.gain_db.to_le_bytes());
+    if has_fir {
+        bytes.extend((hptf.left.fir_coefficients.len() as u32).to_le_bytes());
+        bytes.extend((hptf.right.fir_coefficients.len() as u32).to_le_bytes());
+    }
+    for band in hptf.left.bands.iter().chain(&hptf.right.bands) {
+        push_band(&mut bytes, band);
+    }
+    if has_fir {
+        for coefficient in hptf
+            .left
+            .fir_coefficients
+            .iter()
+            .chain(&hptf.right.fir_coefficients)
+        {
+            bytes.extend(coefficient.to_le_bytes());
+        }
+    }
+    bytes
+}
 
 pub fn encode(d: &Document) -> Result<Vec<u8>> {
     metadata(d)?;
@@ -595,18 +919,7 @@ pub fn encode(d: &Document) -> Result<Vec<u8>> {
     peq.extend((d.bands.len() as u32).to_le_bytes());
     peq.extend(prepared.preamp_db.to_le_bytes());
     for b in &d.bands {
-        peq.extend(
-            (match b.kind {
-                Kind::Peaking => 0_u16,
-                Kind::LowShelf => 1,
-                Kind::HighShelf => 2,
-            })
-            .to_le_bytes(),
-        );
-        peq.extend([0_u8; 6]);
-        peq.extend(b.frequency_hz.to_le_bytes());
-        peq.extend(b.q.to_le_bytes());
-        peq.extend(b.gain_db.to_le_bytes());
+        push_band(&mut peq, b);
     }
     let mut chunks = vec![
         (*b"META", serde_json::to_vec(&d.meta).unwrap()),
@@ -617,10 +930,22 @@ pub fn encode(d: &Document) -> Result<Vec<u8>> {
     if let Some(m) = &d.monitor {
         chunks.push((*b"MONI", serde_json::to_vec(m).map_err(|e| e.to_string())?));
     }
+    if let Some(h) = &d.hptf {
+        chunks.push((*b"HPTF", encode_hptf(h)));
+    }
     let mut bytes = vec![0_u8; 96 + chunks.len() * 32];
     bytes[..8].copy_from_slice(MAGIC);
     bytes[8..10].copy_from_slice(&1_u16.to_le_bytes());
-    bytes[10..12].copy_from_slice(&(if d.monitor.is_some() { 1_u16 } else { 0 }).to_le_bytes());
+    let minor = if d.hptf.as_ref().is_some_and(Hptf::has_fir) {
+        3_u16
+    } else if d.hptf.is_some() {
+        2_u16
+    } else if d.monitor.is_some() {
+        1_u16
+    } else {
+        0_u16
+    };
+    bytes[10..12].copy_from_slice(&minor.to_le_bytes());
     bytes[12..16].copy_from_slice(&96_u32.to_le_bytes());
     bytes[24..32].copy_from_slice(&96_u64.to_le_bytes());
     bytes[32..36].copy_from_slice(&(chunks.len() as u32).to_le_bytes());
@@ -646,6 +971,112 @@ pub fn encode(d: &Document) -> Result<Vec<u8>> {
     decode(&bytes)?;
     Ok(bytes)
 }
+fn decode_band(bytes: &[u8], at: usize) -> Result<Band> {
+    let kind = match u16_at(bytes, at) {
+        0 => Kind::Peaking,
+        1 => Kind::LowShelf,
+        2 => Kind::HighShelf,
+        _ => return Err("unsupported_version: filter kind".into()),
+    };
+    if u16_at(bytes, at + 2) != 0 || u32_at(bytes, at + 4) != 0 {
+        return Err("invalid_dsp: reserved band fields".into());
+    }
+    Ok(Band {
+        kind,
+        frequency_hz: f64_at(bytes, at + 8),
+        q: f64_at(bytes, at + 16),
+        gain_db: f64_at(bytes, at + 24),
+    })
+}
+fn decode_hptf(bytes: &[u8], minor: u16) -> Result<Hptf> {
+    let (header_bytes, expected_algorithm) = match minor {
+        2 => (40, HPTF_ALGORITHM),
+        3 => (48, HPTF_ALGORITHM_FIR),
+        _ => return Err("unsupported_version: HPTF".into()),
+    };
+    if bytes.len() < header_bytes || u16_at(bytes, 0) != expected_algorithm || u16_at(bytes, 2) != 0
+    {
+        return Err("unsupported_version: HPTF".into());
+    }
+    let left_count = u32_at(bytes, 4) as usize;
+    let right_count = u32_at(bytes, 8) as usize;
+    let (left_fir_count, right_fir_count) = if minor == 3 {
+        (u32_at(bytes, 40) as usize, u32_at(bytes, 44) as usize)
+    } else {
+        (0, 0)
+    };
+    if left_count > MAX_HPTF_BANDS_PER_EAR
+        || right_count > MAX_HPTF_BANDS_PER_EAR
+        || left_fir_count > MAX_HPTF_FIR_TAPS_PER_EAR
+        || right_fir_count > MAX_HPTF_FIR_TAPS_PER_EAR
+        || bytes.len()
+            != header_bytes
+                + 32 * (left_count + right_count)
+                + 8 * (left_fir_count + right_fir_count)
+    {
+        return Err("invalid_bounds: HPTF payload".into());
+    }
+    if minor == 3 && left_fir_count + right_fir_count == 0 {
+        return Err("invalid_dsp: HPTF FIR required".into());
+    }
+    let left_delay = u32_at(bytes, 12);
+    let right_delay = u32_at(bytes, 16);
+    let flags = u32_at(bytes, 20);
+    let left_gain = f64_at(bytes, 24);
+    let right_gain = f64_at(bytes, 32);
+    if left_delay > MAX_HPTF_DELAY_SAMPLES
+        || right_delay > MAX_HPTF_DELAY_SAMPLES
+        || flags & !3 != 0
+        || !left_gain.is_finite()
+        || !right_gain.is_finite()
+        || !(-24.0..=12.0).contains(&left_gain)
+        || !(-24.0..=12.0).contains(&right_gain)
+    {
+        return Err("invalid_dsp: HPTF header".into());
+    }
+    let mut at = header_bytes;
+    let (left_bands, right_bands) = {
+        let mut read_bands = |count: usize| -> Result<Vec<Band>> {
+            let mut values = Vec::with_capacity(count);
+            for _ in 0..count {
+                values.push(decode_band(bytes, at)?);
+                at += 32;
+            }
+            Ok(values)
+        };
+        (read_bands(left_count)?, read_bands(right_count)?)
+    };
+    let (left_fir, right_fir) = {
+        let mut read_fir = |count: usize| -> Vec<f64> {
+            let mut values = Vec::with_capacity(count);
+            for _ in 0..count {
+                values.push(f64_at(bytes, at));
+                at += 8;
+            }
+            values
+        };
+        (read_fir(left_fir_count), read_fir(right_fir_count))
+    };
+    let hptf = Hptf {
+        left: HptfEar {
+            bands: left_bands,
+            gain_db: left_gain,
+            delay_samples: left_delay,
+            inverted: flags & 1 != 0,
+            fir_coefficients: left_fir,
+        },
+        right: HptfEar {
+            bands: right_bands,
+            gain_db: right_gain,
+            delay_samples: right_delay,
+            inverted: flags & 2 != 0,
+            fir_coefficients: right_fir,
+        },
+    };
+    hptf.validate()?;
+    Ok(hptf)
+}
+
 pub fn decode(bytes: &[u8]) -> Result<Profile> {
     if bytes.len() < 96 || bytes.len() > MAX_BYTES {
         return Err("invalid_bounds: file size".into());
@@ -654,7 +1085,7 @@ pub fn decode(bytes: &[u8]) -> Result<Profile> {
         return Err("invalid_magic".into());
     }
     let minor = u16_at(bytes, 10);
-    if u16_at(bytes, 8) != 1 || minor > 1 {
+    if u16_at(bytes, 8) != 1 || minor > 3 {
         return Err("unsupported_version".into());
     }
     if u32_at(bytes, 12) != 96
@@ -678,7 +1109,8 @@ pub fn decode(bytes: &[u8]) -> Result<Profile> {
     let mut parts = Vec::new();
     let mut seen = HashSet::new();
     let mut previous = None;
-    let mut monitor = None;
+    let mut monitor_range = None;
+    let mut hptf_range = None;
     for i in 0..count {
         let at = 96 + i * 32;
         let kind: &[u8] = &bytes[at..at + 4];
@@ -710,18 +1142,26 @@ pub fn decode(bytes: &[u8]) -> Result<Profile> {
             if kind != known[i] || flags != 1 {
                 return Err("unsupported_chunk: required block order".into());
             }
-        } else if i == 4 && kind == b"MONI" && minor == 1 {
-            if flags != 1 || length > 16384 {
+            parts.push((&bytes[offset as usize..end], elements));
+        } else if kind == b"MONI" {
+            if minor == 0 || flags != 1 || length > 16384 || hptf_range.is_some() {
                 return Err("invalid_bounds: required MONI".into());
             }
-            monitor = Some(
-                serde_json::from_value::<MonitorSettings>(strict_json(
-                    &bytes[offset as usize..end],
-                )?)
-                .map_err(|e| format!("invalid_monitor: {e}"))?,
-            );
+            if minor == 1 && i != 4 {
+                return Err("unsupported_chunk: required block order".into());
+            }
+            monitor_range = Some((offset as usize, end));
+        } else if kind == b"HPTF" {
+            if !(2..=3).contains(&minor)
+                || flags != 1
+                || length > MAX_HPTF_BYTES as u64
+                || hptf_range.is_some()
+            {
+                return Err("invalid_bounds: required HPTF".into());
+            }
+            hptf_range = Some((offset as usize, end));
         } else {
-            if flags == 1 || kind == b"MONI" {
+            if flags == 1 || (minor >= 2 && hptf_range.is_none()) {
                 return Err("unsupported_chunk".into());
             }
             if previous.is_some_and(|p: &[u8]| p >= kind) {
@@ -732,13 +1172,17 @@ pub fn decode(bytes: &[u8]) -> Result<Profile> {
         if kind != b"PEQP" && elements != 0 {
             return Err("invalid_bounds: elementCount".into());
         }
-        if i < 4 {
-            parts.push((&bytes[offset as usize..end], elements));
-        }
         expected = next;
     }
-    if (minor == 1) != monitor.is_some() {
-        return Err("invalid_bounds: missing MONI".into());
+    match minor {
+        0 if monitor_range.is_some() || hptf_range.is_some() => {
+            return Err("invalid_bounds: v1.0 blocks".into())
+        }
+        1 if monitor_range.is_none() || hptf_range.is_some() => {
+            return Err("invalid_bounds: missing MONI".into())
+        }
+        2 | 3 if hptf_range.is_none() => return Err("invalid_bounds: missing HPTF".into()),
+        _ => {}
     }
     if expected != bytes.len() {
         return Err("invalid_bounds: trailing bytes".into());
@@ -756,23 +1200,17 @@ pub fn decode(bytes: &[u8]) -> Result<Profile> {
     }
     let mut bands = Vec::with_capacity(count);
     for i in 0..count {
-        let at = 16 + i * 32;
-        let kind = match u16_at(peq, at) {
-            0 => Kind::Peaking,
-            1 => Kind::LowShelf,
-            2 => Kind::HighShelf,
-            _ => return Err("unsupported_version: filter kind".into()),
-        };
-        if u16_at(peq, at + 2) != 0 || u32_at(peq, at + 4) != 0 {
-            return Err("invalid_dsp: reserved band fields".into());
-        }
-        bands.push(Band {
-            kind,
-            frequency_hz: f64_at(peq, at + 8),
-            q: f64_at(peq, at + 16),
-            gain_db: f64_at(peq, at + 24),
-        });
+        bands.push(decode_band(peq, 16 + i * 32)?);
     }
+    let monitor = monitor_range
+        .map(|(start, end)| {
+            serde_json::from_value::<MonitorSettings>(strict_json(&bytes[start..end])?)
+                .map_err(|e| format!("invalid_monitor: {e}"))
+        })
+        .transpose()?;
+    let hptf = hptf_range
+        .map(|(start, end)| decode_hptf(&bytes[start..end], minor))
+        .transpose()?;
     let document = Document {
         profile_id,
         meta: strict_json(parts[0].0)?,
@@ -781,6 +1219,7 @@ pub fn decode(bytes: &[u8]) -> Result<Profile> {
         sources: strict_json(parts[2].0)?,
         licenses: strict_json(parts[3].0)?,
         monitor,
+        hptf,
     };
     metadata(&document)?;
     let prepared = Arc::new(prepare(&document, sha256(bytes))?);
@@ -810,6 +1249,7 @@ mod tests {
     pub fn fixture() -> Document {
         Document {
             monitor: None,
+            hptf: None,
             profile_id: "12272f9e-a3f2-4f64-905b-24d9062b9f6f".into(),
             meta: json!({"schema":"sdaheadphone.meta/1","name":"Test headphones","manufacturer":"","model":"","author":"Test","creationKind":"manual","scope":"model","rendererSampleRate":48000,"stereoMode":"shared-coefficients","conditions":{"anc":"unspecified","vendorEq":"off","padsOrTips":"stock","connection":"unspecified","firmware":"unspecified"},"description":""}),
             preamp_db: Some(0.0),
@@ -817,6 +1257,294 @@ mod tests {
             sources: json!({"schema":"sdaheadphone.sources/1","entries":[{"id":"author","kind":"manual","title":"Original configuration"}]}),
             licenses: json!({"schema":"sdaheadphone.licenses/1","entries":[{"sourceIds":["author"],"license":"CC0-1.0","attribution":"Test","text":"Original test data, CC0-1.0."}]}),
         }
+    }
+    fn per_ear_hptf() -> Hptf {
+        Hptf {
+            left: HptfEar {
+                bands: vec![Band {
+                    kind: Kind::Peaking,
+                    frequency_hz: 1000.0,
+                    q: 1.0,
+                    gain_db: 6.0,
+                }],
+                gain_db: -3.0,
+                delay_samples: 5,
+                inverted: false,
+                fir_coefficients: Vec::new(),
+            },
+            right: HptfEar {
+                bands: vec![Band {
+                    kind: Kind::HighShelf,
+                    frequency_hz: 5000.0,
+                    q: 0.7,
+                    gain_db: -4.0,
+                }],
+                gain_db: 2.0,
+                delay_samples: 11,
+                inverted: true,
+                fir_coefficients: Vec::new(),
+            },
+        }
+    }
+    fn chunk_range(bytes: &[u8], wanted: &[u8; 4]) -> (usize, usize) {
+        let count = u32_at(bytes, 32) as usize;
+        for i in 0..count {
+            let at = 96 + i * 32;
+            if &bytes[at..at + 4] == wanted {
+                let start = u64_at(bytes, at + 8) as usize;
+                let length = u64_at(bytes, at + 16) as usize;
+                return (start, start + length);
+            }
+        }
+        panic!("missing chunk");
+    }
+    fn resign(bytes: &mut [u8]) {
+        let hash = digest(bytes);
+        bytes[56..88].copy_from_slice(&hash);
+    }
+    #[test]
+    fn per_ear_hptf_round_trips_with_independent_phase_delay_gain_and_response() {
+        let mut document = fixture();
+        let hptf = per_ear_hptf();
+        document.hptf = Some(hptf.clone());
+        document.preamp_db = None;
+        let parsed = document_from_json(&serde_json::to_vec(&document).unwrap()).unwrap();
+        assert_eq!(parsed.hptf, document.hptf);
+        let bytes = encode(&document).unwrap();
+        assert_eq!(u16_at(&bytes, 10), 2);
+        let (start, end) = chunk_range(&bytes, b"HPTF");
+        assert_eq!(end - start, 40 + 2 * 32);
+        assert_eq!(u16_at(&bytes, start), HPTF_ALGORITHM);
+        assert_eq!(u32_at(&bytes, start + 4), 1);
+        assert_eq!(u32_at(&bytes, start + 8), 1);
+        assert_eq!(u32_at(&bytes, start + 12), 5);
+        assert_eq!(u32_at(&bytes, start + 16), 11);
+        assert_eq!(u32_at(&bytes, start + 20), 2);
+        assert_eq!(f64_at(&bytes, start + 24), -3.0);
+        assert_eq!(f64_at(&bytes, start + 32), 2.0);
+        let profile = decode(&bytes).unwrap();
+        assert_eq!(profile.document.hptf, Some(hptf.clone()));
+        assert!(!profile.summary()["hptf"]
+            .as_object()
+            .unwrap()
+            .contains_key("firCoefficients"));
+        assert_eq!(encode(&profile.document).unwrap(), bytes);
+        let prepared = &profile.prepared;
+        assert!(prepared.preamp_db <= 0.0 && prepared.preamp_db >= -30.0);
+        assert!(prepared.maximum_response_db <= -0.499);
+        let prepared_hptf = prepared.hptf.as_ref().unwrap();
+        assert_eq!(prepared_hptf.left.coefficients.len(), 1);
+        assert_eq!(prepared_hptf.right.coefficients.len(), 1);
+        assert_eq!(prepared_hptf.left.delay_samples, 5);
+        assert_eq!(prepared_hptf.right.delay_samples, 11);
+        assert!(prepared_hptf.left.gain > 0.0 && prepared_hptf.right.gain < 0.0);
+        assert!(
+            (prepared.response_db_for_ear(0, 1000.0) - prepared.response_db_for_ear(1, 1000.0))
+                .abs()
+                > 1.0
+        );
+        assert_eq!(profile.summary()["hptf"], json!(hptf));
+        let inspection = profile.inspect();
+        assert!(inspection.get("responseLeft").is_some());
+        assert!(inspection.get("responseRight").is_some());
+    }
+    #[test]
+    fn fir_spectrum_matches_exact_response_and_supports_null_bins() {
+        let fir = [0.125, -0.25, 0.5, 0.75, -0.125, 0.0625];
+        let spectrum = fir_magnitude_spectrum(&fir);
+        for bin in [0, 1, 17, 1024, 16384, 32768] {
+            let f = bin as f64 * f64::from(SAMPLE_RATE) / HPTF_HEADROOM_FFT as f64;
+            let exact = fir_magnitude(&fir, f);
+            assert!(
+                (spectrum[bin] - exact).abs() <= exact.abs().max(1.0) * 1e-9,
+                "bin {bin}: {} vs {exact}",
+                spectrum[bin]
+            );
+        }
+        let dc_null = fir_magnitude_spectrum(&[1.0, -1.0]);
+        assert!(dc_null[0] < 1e-12);
+        assert!((dc_null[32768] - 2.0).abs() < 1e-12);
+    }
+    #[test]
+    fn per_ear_fir_round_trips_in_v1_3_with_fractional_delay_and_arbitrary_phase() {
+        let mut document = fixture();
+        let mut hptf = per_ear_hptf();
+        hptf.left.fir_coefficients = vec![0.0, 0.25, 0.75, 0.0];
+        hptf.right.fir_coefficients = vec![0.5, -0.5];
+        document.hptf = Some(hptf.clone());
+        document.preamp_db = None;
+        let bytes = encode(&document).unwrap();
+        assert_eq!(u16_at(&bytes, 10), 3);
+        let (start, end) = chunk_range(&bytes, b"HPTF");
+        assert_eq!(end - start, 48 + 2 * 32 + (4 + 2) * 8);
+        assert_eq!(u16_at(&bytes, start), HPTF_ALGORITHM_FIR);
+        assert_eq!(u32_at(&bytes, start + 40), 4);
+        assert_eq!(u32_at(&bytes, start + 44), 2);
+        assert_eq!(f64_at(&bytes, start + 48 + 64), 0.0);
+        assert_eq!(f64_at(&bytes, start + 48 + 64 + 8), 0.25);
+        assert_eq!(f64_at(&bytes, start + 48 + 64 + 32), 0.5);
+        let profile = decode(&bytes).unwrap();
+        assert_eq!(profile.document.hptf, Some(hptf.clone()));
+        assert_eq!(encode(&profile.document).unwrap(), bytes);
+        assert_eq!(profile.summary()["hptf"], json!(hptf));
+        let prepared = &profile.prepared;
+        let prepared_hptf = prepared.hptf.as_ref().unwrap();
+        assert_eq!(
+            prepared_hptf.left.fir_coefficients,
+            hptf.left.fir_coefficients
+        );
+        assert_eq!(
+            prepared_hptf.right.fir_coefficients,
+            hptf.right.fir_coefficients
+        );
+        assert!(prepared.preamp_db <= 0.0 && prepared.maximum_response_db <= -0.499);
+        assert!(prepared.response_db_for_ear(0, 24000.0).is_finite());
+        assert!(prepared.response_db_for_ear(1, 24000.0).is_finite());
+        let inspection = profile.inspect();
+        assert!(inspection["responseLeft"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|point| point[1].as_f64().is_some_and(f64::is_finite)));
+    }
+    #[test]
+    fn fir_headroom_handles_exact_null_bins_and_shared_preamp() {
+        let mut document = fixture();
+        document.preamp_db = None;
+        document.hptf = Some(Hptf {
+            left: HptfEar {
+                fir_coefficients: vec![1.0, -1.0],
+                ..Default::default()
+            },
+            right: HptfEar {
+                fir_coefficients: vec![1.0, 1.0],
+                ..Default::default()
+            },
+        });
+        let profile = decode(&encode(&document).unwrap()).unwrap();
+        let prepared = &profile.prepared;
+        let expected_preamp = -20.0 * 2.0_f64.log10() - 0.5;
+        assert!((prepared.preamp_db - expected_preamp).abs() < 1e-9);
+        assert!(prepared.maximum_response_db <= -0.499);
+        assert!(prepared.response_db_for_ear(0, 0.0).is_finite());
+        assert!(prepared.response_db_for_ear(1, 24000.0).is_finite());
+        document.preamp_db = Some(0.0);
+        assert!(encode(&document).unwrap_err().contains("headroom_exceeded"));
+    }
+    #[test]
+    fn hptf_and_monitor_coexist_in_v1_2_with_required_block_order() {
+        let mut document = fixture();
+        document.monitor = Some(MonitorSettings::default());
+        document.hptf = Some(per_ear_hptf());
+        document.preamp_db = None;
+        let bytes = encode(&document).unwrap();
+        assert_eq!(u16_at(&bytes, 10), 2);
+        assert_eq!(u32_at(&bytes, 32), 6);
+        assert_eq!(&bytes[96 + 4 * 32..96 + 4 * 32 + 4], b"MONI");
+        assert_eq!(&bytes[96 + 5 * 32..96 + 5 * 32 + 4], b"HPTF");
+        let profile = decode(&bytes).unwrap();
+        assert_eq!(profile.document.monitor, document.monitor);
+        assert_eq!(profile.document.hptf, document.hptf);
+    }
+    #[test]
+    fn hptf_rejects_invalid_dsp_metadata_layout_and_digests() {
+        let mut document = fixture();
+        document.hptf = Some(per_ear_hptf());
+        document.preamp_db = None;
+        let bytes = encode(&document).unwrap();
+        let (start, end) = chunk_range(&bytes, b"HPTF");
+        let mut corrupt = bytes.clone();
+        corrupt[start + 20] ^= 1;
+        assert_eq!(decode(&corrupt).unwrap_err(), "digest_mismatch");
+
+        let mut bad_delay = bytes.clone();
+        bad_delay[start + 12..start + 16]
+            .copy_from_slice(&(MAX_HPTF_DELAY_SAMPLES + 1).to_le_bytes());
+        resign(&mut bad_delay);
+        assert!(decode(&bad_delay).unwrap_err().contains("HPTF"));
+
+        let mut bad_band = bytes.clone();
+        bad_band[start + 40 + 8..start + 40 + 16].copy_from_slice(&f64::NAN.to_le_bytes());
+        resign(&mut bad_band);
+        assert!(decode(&bad_band).unwrap_err().contains("invalid_dsp"));
+        assert_eq!(end - start, 40 + 2 * 32);
+
+        let mut no_hptf = fixture();
+        let mut legacy = encode(&no_hptf).unwrap();
+        legacy[10..12].copy_from_slice(&2_u16.to_le_bytes());
+        resign(&mut legacy);
+        assert!(decode(&legacy).unwrap_err().contains("missing HPTF"));
+
+        no_hptf.hptf = Some(per_ear_hptf());
+        no_hptf.preamp_db = Some(0.0);
+        assert!(encode(&no_hptf).unwrap_err().contains("headroom_exceeded"));
+        no_hptf.preamp_db = None;
+        no_hptf.hptf.as_mut().unwrap().left.delay_samples = MAX_HPTF_DELAY_SAMPLES + 1;
+        assert!(encode(&no_hptf).unwrap_err().contains("HPTF"));
+        no_hptf.hptf = Some(per_ear_hptf());
+        no_hptf.hptf.as_mut().unwrap().right.gain_db = f64::NAN;
+        assert!(encode(&no_hptf).is_err());
+        no_hptf.hptf = Some(per_ear_hptf());
+        no_hptf.hptf.as_mut().unwrap().left.fir_coefficients =
+            vec![0.0; MAX_HPTF_FIR_TAPS_PER_EAR + 1];
+        assert!(encode(&no_hptf).is_err());
+        no_hptf.hptf = Some(per_ear_hptf());
+        no_hptf.hptf.as_mut().unwrap().left.fir_coefficients = vec![0.0; 4];
+        assert!(encode(&no_hptf).is_err());
+        no_hptf.hptf = Some(per_ear_hptf());
+        no_hptf.hptf.as_mut().unwrap().left.fir_coefficients =
+            vec![MAX_HPTF_FIR_COEFFICIENT_ABS + 1.0];
+        assert!(encode(&no_hptf).is_err());
+        no_hptf.hptf = Some(per_ear_hptf());
+        no_hptf.hptf.as_mut().unwrap().left.fir_coefficients = vec![f64::INFINITY];
+        assert!(encode(&no_hptf).is_err());
+
+        let mut fir_document = fixture();
+        let mut fir_hptf = per_ear_hptf();
+        fir_hptf.left.fir_coefficients = vec![0.5, 0.5];
+        fir_document.hptf = Some(fir_hptf);
+        fir_document.preamp_db = None;
+        let fir_bytes = encode(&fir_document).unwrap();
+        let (fir_start, _) = chunk_range(&fir_bytes, b"HPTF");
+        let mut old_reader = fir_bytes.clone();
+        old_reader[10..12].copy_from_slice(&2_u16.to_le_bytes());
+        resign(&mut old_reader);
+        assert_eq!(
+            decode(&old_reader).unwrap_err(),
+            "unsupported_version: HPTF"
+        );
+        let mut wrong_algorithm = fir_bytes.clone();
+        wrong_algorithm[fir_start..fir_start + 2].copy_from_slice(&HPTF_ALGORITHM.to_le_bytes());
+        resign(&mut wrong_algorithm);
+        assert_eq!(
+            decode(&wrong_algorithm).unwrap_err(),
+            "unsupported_version: HPTF"
+        );
+
+        let mut value = serde_json::to_value(fixture()).unwrap();
+        value["hptf"] = json!({"left":{"unknown":true},"right":{}});
+        assert!(document_from_json(&serde_json::to_vec(&value).unwrap()).is_err());
+    }
+    #[test]
+    fn hptf_accepts_the_maximum_fir_length() {
+        let mut document = fixture();
+        let mut coefficients = vec![0.0; MAX_HPTF_FIR_TAPS_PER_EAR];
+        coefficients[0] = 1.0;
+        document.hptf = Some(Hptf {
+            left: HptfEar {
+                fir_coefficients: coefficients,
+                ..Default::default()
+            },
+            right: Default::default(),
+        });
+        document.preamp_db = None;
+        let parsed = document_from_json(&serde_json::to_vec(&document).unwrap()).unwrap();
+        assert_eq!(parsed.hptf, document.hptf);
+        let bytes = encode(&document).unwrap();
+        let (start, end) = chunk_range(&bytes, b"HPTF");
+        assert_eq!(end - start, 48 + MAX_HPTF_FIR_TAPS_PER_EAR * 8);
+        assert_eq!(u16_at(&bytes, 10), 3);
+        assert_eq!(decode(&bytes).unwrap().document.hptf, document.hptf);
     }
     #[test]
     fn monitor_extension_is_required_validated_and_preserves_legacy_files() {
@@ -854,6 +1582,14 @@ mod tests {
         d.monitor = Some(m);
         assert!(encode(&d).is_err());
         assert_eq!(decode(&legacy).unwrap().prepared.monitor, None);
+    }
+    #[test]
+    fn checked_in_xm5_profile_reencodes_byte_identically() {
+        let bytes = include_bytes!(
+            "../../../apps/native-renderer/assets/sony-wh1000xm5/profile.sdaheadphone"
+        );
+        let profile = decode(bytes).unwrap();
+        assert_eq!(encode(&profile.document).unwrap(), bytes);
     }
     #[test]
     fn deterministic_round_trip_and_identity_vector() {

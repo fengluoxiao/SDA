@@ -672,14 +672,14 @@ pub(crate) fn equivalent_route(current: &Route, next: &Route) -> bool {
 #[derive(Clone, Copy)]
 pub struct Frame {
     pub input: f32,
-    pub near: [f32; 2],
+    pub near: crate::near_field::Target,
     pub output: [f32; 2],
 }
 impl Default for Frame {
     fn default() -> Self {
         Self {
             input: 0.0,
-            near: [1.0; 2],
+            near: crate::near_field::Target::identity(),
             output: [0.0; 2],
         }
     }
@@ -862,12 +862,13 @@ impl ContinuousSource {
                     &self.perf_id,
                     (set.directional_filter_len() * 2) as u64,
                 );
-                let (left, right) =
-                    set.directional_dry_compact(direction, layout, gains, amounts)?;
-                if self.route.is_none() {
-                    let filter = self.convolver.prepare_pair(&left, &right);
-                    self.convolver.set_prepared_filter(filter);
-                } else {
+                let prepared = set.directional_prepared_taps(
+                    direction,
+                    layout,
+                    gains,
+                    amounts,
+                )?;
+                if self.route.is_some() {
                     // Two valid HRTFs can have opposing narrow-band phase.
                     // Keep the click-free handoff short so motion does not
                     // dwell in their destructive output sum for a full block.
@@ -876,11 +877,25 @@ impl ContinuousSource {
                     let transition_samples=std::env::var("SDA_DIAGNOSTIC_TRANSITION_SAMPLES")
                         .ok().map(|value| {let n=value.parse::<usize>().expect("invalid diagnostic transition");assert!((1..=256).contains(&n));n})
                         .unwrap_or(transition_samples);
-                    self.convolver.transition_to_pair(
-                        &left,
-                        &right,
-                        transition_samples,
-                    );
+                    if let Some(filter) = prepared {
+                        self.convolver
+                            .transition_to_packed_time(filter, transition_samples);
+                    } else {
+                        let (left, right) =
+                            set.directional_dry_compact(direction, layout, gains, amounts)?;
+                        self.convolver.transition_to_pair(
+                            &left,
+                            &right,
+                            transition_samples,
+                        );
+                    }
+                } else if let Some(filter) = prepared {
+                    self.convolver.set_packed_time(filter);
+                } else {
+                    let (left, right) =
+                        set.directional_dry_compact(direction, layout, gains, amounts)?;
+                    let filter = self.convolver.prepare_pair(&left, &right);
+                    self.convolver.set_prepared_filter(filter);
                 }
                 self.route = Some((direction, layout, gains, amounts));
                 self.route_age_blocks = 0;
@@ -902,7 +917,7 @@ impl ContinuousSource {
             let shaded = self.occlusion.process(output, occlusion_targets);
             frame.output = shaded;
             frame.input = 0.0;
-            frame.near = [1.0; 2];
+            frame.near = crate::near_field::Target::identity();
         }
         self.occlusion_targets = [1.0; 2];
         if let Some(routes)=&mut self.reflection_routes {routes.fill(None);}
@@ -1037,6 +1052,14 @@ impl ContinuousSource {
         let snapshot = set.preparation_snapshot();
         self.preparation_fn = Some(std::sync::Arc::new(move |route: Route| {
             let (direction, layout, gains, amounts) = route;
+            if let Some(filter) =
+                snapshot.directional_prepared_taps(direction, layout, gains, amounts)?
+            {
+                return Ok((
+                    route,
+                    filter.into_prepared_filter(crate::convolution::DEFAULT_PARTITION),
+                ));
+            }
             let (left, right) = snapshot.directional_dry_compact(direction, layout, gains, amounts)?;
             Ok((route, crate::convolution::PreparedStereoFilter::from_pair(
                 &left, &right, crate::convolution::DEFAULT_PARTITION)))
@@ -1347,6 +1370,93 @@ impl SpectralBank {
         });
         let [left, right] = output;
         (left, right)
+    }
+
+    /// Interpolate and truncate the measured spectrum, packing both ears into
+    /// one inverse FFT. The truncated stereo taps go directly to the
+    /// convolver's packed forward FFT.
+    fn prepared_taps(
+        &self,
+        weights: &[(usize, f64)],
+        partition: usize,
+        length: usize,
+        gain: f32,
+    ) -> Option<crate::convolution::PackedStereoTime> {
+        use rustfft::num_complex::{Complex32, Complex64};
+        if self.length != partition * 2
+            || self.output_length > partition
+            || length < self.output_length
+            || weights.is_empty()
+        {
+            return None;
+        }
+        let mut packed = vec![Complex64::new(0.0, 0.0); self.length];
+        let half = self.length / 2;
+        let mut power = vec![0.0_f64; half];
+        let mut phase = vec![0.0_f64; half];
+        for &(index, weight) in weights {
+            let response = &self.responses[index][0];
+            for k in 1..half {
+                let (sample_power, sample_phase) = response[k];
+                power[k] += weight * sample_power;
+                phase[k] += weight * sample_phase;
+            }
+        }
+        for k in 1..half {
+            packed[k] = Complex64::from_polar(power[k].max(0.0).sqrt(), phase[k]);
+        }
+        for k in [0, half] {
+            let endpoint = usize::from(k == half);
+            packed[k] = Complex64::new(
+                weights
+                    .iter()
+                    .map(|&(index, weight)| self.endpoints[index][0][endpoint] * weight)
+                    .sum(),
+                0.0,
+            );
+        }
+        power.fill(0.0);
+        phase.fill(0.0);
+        for &(index, weight) in weights {
+            let response = &self.responses[index][1];
+            for k in 1..half {
+                let (sample_power, sample_phase) = response[k];
+                power[k] += weight * sample_power;
+                phase[k] += weight * sample_phase;
+            }
+        }
+        for k in 1..half {
+            let left = packed[k];
+            let right = Complex64::from_polar(power[k].max(0.0).sqrt(), phase[k]);
+            packed[k] = Complex64::new(left.re - right.im, left.im + right.re);
+            packed[self.length - k] = Complex64::new(left.re + right.im, -left.im + right.re);
+        }
+        for k in [0, half] {
+            let endpoint = usize::from(k == half);
+            packed[k] = Complex64::new(
+                packed[k].re,
+                weights
+                    .iter()
+                    .map(|&(index, weight)| self.endpoints[index][1][endpoint] * weight)
+                    .sum(),
+            );
+        }
+        let mut scratch = vec![Complex64::new(0.0, 0.0); self.inverse.get_inplace_scratch_len()];
+        self.inverse.process_with_scratch(&mut packed, &mut scratch);
+        let scale = 1.0 / self.length as f64;
+        let taps: Vec<Complex32> = packed[..self.output_length]
+            .iter()
+            .map(|value| {
+                Complex32::new(
+                    (value.re * scale) as f32 * gain,
+                    (value.im * scale) as f32 * gain,
+                )
+            })
+            .collect();
+        Some(crate::convolution::PackedStereoTime::new(
+            taps,
+            length.div_ceil(partition),
+        ))
     }
 }
 
@@ -1824,6 +1934,47 @@ impl Grid {
         local
             .model
             .filter_for_weights(&self.weights(azimuth, elevation))
+    }
+
+    /// Return a prepared moving-filter spectrum when this bank already retains
+    /// measured spectra and the route is a point response. Callers still own
+    /// scalar route gain and all post-interpolation/calibration stages; any
+    /// active stage falls back to the time-domain preparation path.
+    pub(crate) fn prepared_spectral_taps(
+        &self,
+        direction: Direction,
+        partition: usize,
+        length: usize,
+        gain: f32,
+    ) -> Option<crate::convolution::PackedStereoTime> {
+        if self.post_interpolation_source.is_some()
+            || self.post_interpolation_diffuse_field_filter.is_some()
+            || self.post_interpolation_local_diffuse_field.is_some()
+            || direction.width != 0.0
+            || direction.height != 0.0
+            || direction.depth != 0.0
+            || !direction.position.iter().all(|axis| axis.is_finite())
+        {
+            return None;
+        }
+        let source = spatial::adm_to_spherical(direction.position);
+        let center = unit(source.azimuth as f64, source.elevation as f64).map(|v| v as f32);
+        let relative =
+            spatial::adm_to_spherical(spatial::head_relative_adm(center, direction.head));
+        let (azimuth, elevation) = (relative.azimuth as f64, relative.elevation as f64);
+        let (bank, weights) = if elevation < -30.0 {
+            let lower = self.lower_support.as_deref()?;
+            (
+                lower.grid.spectral_bank.as_deref()?,
+                lower.weights(self, azimuth, elevation),
+            )
+        } else {
+            (
+                self.spectral_bank.as_deref()?,
+                self.weights(azimuth, elevation),
+            )
+        };
+        bank.prepared_taps(&weights, partition, length, gain)
     }
 
     #[cfg(any(test,feature="pcm-diagnostic"))]
@@ -3742,27 +3893,30 @@ mod tests {
 
     #[test]
     fn post_interpolation_local_diffuse_field_preserves_anchors_and_seam() {
-        let raw: Vec<_> = (0..12)
-            .map(|index| {
-                let azimuth = index as f64 * 30.0;
-                let side = azimuth.to_radians().sin();
-                let mut dry = vec![0.0_f32; 256];
-                let left_onset = 48 + (side * 3.0).round() as usize;
-                let right_onset = 48 + (-side * 3.0).round() as usize;
-                for offset in 0..72 {
-                    let envelope = (-(offset as f32) / 28.0).exp();
-                    dry[left_onset + offset] = envelope
-                        * ((offset as f32 * 0.41 + index as f32 * 0.13).sin() * 0.4 + 0.2);
-                    dry[128 + right_onset + offset] = envelope
-                        * ((offset as f32 * 0.43 + index as f32 * 0.17).cos() * 0.35
-                            + 0.15);
-                }
-                StereoIr {
-                    azimuth,
-                    elevation: 0.0,
-                    dry,
-                    wet: vec![],
-                }
+        let raw: Vec<_> = [0.0, -45.0, 45.0]
+            .into_iter()
+            .flat_map(|elevation| {
+                (0..12).map(move |index| {
+                    let azimuth = index as f64 * 30.0;
+                    let side = azimuth.to_radians().sin();
+                    let mut dry = vec![0.0_f32; 256];
+                    let left_onset = 48 + (side * 3.0).round() as usize;
+                    let right_onset = 48 + (-side * 3.0).round() as usize;
+                    for offset in 0..72 {
+                        let envelope = (-(offset as f32) / 28.0).exp();
+                        dry[left_onset + offset] = envelope
+                            * ((offset as f32 * 0.41 + index as f32 * 0.13).sin() * 0.4 + 0.2);
+                        dry[128 + right_onset + offset] = envelope
+                            * ((offset as f32 * 0.43 + index as f32 * 0.17).cos() * 0.35
+                                + 0.15);
+                    }
+                    StereoIr {
+                        azimuth,
+                        elevation,
+                        dry,
+                        wet: vec![],
+                    }
+                })
             })
             .collect();
         let mut global_bank = raw.clone();
@@ -4922,8 +5076,8 @@ mod tests {
                     };
                     a.input[i] = input;
                     b.frames[i].input = input;
-                    a.near_targets[i] = [1.2, 0.7];
-                    b.frames[i].near = [1.2, 0.7];
+                    a.near_targets[i] = crate::near_field::Target::from_gains([1.2, 0.7]);
+                    b.frames[i].near = crate::near_field::Target::from_gains([1.2, 0.7]);
                     buses.add_reflections(input, &gains, i);
                 }
             }
@@ -4991,7 +5145,7 @@ mod tests {
                     );
                     for frame in &mut source.frames {
                         frame.input = 0.001;
-                        frame.near = [1.2, 0.7];
+                        frame.near = crate::near_field::Target::from_gains([1.2, 0.7]);
                     }
                     for i in 0..crate::convolution::DEFAULT_PARTITION {
                         buses.add_reflections(0.001, &gains, i);

@@ -1490,6 +1490,65 @@ impl NativeHrtfSet {
             self.directional_filter_len(),
         )
     }
+    /// Prepare the moving-object filter without separate per-ear time-domain
+    /// reconstruction or two forward transforms when the active grid already
+    /// stores the exact response spectrum and no per-speaker or diffuse
+    /// post-processing changes that response.
+    pub(crate) fn directional_prepared_taps(
+        &self,
+        direction: crate::directional::Direction,
+        layout: crate::vbap::LayoutId,
+        gains: [f32; crate::vbap::MAX_BUS_COUNT],
+        amounts: [f32; crate::vbap::MAX_BUS_COUNT],
+    ) -> Result<Option<crate::convolution::PackedStereoTime>, String> {
+        if self.front_ear_isolation || direction.diffuse != 0.0 || !direction.diffuse.is_finite() {
+            return Ok(None);
+        }
+        let length = self.directional_filter_len();
+        let norm = gains.iter().map(|gain| gain * gain).sum::<f32>().sqrt();
+        let Some(weight) = self.direct_scalar_weight(layout, gains, amounts, norm) else {
+            return Ok(None);
+        };
+        let Some(taps) = self.directional_grid.prepared_spectral_taps(
+            direction,
+            crate::convolution::DEFAULT_PARTITION,
+            length,
+            weight,
+        ) else {
+            return Ok(None);
+        };
+        Ok(Some(taps))
+    }
+    fn direct_scalar_weight(
+        &self,
+        layout: crate::vbap::LayoutId,
+        gains: [f32; crate::vbap::MAX_BUS_COUNT],
+        amounts: [f32; crate::vbap::MAX_BUS_COUNT],
+        norm: f32,
+    ) -> Option<f32> {
+        if (self.cinema.enabled && !self.cinema.speakers.is_empty())
+            || self.cinema.monitor.enabled
+            || amounts.iter().any(|amount| *amount != 0.0)
+        {
+            return None;
+        }
+        let weight = if norm < 1e-8 {
+            0.0
+        } else {
+            gains
+                .iter()
+                .take(crate::vbap::speakers(layout).len())
+                .filter(|gain| **gain > 0.0)
+                .map(|gain| gain * gain / norm)
+                .sum::<f32>()
+                * if self.cinema.enabled {
+                    crate::cinema::db(self.cinema.direct_db)
+                } else {
+                    1.0
+                }
+        };
+        Some(weight)
+    }
     fn directional_dry_length(
         &self,
         direction: crate::directional::Direction,
@@ -1575,21 +1634,7 @@ impl NativeHrtfSet {
         // With no per-speaker processing all routes use the same dry pair.
         // Sum their scalar weights once instead of allocating/filtering a copy
         // for each speaker. Muting still reaches this path through `gains`.
-        if (!self.cinema.enabled || self.cinema.speakers.is_empty())
-            && !self.cinema.monitor.enabled
-            && amounts.iter().all(|x| *x == 0.0)
-        {
-            let weight = gains
-                .iter()
-                .take(crate::vbap::speakers(layout).len())
-                .filter(|g| **g > 0.0)
-                .map(|g| g * g / norm)
-                .sum::<f32>()
-                * if self.cinema.enabled {
-                    crate::cinema::db(self.cinema.direct_db)
-                } else {
-                    1.0
-                };
+        if let Some(weight) = self.direct_scalar_weight(layout, gains, amounts, norm) {
             for (out, input) in [(&mut output.0, pair.0), (&mut output.1, pair.1)] {
                 for (a, b) in out.iter_mut().zip(input) {
                     *a = weight * b;
@@ -4184,6 +4229,444 @@ mod subject_dense_tests {
                 assert!(b.0.iter().zip(&dry.0).any(|(b, d)| b != d));
             }
         }
+    }
+
+    #[test]
+    fn prepared_spectral_motion_matches_time_domain_filter_and_transition() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../mobile/assets/hrtf-restored/hrtf-dense/hrtf-set.json");
+        let mut set = NativeHrtfSet::load_calibrated(&path).unwrap();
+        set.configure_spatial_cues(crate::vbap::LayoutId::Dolby7_1_4)
+            .unwrap();
+        let solver = crate::vbap::VbapSolver::with_layout(crate::vbap::LayoutId::Dolby7_1_4);
+        let yaw = |degrees: f32| {
+            let angle = degrees.to_radians() / 2.0;
+            Some([0.0, 0.0, angle.sin(), angle.cos()])
+        };
+        let directions = [
+            (
+                crate::directional::Direction {
+                    perceptual_width: false,
+                    position: [0.3, 0.8, 0.2],
+                    head: yaw(17.0),
+                    diffuse: 0.0,
+                    horizontal_only: false,
+                    width: 0.0,
+                    height: 0.0,
+                    depth: 0.0,
+                },
+                0.37,
+            ),
+            (
+                crate::directional::Direction {
+                    perceptual_width: false,
+                    position: [0.2, 0.3, -0.9],
+                    head: yaw(41.0),
+                    diffuse: 0.0,
+                    horizontal_only: false,
+                    width: 0.0,
+                    height: 0.0,
+                    depth: 0.0,
+                },
+                1.0,
+            ),
+            (
+                crate::directional::Direction {
+                    perceptual_width: false,
+                    position: [0.0, 1.0, 0.0],
+                    head: None,
+                    diffuse: 0.0,
+                    horizontal_only: false,
+                    width: 0.0,
+                    height: 0.0,
+                    depth: 0.0,
+                },
+                0.5,
+            ),
+            (
+                crate::directional::Direction {
+                    perceptual_width: false,
+                    position: [0.0, -1.0, 0.0],
+                    head: None,
+                    diffuse: 0.0,
+                    horizontal_only: false,
+                    width: 0.0,
+                    height: 0.0,
+                    depth: 0.0,
+                },
+                0.0,
+            ),
+            (
+                crate::directional::Direction {
+                    perceptual_width: false,
+                    position: [0.0, 0.5, -0.866_025_4],
+                    head: None,
+                    diffuse: 0.0,
+                    horizontal_only: false,
+                    width: 0.0,
+                    height: 0.0,
+                    depth: 0.0,
+                },
+                0.6,
+            ),
+        ];
+        let amounts = [0.0; crate::vbap::MAX_BUS_COUNT];
+        let routes: Vec<_> = directions
+            .into_iter()
+            .map(|(direction, gain_scale)| {
+                let gains = solver.pan(direction.position, 0.0).map(|gain| gain * gain_scale);
+                let prepared = set
+                    .directional_prepared_taps(
+                        direction,
+                        solver.layout(),
+                        gains,
+                        amounts,
+                    )
+                    .unwrap()
+                    .expect("point route must use direct spectral preparation");
+                let pair = set
+                    .directional_dry_compact(direction, solver.layout(), gains, amounts)
+                    .unwrap();
+                let expected = crate::convolution::PreparedStereoFilter::from_pair(
+                    &pair.0,
+                    &pair.1,
+                    crate::convolution::DEFAULT_PARTITION,
+                );
+                (prepared, pair, expected)
+            })
+            .collect();
+        let partition = crate::convolution::DEFAULT_PARTITION;
+        let input: Vec<_> = (0..partition)
+            .map(|index| ((index as f32 * 0.071).sin() * 0.07) as f32)
+            .collect();
+        for (prepared, pair, expected) in &routes {
+            let mut actual = crate::convolution::StereoPartitionedConvolver::new(
+                &[0.0],
+                &[0.0],
+                partition,
+            )
+            .unwrap();
+            actual.set_packed_time(prepared.clone());
+            let mut asynchronous = crate::convolution::StereoPartitionedConvolver::new(
+                &[0.0],
+                &[0.0],
+                partition,
+            )
+            .unwrap();
+            asynchronous.set_prepared_filter(prepared.clone().into_prepared_filter(partition));
+            let mut reference = crate::convolution::StereoPartitionedConvolver::new(
+                &pair.0,
+                &pair.1,
+                partition,
+            )
+            .unwrap();
+            assert!(reference.accepts_prepared_filter(expected));
+            let (mut al, mut ar) = (vec![0.0; partition], vec![0.0; partition]);
+            let (mut ml, mut mr) = (vec![0.0; partition], vec![0.0; partition]);
+            let (mut rl, mut rr) = (vec![0.0; partition], vec![0.0; partition]);
+            actual.process_block(&input, &mut al, &mut ar).unwrap();
+            asynchronous
+                .process_block(&input, &mut ml, &mut mr)
+                .unwrap();
+            reference
+                .process_block(&input, &mut rl, &mut rr)
+                .unwrap();
+            assert_eq!(al, rl, "left channel differs for a stationary route");
+            assert_eq!(ar, rr, "right channel differs for a stationary route");
+            assert_eq!(ml, rl, "materialized left channel differs from taps");
+            assert_eq!(mr, rr, "materialized right channel differs from taps");
+        }
+        let mut direct = crate::convolution::StereoPartitionedConvolver::new(
+            &[0.0],
+            &[0.0],
+            partition,
+        )
+        .unwrap();
+        direct.set_packed_time(routes[0].0.clone());
+        let mut reference = crate::convolution::StereoPartitionedConvolver::new(
+            &routes[0].1.0,
+            &routes[0].1.1,
+            partition,
+        )
+        .unwrap();
+        for _ in 0..2 {
+            let (mut dl, mut dr) = (vec![0.0; partition], vec![0.0; partition]);
+            let (mut rl, mut rr) = (vec![0.0; partition], vec![0.0; partition]);
+            direct.process_block(&input, &mut dl, &mut dr).unwrap();
+            reference
+                .process_block(&input, &mut rl, &mut rr)
+                .unwrap();
+        }
+        direct.transition_to_packed_time(
+            routes[1].0.clone(),
+            crate::convolution::DIRECTIONAL_FILTER_TRANSITION_SAMPLES,
+        );
+        reference.transition_to_pair(
+            &routes[1].1.0,
+            &routes[1].1.1,
+            crate::convolution::DIRECTIONAL_FILTER_TRANSITION_SAMPLES,
+        );
+        for _ in 0..3 {
+            let (mut dl, mut dr) = (vec![0.0; partition], vec![0.0; partition]);
+            let (mut rl, mut rr) = (vec![0.0; partition], vec![0.0; partition]);
+            direct.process_block(&input, &mut dl, &mut dr).unwrap();
+            reference
+                .process_block(&input, &mut rl, &mut rr)
+                .unwrap();
+            assert_eq!(dl, rl, "left channel differs during a filter transition");
+            assert_eq!(dr, rr, "right channel differs during a filter transition");
+        }
+        let mut retarget = crate::convolution::StereoPartitionedConvolver::new(
+            &[0.0],
+            &[0.0],
+            partition,
+        )
+        .unwrap();
+        retarget.set_packed_time(routes[0].0.clone());
+        let mut retarget_reference = crate::convolution::StereoPartitionedConvolver::new(
+            &routes[0].1.0,
+            &routes[0].1.1,
+            partition,
+        )
+        .unwrap();
+        retarget.transition_to_packed_time(routes[1].0.clone(), 2 * partition);
+        retarget_reference.transition_to_pair(&routes[1].1.0, &routes[1].1.1, 2 * partition);
+        let (mut dl, mut dr) = (vec![0.0; partition], vec![0.0; partition]);
+        let (mut rl, mut rr) = (vec![0.0; partition], vec![0.0; partition]);
+        retarget.process_block(&input, &mut dl, &mut dr).unwrap();
+        retarget_reference
+            .process_block(&input, &mut rl, &mut rr)
+            .unwrap();
+        assert_eq!(dl, rl);
+        assert_eq!(dr, rr);
+        retarget.transition_to_packed_time(
+            routes[3].0.clone(),
+            crate::convolution::DIRECTIONAL_FILTER_TRANSITION_SAMPLES,
+        );
+        retarget_reference.transition_to_pair(
+            &routes[3].1.0,
+            &routes[3].1.1,
+            crate::convolution::DIRECTIONAL_FILTER_TRANSITION_SAMPLES,
+        );
+        for _ in 0..2 {
+            let (mut dl, mut dr) = (vec![0.0; partition], vec![0.0; partition]);
+            let (mut rl, mut rr) = (vec![0.0; partition], vec![0.0; partition]);
+            retarget.process_block(&input, &mut dl, &mut dr).unwrap();
+            retarget_reference
+                .process_block(&input, &mut rl, &mut rr)
+                .unwrap();
+            assert_eq!(dl, rl, "left channel differs during a recycled transition");
+            assert_eq!(dr, rr, "right channel differs during a recycled transition");
+        }
+    }
+
+    #[test]
+    fn prepared_spectral_motion_falls_back_for_post_processed_routes() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../mobile/assets/hrtf-restored/hrtf-dense/hrtf-set.json");
+        let set = NativeHrtfSet::load_calibrated(&path).unwrap();
+        let solver = crate::vbap::VbapSolver::with_layout(crate::vbap::LayoutId::Dolby7_1_4);
+        let base = crate::directional::Direction {
+            perceptual_width: false,
+            position: [0.0, 1.0, 0.0],
+            head: None,
+            diffuse: 0.0,
+            horizontal_only: false,
+            width: 0.0,
+            height: 0.0,
+            depth: 0.0,
+        };
+        let gains = solver.pan(base.position, 0.0);
+        let amounts = [0.0; crate::vbap::MAX_BUS_COUNT];
+        assert!(set
+            .directional_prepared_taps(base, solver.layout(), gains, amounts)
+            .unwrap()
+            .is_some());
+        assert!(set
+            .directional_prepared_taps(
+                crate::directional::Direction { diffuse: 0.2, ..base },
+                solver.layout(),
+                gains,
+                amounts,
+            )
+            .unwrap()
+            .is_none());
+        assert!(set
+            .directional_prepared_taps(
+                crate::directional::Direction { width: 0.2, ..base },
+                solver.layout(),
+                gains,
+                amounts,
+            )
+            .unwrap()
+            .is_none());
+        let mut focused = amounts;
+        focused[0] = 0.25;
+        assert!(set
+            .directional_prepared_taps(base, solver.layout(), gains, focused)
+            .unwrap()
+            .is_none());
+        let mut isolated = set;
+        isolated.front_ear_isolation = true;
+        assert!(isolated
+            .directional_prepared_taps(base, solver.layout(), gains, amounts)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    #[ignore = "offline moving-filter preparation benchmark; run in release mode"]
+    fn benchmark_moving_prepared_filter_updates() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../mobile/assets/hrtf-restored/hrtf-dense/hrtf-set.json");
+        let mut set = NativeHrtfSet::load_calibrated(&path).unwrap();
+        set.configure_spatial_cues(crate::vbap::LayoutId::Dolby7_1_4)
+            .unwrap();
+        let solver = crate::vbap::VbapSolver::with_layout(crate::vbap::LayoutId::Dolby7_1_4);
+        let amounts = [0.0; crate::vbap::MAX_BUS_COUNT];
+        let routes: Vec<_> = (0..4000)
+            .map(|index| {
+                let azimuth = (index as f64 * 137.507764).rem_euclid(360.0) - 180.0;
+                let elevation = ((index % 179) as f64) - 89.0;
+                let az = azimuth.to_radians();
+                let el = elevation.to_radians();
+                let position = [
+                    (-az.sin() * el.cos()) as f32,
+                    (az.cos() * el.cos()) as f32,
+                    el.sin() as f32,
+                ];
+                let gains = solver.pan(position, 0.0);
+                (
+                    crate::directional::Direction {
+                        perceptual_width: false,
+                        position,
+                        head: None,
+                        diffuse: 0.0,
+                        horizontal_only: false,
+                        width: 0.0,
+                        height: 0.0,
+                        depth: 0.0,
+                    },
+                    gains,
+                )
+            })
+            .collect();
+        for (direction, gains) in routes.iter().take(64) {
+            std::hint::black_box(
+                set.directional_dry_compact(*direction, solver.layout(), *gains, amounts)
+                    .unwrap(),
+            );
+            std::hint::black_box(
+                set.directional_prepared_taps(*direction, solver.layout(), *gains, amounts)
+                    .unwrap(),
+            );
+        }
+        let run_old = || {
+            let started = std::time::Instant::now();
+            for (direction, gains) in &routes {
+                let pair = set
+                    .directional_dry_compact(*direction, solver.layout(), *gains, amounts)
+                    .unwrap();
+                std::hint::black_box(crate::convolution::PreparedStereoFilter::from_pair(
+                    &pair.0,
+                    &pair.1,
+                    crate::convolution::DEFAULT_PARTITION,
+                ));
+            }
+            started.elapsed()
+        };
+        let run_new = || {
+            let started = std::time::Instant::now();
+            for (direction, gains) in &routes {
+                let taps = set
+                    .directional_prepared_taps(*direction, solver.layout(), *gains, amounts)
+                    .unwrap()
+                    .unwrap();
+                std::hint::black_box(
+                    taps.into_prepared_filter(crate::convolution::DEFAULT_PARTITION),
+                );
+            }
+            started.elapsed()
+        };
+        let mut old_samples = Vec::new();
+        let mut new_samples = Vec::new();
+        for round in 0..4 {
+            if round % 2 == 0 {
+                old_samples.push(run_old());
+                new_samples.push(run_new());
+            } else {
+                new_samples.push(run_new());
+                old_samples.push(run_old());
+            }
+        }
+        old_samples.sort();
+        new_samples.sort();
+        let old = old_samples[old_samples.len() / 2];
+        let new = new_samples[new_samples.len() / 2];
+        let mut old_convolver = crate::convolution::StereoPartitionedConvolver::new(
+            &[0.0],
+            &[0.0],
+            crate::convolution::DEFAULT_PARTITION,
+        )
+        .unwrap();
+        let mut new_convolver = crate::convolution::StereoPartitionedConvolver::new(
+            &[0.0],
+            &[0.0],
+            crate::convolution::DEFAULT_PARTITION,
+        )
+        .unwrap();
+        let mut run_old_reused = || {
+            let started = std::time::Instant::now();
+            for (direction, gains) in &routes {
+                let pair = set
+                    .directional_dry_compact(*direction, solver.layout(), *gains, amounts)
+                    .unwrap();
+                old_convolver.transition_to_pair(
+                    &pair.0,
+                    &pair.1,
+                    crate::convolution::DIRECTIONAL_FILTER_TRANSITION_SAMPLES,
+                );
+            }
+            started.elapsed()
+        };
+        let mut run_new_reused = || {
+            let started = std::time::Instant::now();
+            for (direction, gains) in &routes {
+                let taps = set
+                    .directional_prepared_taps(*direction, solver.layout(), *gains, amounts)
+                    .unwrap()
+                    .unwrap();
+                new_convolver.transition_to_packed_time(
+                    taps,
+                    crate::convolution::DIRECTIONAL_FILTER_TRANSITION_SAMPLES,
+                );
+            }
+            started.elapsed()
+        };
+        let mut old_reused_samples = Vec::new();
+        let mut new_reused_samples = Vec::new();
+        for round in 0..4 {
+            if round % 2 == 0 {
+                old_reused_samples.push(run_old_reused());
+                new_reused_samples.push(run_new_reused());
+            } else {
+                new_reused_samples.push(run_new_reused());
+                old_reused_samples.push(run_old_reused());
+            }
+        }
+        old_reused_samples.sort();
+        new_reused_samples.sort();
+        let old_reused = old_reused_samples[old_reused_samples.len() / 2];
+        let new_reused = new_reused_samples[new_reused_samples.len() / 2];
+        println!(
+            "moving filter prep (4000 directions, ABBA median of 4): old {:.3} us, new {:.3} us, speedup {:.2}x; synchronous retarget old {:.3} us, new {:.3} us, speedup {:.2}x",
+            old.as_secs_f64() * 1e6 / routes.len() as f64,
+            new.as_secs_f64() * 1e6 / routes.len() as f64,
+            old.as_secs_f64() / new.as_secs_f64(),
+            old_reused.as_secs_f64() * 1e6 / routes.len() as f64,
+            new_reused.as_secs_f64() * 1e6 / routes.len() as f64,
+            old_reused.as_secs_f64() / new_reused.as_secs_f64(),
+        );
     }
 }
 

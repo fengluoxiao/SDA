@@ -34,14 +34,38 @@ const HDF_DIRECTION_BATCH: usize = 32;
 const PARALLEL_FIR_DIRECTIONS: usize = 32;
 const LOCAL_MIN_DIRECTIONS: usize = 8;
 const LOCAL_MIN_EFFECTIVE_NEIGHBOURS: f64 = 3.0;
+const LOCAL_FULL_EFFECTIVE_NEIGHBOURS: f64 = 6.0;
 const LOCAL_SIGMA_MIN_DEGREES: f64 = 30.0;
 const LOCAL_SIGMA_MAX_DEGREES: f64 = 45.0;
 const LOCAL_MAX_RESIDUAL_DB: f64 = 3.0;
 const LOCAL_MAX_INTERAURAL_RESIDUAL_DB: f64 = 3.0;
+const LOCAL_MIN_COVERAGE_45_FRACTION: f64 = 0.97;
+const LOCAL_MAX_COVERAGE_RADIUS_DEGREES: f64 = 60.0;
+const LOCAL_MAX_AREA_RATIO: f64 = 4.0;
+const LOCAL_MAX_EMPTY_AREA_FRACTION: f64 = 0.05;
+const LOCAL_DIRECTION_COVERAGE_FULL_DEGREES: f64 = 45.0;
+const LOCAL_DIRECTION_COVERAGE_ZERO_DEGREES: f64 = 60.0;
+const LOCAL_DIRECTION_NEIGHBOUR_FULL_DEGREES: f64 = 60.0;
+const LOCAL_DIRECTION_NEIGHBOUR_ZERO_DEGREES: f64 = 90.0;
+const LOCAL_DIRECTION_AREA_FULL_RATIO: f64 = 4.0;
+const LOCAL_DIRECTION_AREA_ZERO_RATIO: f64 = 8.0;
+const LOCAL_SPECTRAL_CONFIDENCE_FULL_DB: f64 = 12.0;
+const LOCAL_SPECTRAL_CONFIDENCE_ZERO_DB: f64 = 30.0;
 const LOCAL_CUE_MIN_CONTRAST_DB: f64 = 1.0;
 const LOCAL_CUE_LOSS_FRACTION: f64 = 0.25;
 const LOCAL_CUE_MAX_LOSS_DB: f64 = 1.5;
 const LOCAL_CUE_DESIGN_MARGIN: f64 = 0.60;
+const LOCAL_CUE_6_12K_BOOST: f64 = 1.5;
+const LOCAL_CUE_6_12K_FULL_LOW_HZ: f64 = 6_000.0;
+const LOCAL_CUE_6_12K_FULL_HIGH_HZ: f64 = 12_000.0;
+const LOCAL_CUE_6_12K_LOW_TAPER_HZ: f64 = 3_000.0;
+const LOCAL_CUE_6_12K_HIGH_TAPER_HZ: f64 = 15_000.0;
+const LOCAL_CUE_FEATURE_MIN_HZ: f64 = 2_000.0;
+const LOCAL_CUE_FEATURE_MAX_HZ: f64 = 14_000.0;
+const LOCAL_CUE_FEATURE_MIN_PROMINENCE_DB: f64 = 3.0;
+const LOCAL_CUE_FEATURE_REFERENCE_DB: f64 = 12.0;
+const LOCAL_CUE_FEATURE_MAX_BOOST: f64 = 1.5;
+const LOCAL_CUE_FEATURE_HALF_WIDTH_OCTAVES: f64 = 1.0 / 3.0;
 const LOCAL_CUE_PAIR_MAX_ANGLE_DEGREES: f64 = 2.0;
 const LOCAL_CUE_ANGLE_EPSILON_DEGREES: f64 = 1.0e-6;
 const METRIC_BANDS_HZ: [[f64; 2]; 3] = [[125.0, 500.0], [500.0, 4_000.0], [4_000.0, 16_000.0]];
@@ -154,11 +178,14 @@ impl Filter {
 /// source would be mathematically identical. This model instead estimates a
 /// local diffuse-field power around each measured direction, then anchors each
 /// local curve to the already-approved global diffuse-field correction at
-/// 1 kHz. A per-frequency guard blends toward the global response wherever a
-/// local correction would weaken measured front/back or elevation spectral
-/// contrast. The result is a precomputed FIR per direction: fixed bed speakers
-/// select their own direction, while moving objects interpolate the same FIR
-/// taps with the same spatial weights used for their HRIR.
+/// 1 kHz. Spherical coverage, nearest-neighbour, Voronoi-area and per-band
+/// neighbourhood-spread statistics blend unsupported local estimates back to
+/// that global response. A perceptually weighted per-frequency guard then
+/// protects measured front/back and elevation spectral contrast, especially
+/// around dominant 6-12 kHz pinna features. The result is a precomputed FIR per
+/// direction: fixed bed speakers select their own direction, while moving
+/// objects interpolate the same FIR taps with the same spatial weights used for
+/// their HRIR.
 ///
 /// Preparation uses only HRTF/BRIR coefficients. It never inspects programme
 /// PCM, creates a song cache, or runs during playback.
@@ -170,6 +197,10 @@ pub(crate) struct LocalDiffuseField {
     max_interaural_residual_db: f64,
     #[cfg(test)]
     cue_alpha: Vec<Vec<f64>>,
+    #[cfg(test)]
+    confidence: Vec<Vec<f64>>,
+    #[cfg(test)]
+    coverage: SphericalCoverageSummary,
 }
 
 impl LocalDiffuseField {
@@ -187,13 +218,15 @@ impl LocalDiffuseField {
             .iter()
             .map(|ir| unit_direction(ir.azimuth, ir.elevation))
             .collect();
-        let area_weights = spherical_area_weights(cache);
-        let median_spacing = median_nearest_neighbour_angle(&directions)?;
-        let sigma_radians = (3.0 * median_spacing).clamp(
+        let coverage = spherical_coverage(&directions)?;
+        if !coverage.accepted {
+            return Ok(None);
+        }
+        let sigma_radians = (3.0 * coverage.median_nearest_neighbour_radians).clamp(
             LOCAL_SIGMA_MIN_DEGREES.to_radians(),
             LOCAL_SIGMA_MAX_DEGREES.to_radians(),
         );
-        let kernels = local_kernels(&directions, &area_weights, sigma_radians)?;
+        let kernels = local_kernels(&directions, &coverage.area_weights, sigma_radians)?;
         let Some(kernels) = kernels else {
             return Ok(None);
         };
@@ -244,6 +277,13 @@ impl LocalDiffuseField {
             forward.as_ref(),
             &global_response,
         )?;
+        let confidence = local_confidence_matrix(
+            &smoothed_power,
+            &kernels,
+            &coverage.direction_confidence,
+            design_n,
+            sample_rate,
+        );
         let local_power = local_power_from_kernels(&smoothed_power, &kernels, bins);
         drop(smoothed_power);
         let reference_position = 1_000.0 * design_n as f64 / f64::from(sample_rate);
@@ -279,6 +319,7 @@ impl LocalDiffuseField {
             global_1khz,
             &global_response,
             &cue_pairs,
+            &confidence,
             design_n,
             sample_rate,
         );
@@ -289,6 +330,16 @@ impl LocalDiffuseField {
             .map_init(
                 || vec![C::new(0.0, 0.0); inverse_scratch_len],
                 |inverse_scratch, (direction, _power)| {
+                    if coverage.direction_confidence[direction] <= 0.0 {
+                        return Ok((
+                            Filter {
+                                left: global_filter.left.clone(),
+                                right: global_filter.right.clone(),
+                            },
+                            [0.0_f64; 2],
+                            0.0_f64,
+                        ));
+                    }
                     let mut responses = [vec![1.0_f64; bins], vec![1.0_f64; bins]];
                     let mut direction_residual = [0.0_f64; 2];
                     let mut direction_ild = 0.0_f64;
@@ -305,7 +356,8 @@ impl LocalDiffuseField {
                                 )
                                 .abs(),
                         );
-                        let alpha = cue_guard.alpha[direction][bin];
+                        let alpha =
+                            cue_guard.alpha[direction][bin] * confidence[direction][bin];
                         for ear in 0..2 {
                             let local_response = global_1khz[ear] * local_ratio[ear];
                             responses[ear][bin] = local_cue_guarded_response(
@@ -365,6 +417,10 @@ impl LocalDiffuseField {
             max_interaural_residual_db,
             #[cfg(test)]
             cue_alpha: cue_guard.alpha,
+            #[cfg(test)]
+            confidence,
+            #[cfg(test)]
+            coverage: coverage.summary(),
         }))
     }
 
@@ -530,9 +586,55 @@ impl LocalDiffuseField {
     pub(crate) fn cue_alpha(&self) -> &[Vec<f64>] {
         &self.cue_alpha
     }
+
+    #[cfg(test)]
+    pub(crate) fn confidence(&self) -> &[Vec<f64>] {
+        &self.confidence
+    }
+
+    #[cfg(test)]
+    pub(crate) fn coverage_summary(&self) -> SphericalCoverageSummary {
+        self.coverage
+    }
 }
 
-fn median_nearest_neighbour_angle(directions: &[[f64; 3]]) -> Result<f64, String> {
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct SphericalCoverageSummary {
+    covered_45_fraction: f64,
+    max_cell_radius_degrees: f64,
+    max_area_ratio: f64,
+    empty_area_fraction: f64,
+    median_nearest_neighbour_degrees: f64,
+}
+
+struct SphericalCoverage {
+    area_weights: Vec<f64>,
+    direction_confidence: Vec<f64>,
+    median_nearest_neighbour_radians: f64,
+    covered_45_fraction: f64,
+    max_cell_radius_degrees: f64,
+    max_area_ratio: f64,
+    empty_area_fraction: f64,
+    accepted: bool,
+}
+
+impl SphericalCoverage {
+    #[cfg(test)]
+    fn summary(&self) -> SphericalCoverageSummary {
+        SphericalCoverageSummary {
+            covered_45_fraction: self.covered_45_fraction,
+            max_cell_radius_degrees: self.max_cell_radius_degrees,
+            max_area_ratio: self.max_area_ratio,
+            empty_area_fraction: self.empty_area_fraction,
+            median_nearest_neighbour_degrees: self
+                .median_nearest_neighbour_radians
+                .to_degrees(),
+        }
+    }
+}
+
+fn nearest_neighbour_angles(directions: &[[f64; 3]]) -> Result<Vec<f64>, String> {
     if directions.len() < 2 {
         return Err("local diffuse-field model requires at least two directions".into());
     }
@@ -551,8 +653,168 @@ fn median_nearest_neighbour_angle(directions: &[[f64; 3]]) -> Result<f64, String
         }
         nearest.push(minimum);
     }
+    Ok(nearest)
+}
+
+#[cfg(test)]
+fn median_nearest_neighbour_angle(directions: &[[f64; 3]]) -> Result<f64, String> {
+    let mut nearest = nearest_neighbour_angles(directions)?;
     nearest.sort_by(|a, b| a.total_cmp(b));
     Ok(nearest[nearest.len() / 2])
+}
+
+fn spherical_coverage(directions: &[[f64; 3]]) -> Result<SphericalCoverage, String> {
+    if directions.is_empty() {
+        return Err("spherical coverage requires at least one direction".into());
+    }
+    if directions.len() == 1 {
+        return Ok(SphericalCoverage {
+            area_weights: vec![1.0],
+            direction_confidence: vec![0.0],
+            median_nearest_neighbour_radians: std::f64::consts::PI,
+            covered_45_fraction: 0.0,
+            max_cell_radius_degrees: 180.0,
+            max_area_ratio: 1.0,
+            empty_area_fraction: 0.0,
+            accepted: false,
+        });
+    }
+    let nearest = nearest_neighbour_angles(directions)?;
+    let mut sorted_nearest = nearest.clone();
+    sorted_nearest.sort_by(|a, b| a.total_cmp(b));
+    let median_nearest_neighbour_radians = sorted_nearest[sorted_nearest.len() / 2];
+    let samples = directions
+        .len()
+        .saturating_mul(AREA_SAMPLES_PER_DIRECTION)
+        .clamp(MIN_AREA_SAMPLES, MAX_AREA_SAMPLES);
+    let golden = std::f64::consts::PI * (3.0 - 5.0_f64.sqrt());
+    let covered_limit = 45.0_f64.to_radians();
+    let count_range = |start: usize, end: usize| {
+        let mut counts = vec![0_u32; directions.len()];
+        let mut max_radii = vec![0.0_f64; directions.len()];
+        let mut covered_45 = 0usize;
+        for sample in start..end {
+            let z = 1.0 - 2.0 * (sample as f64 + 0.5) / samples as f64;
+            let radius = (1.0 - z * z).max(0.0).sqrt();
+            let azimuth = golden * sample as f64;
+            let probe = [radius * azimuth.cos(), radius * azimuth.sin(), z];
+            let (nearest_index, nearest_dot) = directions
+                .iter()
+                .enumerate()
+                .map(|(index, direction)| (index, dot(*direction, probe)))
+                .max_by(|(_, left), (_, right)| left.total_cmp(right))
+                .unwrap_or((0, -1.0));
+            let nearest_angle = nearest_dot.clamp(-1.0, 1.0).acos();
+            counts[nearest_index] += 1;
+            max_radii[nearest_index] = max_radii[nearest_index].max(nearest_angle);
+            covered_45 += usize::from(nearest_angle <= covered_limit);
+        }
+        (counts, max_radii, covered_45)
+    };
+
+    let (counts, max_radii, covered_45) =
+        if directions.len().saturating_mul(samples) >= PARALLEL_AREA_WORK
+            && directions.len() > 1
+        {
+            const SAMPLE_CHUNK: usize = 1_024;
+            let chunks = samples.div_ceil(SAMPLE_CHUNK);
+            let partial: Vec<(Vec<u32>, Vec<f64>, usize)> = (0..chunks)
+                .into_par_iter()
+                .map(|chunk| {
+                    let start = chunk * SAMPLE_CHUNK;
+                    count_range(start, (start + SAMPLE_CHUNK).min(samples))
+                })
+                .collect();
+            let mut total_counts = vec![0_u32; directions.len()];
+            let mut total_radii = vec![0.0_f64; directions.len()];
+            let mut total_covered = 0usize;
+            for (local_counts, local_radii, local_covered) in partial {
+                for (total, value) in total_counts.iter_mut().zip(local_counts) {
+                    *total += value;
+                }
+                for (total, value) in total_radii.iter_mut().zip(local_radii) {
+                    *total = total.max(value);
+                }
+                total_covered += local_covered;
+            }
+            (total_counts, total_radii, total_covered)
+        } else {
+            count_range(0, samples)
+        };
+
+    let empty_count = counts.iter().filter(|count| **count == 0).count();
+    let mut area_weights: Vec<f64> = counts
+        .iter()
+        .map(|count| if *count == 0 { 0.5 } else { f64::from(*count) })
+        .collect();
+    let total_weight: f64 = area_weights.iter().sum();
+    for weight in &mut area_weights {
+        *weight /= total_weight.max(1.0);
+    }
+    let direction_count = directions.len() as f64;
+    let max_area_ratio = area_weights
+        .iter()
+        .copied()
+        .fold(0.0_f64, f64::max)
+        * direction_count;
+    let empty_area_fraction = empty_count as f64 / direction_count;
+    let covered_45_fraction = covered_45 as f64 / samples as f64;
+    let max_cell_radius_radians = max_radii
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| counts[*index] > 0)
+        .map(|(_, radius)| *radius)
+        .fold(0.0_f64, f64::max);
+    let max_cell_radius_degrees = max_cell_radius_radians.to_degrees();
+    let direction_confidence = (0..directions.len())
+        .map(|index| {
+            if counts[index] == 0 {
+                return 0.0;
+            }
+            let radius_confidence = inverse_smoothstep(
+                LOCAL_DIRECTION_COVERAGE_FULL_DEGREES.to_radians(),
+                LOCAL_DIRECTION_COVERAGE_ZERO_DEGREES.to_radians(),
+                max_radii[index],
+            );
+            let neighbour_confidence = inverse_smoothstep(
+                LOCAL_DIRECTION_NEIGHBOUR_FULL_DEGREES.to_radians(),
+                LOCAL_DIRECTION_NEIGHBOUR_ZERO_DEGREES.to_radians(),
+                nearest[index],
+            );
+            let area_confidence = inverse_smoothstep(
+                LOCAL_DIRECTION_AREA_FULL_RATIO,
+                LOCAL_DIRECTION_AREA_ZERO_RATIO,
+                area_weights[index] * direction_count,
+            );
+            radius_confidence * neighbour_confidence * area_confidence
+        })
+        .collect();
+    let accepted = covered_45_fraction >= LOCAL_MIN_COVERAGE_45_FRACTION
+        && max_cell_radius_degrees <= LOCAL_MAX_COVERAGE_RADIUS_DEGREES
+        && max_area_ratio <= LOCAL_MAX_AREA_RATIO
+        && empty_area_fraction <= LOCAL_MAX_EMPTY_AREA_FRACTION;
+    Ok(SphericalCoverage {
+        area_weights,
+        direction_confidence,
+        median_nearest_neighbour_radians,
+        covered_45_fraction,
+        max_cell_radius_degrees,
+        max_area_ratio,
+        empty_area_fraction,
+        accepted,
+    })
+}
+
+fn smoothstep(edge0: f64, edge1: f64, value: f64) -> f64 {
+    if edge1 <= edge0 {
+        return f64::from(value >= edge1);
+    }
+    let t = ((value - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn inverse_smoothstep(edge0: f64, edge1: f64, value: f64) -> f64 {
+    1.0 - smoothstep(edge0, edge1, value)
 }
 
 fn local_kernels(
@@ -585,15 +847,6 @@ fn local_kernels(
             .into_iter()
             .map(|(j, weight)| (j, weight / total))
             .collect();
-        let effective = 1.0
-            / kernel
-                .iter()
-                .map(|(_, weight)| weight * weight)
-                .sum::<f64>()
-                .max(1.0e-30);
-        if effective < LOCAL_MIN_EFFECTIVE_NEIGHBOURS {
-            return Ok(None);
-        }
         kernel.sort_by_key(|(index, _)| *index);
         kernels.push(kernel);
     }
@@ -681,6 +934,140 @@ fn local_ratio_at_bin(
     (ratios, clamped.abs())
 }
 
+#[derive(Clone, Copy, Debug)]
+struct DominantSpectralFeature {
+    frequency_hz: f64,
+    prominence_db: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct CueSpectralFeatures {
+    notch: Option<DominantSpectralFeature>,
+    peak: Option<DominantSpectralFeature>,
+}
+
+fn dominant_spectral_features(
+    direction_power: &[[Vec<f64>; 2]],
+    design_n: usize,
+    sample_rate: u32,
+) -> Vec<[CueSpectralFeatures; 2]> {
+    let power_db = |power: &[f64], frequency_hz: f64| {
+        let position = frequency_hz * design_n as f64 / f64::from(sample_rate);
+        10.0 * interpolate_linear(power, position).max(1.0e-30).log10()
+    };
+    direction_power
+        .iter()
+        .map(|direction| {
+            std::array::from_fn(|ear| {
+                let power = &direction[ear];
+                let mut notch = None;
+                let mut peak = None;
+                for third in 4..=11 {
+                    let centre_hz = 1_000.0 * 2.0_f64.powf(third as f64 / 3.0);
+                    if !(LOCAL_CUE_FEATURE_MIN_HZ..=LOCAL_CUE_FEATURE_MAX_HZ)
+                        .contains(&centre_hz)
+                    {
+                        continue;
+                    }
+                    let lower_hz = 1_000.0 * 2.0_f64.powf((third - 1) as f64 / 3.0);
+                    let upper_hz = 1_000.0 * 2.0_f64.powf((third + 1) as f64 / 3.0);
+                    let lower_shoulder_hz =
+                        1_000.0 * 2.0_f64.powf((third - 2) as f64 / 3.0);
+                    let upper_shoulder_hz =
+                        1_000.0 * 2.0_f64.powf((third + 2).min(12) as f64 / 3.0);
+                    let centre = power_db(power, centre_hz);
+                    let lower = power_db(power, lower_hz);
+                    let upper = power_db(power, upper_hz);
+                    let baseline = 0.5
+                        * (power_db(power, lower_shoulder_hz)
+                            + power_db(power, upper_shoulder_hz));
+                    let notch_prominence = baseline - centre;
+                    if centre < lower
+                        && centre < upper
+                        && notch_prominence >= LOCAL_CUE_FEATURE_MIN_PROMINENCE_DB
+                        && notch.is_none_or(|feature: DominantSpectralFeature| {
+                            notch_prominence > feature.prominence_db
+                        })
+                    {
+                        notch = Some(DominantSpectralFeature {
+                            frequency_hz: centre_hz,
+                            prominence_db: notch_prominence,
+                        });
+                    }
+                    let peak_prominence = centre - baseline;
+                    if centre > lower
+                        && centre > upper
+                        && peak_prominence >= LOCAL_CUE_FEATURE_MIN_PROMINENCE_DB
+                        && peak.is_none_or(|feature: DominantSpectralFeature| {
+                            peak_prominence > feature.prominence_db
+                        })
+                    {
+                        peak = Some(DominantSpectralFeature {
+                            frequency_hz: centre_hz,
+                            prominence_db: peak_prominence,
+                        });
+                    }
+                }
+                CueSpectralFeatures { notch, peak }
+            })
+        })
+        .collect()
+}
+
+fn cue_band_emphasis(frequency: f64) -> f64 {
+    if frequency <= LOCAL_CUE_6_12K_LOW_TAPER_HZ
+        || frequency >= LOCAL_CUE_6_12K_HIGH_TAPER_HZ
+    {
+        0.0
+    } else if frequency < LOCAL_CUE_6_12K_FULL_LOW_HZ {
+        0.5
+            * (1.0
+                - (std::f64::consts::PI
+                    * (frequency - LOCAL_CUE_6_12K_LOW_TAPER_HZ)
+                    / (LOCAL_CUE_6_12K_FULL_LOW_HZ - LOCAL_CUE_6_12K_LOW_TAPER_HZ))
+                    .cos())
+    } else if frequency <= LOCAL_CUE_6_12K_FULL_HIGH_HZ {
+        1.0
+    } else {
+        0.5
+            * (1.0
+                + (std::f64::consts::PI
+                    * (frequency - LOCAL_CUE_6_12K_FULL_HIGH_HZ)
+                    / (LOCAL_CUE_6_12K_HIGH_TAPER_HZ - LOCAL_CUE_6_12K_FULL_HIGH_HZ))
+                    .cos())
+    }
+}
+
+fn cue_feature_boost(feature: Option<DominantSpectralFeature>, frequency: f64) -> f64 {
+    let Some(feature) = feature else {
+        return 0.0;
+    };
+    let octaves = (frequency / feature.frequency_hz).abs().log2();
+    if octaves >= LOCAL_CUE_FEATURE_HALF_WIDTH_OCTAVES {
+        return 0.0;
+    }
+    let position =
+        0.5 * (1.0 + (std::f64::consts::PI * octaves / LOCAL_CUE_FEATURE_HALF_WIDTH_OCTAVES).cos());
+    let depth = (feature.prominence_db / LOCAL_CUE_FEATURE_REFERENCE_DB).clamp(0.0, 1.0);
+    LOCAL_CUE_FEATURE_MAX_BOOST * position * depth
+}
+
+fn cue_pair_protection_weight(
+    frequency: f64,
+    left: CueSpectralFeatures,
+    right: CueSpectralFeatures,
+) -> f64 {
+    let feature_boost = [
+        cue_feature_boost(left.notch, frequency),
+        cue_feature_boost(left.peak, frequency),
+        cue_feature_boost(right.notch, frequency),
+        cue_feature_boost(right.peak, frequency),
+    ]
+    .into_iter()
+    .fold(0.0_f64, f64::max);
+    (1.0 + LOCAL_CUE_6_12K_BOOST * cue_band_emphasis(frequency)) * (1.0 + feature_boost)
+}
+
 struct LocalCueGuard {
     alpha: Vec<Vec<f64>>,
 }
@@ -691,6 +1078,7 @@ fn local_cue_guard_alpha(
     global_1khz: [f64; 2],
     global_response: &[Vec<f64>; 2],
     pairs: &[(usize, usize)],
+    confidence: &[Vec<f64>],
     design_n: usize,
     sample_rate: u32,
 ) -> LocalCueGuard {
@@ -698,15 +1086,17 @@ fn local_cue_guard_alpha(
     let bins = direction_power.first().map_or(0, |power| power[0].len());
     let (component_of, component_count) = local_cue_components(directions, pairs);
     let mut component_alpha = vec![vec![1.0_f64; bins]; component_count];
+    let features = dominant_spectral_features(direction_power, design_n, sample_rate);
 
     for bin in 0..bins {
-        if pairs.is_empty()
-            || band_weight(bin as f64 * f64::from(sample_rate) / design_n as f64) <= 0.0
+        let frequency = bin as f64 * f64::from(sample_rate) / design_n as f64;
+        if pairs.is_empty() || band_weight(frequency) <= 0.0
         {
             continue;
         }
         let local_gains = local_cue_gains_at_bin(
             local_ratios,
+            confidence,
             global_1khz,
             global_response,
             bin,
@@ -721,6 +1111,11 @@ fn local_cue_guard_alpha(
             let component = component_of[left];
             debug_assert_eq!(component, component_of[right]);
             for ear in 0..2 {
+                let protection = cue_pair_protection_weight(
+                    frequency,
+                    features[left][ear],
+                    features[right][ear],
+                );
                 let Some((allowed, raw_loss)) = local_cue_budget(
                     direction_power,
                     &local_gains,
@@ -728,6 +1123,7 @@ fn local_cue_guard_alpha(
                     right,
                     ear,
                     bin,
+                    protection,
                 ) else {
                     continue;
                 };
@@ -752,16 +1148,20 @@ fn local_cue_guard_alpha(
 
 fn local_cue_gains_at_bin(
     local_ratios: &[[Vec<f64>; 2]],
+    confidence: &[Vec<f64>],
     global_1khz: [f64; 2],
     global_response: &[Vec<f64>; 2],
     bin: usize,
 ) -> Vec<[f64; 2]> {
     local_ratios
         .iter()
-        .map(|ratio| {
+        .enumerate()
+        .map(|(direction, ratio)| {
             std::array::from_fn(|ear| {
                 let response = global_response[ear][bin].max(1.0e-30);
-                20.0 * (global_1khz[ear] * ratio[ear][bin] / response)
+                confidence[direction][bin]
+                    * 20.0
+                    * (global_1khz[ear] * ratio[ear][bin] / response)
                     .max(1.0e-30)
                     .log10()
             })
@@ -776,6 +1176,7 @@ fn local_cue_budget(
     right: usize,
     ear: usize,
     bin: usize,
+    protection: f64,
 ) -> Option<(f64, f64)> {
     let contrast = 10.0
         * (direction_power[left][ear][bin] / direction_power[right][ear][bin])
@@ -790,10 +1191,15 @@ fn local_cue_budget(
     } else {
         delta.max(0.0)
     };
-    let allowed = (LOCAL_CUE_LOSS_FRACTION * contrast.abs())
-        .min(LOCAL_CUE_MAX_LOSS_DB)
-        * LOCAL_CUE_DESIGN_MARGIN;
+    let allowed = local_cue_allowed_loss(contrast, protection);
     Some((allowed, raw_loss))
+}
+
+fn local_cue_allowed_loss(contrast_db: f64, protection: f64) -> f64 {
+    (LOCAL_CUE_LOSS_FRACTION * contrast_db.abs())
+        .min(LOCAL_CUE_MAX_LOSS_DB)
+        * LOCAL_CUE_DESIGN_MARGIN
+        / protection.max(1.0)
 }
 
 fn local_cue_guarded_response(global_response: f64, local_response: f64, alpha: f64) -> f64 {
@@ -945,6 +1351,103 @@ fn direction_smoothed_power_banks(
             .collect();
         Ok(banks.into_iter().unzip())
     }
+}
+
+fn local_confidence_matrix(
+    direction_power: &[[Vec<f64>; 2]],
+    kernels: &[Vec<(usize, f64)>],
+    geometric_confidence: &[f64],
+    design_n: usize,
+    sample_rate: u32,
+) -> Vec<Vec<f64>> {
+    let bins = direction_power.first().map_or(0, |power| power[0].len());
+    let centres: Vec<f64> = (-21..=12)
+        .map(|third| 1_000.0 * 2.0_f64.powf(third as f64 / 3.0))
+        .collect();
+    direction_power
+        .iter()
+        .enumerate()
+        .map(|(direction, _power)| {
+            if geometric_confidence[direction] <= 0.0 {
+                return vec![0.0_f64; bins];
+            }
+            let kernel = &kernels[direction];
+            let effective = 1.0
+                / kernel
+                    .iter()
+                    .map(|(_, weight)| weight * weight)
+                    .sum::<f64>()
+                    .max(1.0e-30);
+            let kernel_confidence = smoothstep(
+                LOCAL_MIN_EFFECTIVE_NEIGHBOURS,
+                LOCAL_FULL_EFFECTIVE_NEIGHBOURS,
+                effective,
+            );
+            let centre_confidence: Vec<f64> = centres
+                .iter()
+                .map(|frequency| {
+                    let position = frequency * design_n as f64 / f64::from(sample_rate);
+                    let ear_confidence = std::array::from_fn::<_, 2, _>(|ear| {
+                        let weighted_mean = kernel
+                            .iter()
+                            .map(|&(neighbour, weight)| {
+                                weight
+                                    * 10.0
+                                    * interpolate_linear(
+                                        &direction_power[neighbour][ear],
+                                        position,
+                                    )
+                                        .max(1.0e-30)
+                                        .log10()
+                            })
+                            .sum::<f64>();
+                        let variance = kernel
+                            .iter()
+                            .map(|&(neighbour, weight)| {
+                                let difference = 10.0
+                                    * interpolate_linear(
+                                        &direction_power[neighbour][ear],
+                                        position,
+                                    )
+                                        .max(1.0e-30)
+                                        .log10()
+                                    - weighted_mean;
+                                weight * difference * difference
+                            })
+                            .sum::<f64>()
+                            .max(0.0);
+                        inverse_smoothstep(
+                            LOCAL_SPECTRAL_CONFIDENCE_FULL_DB,
+                            LOCAL_SPECTRAL_CONFIDENCE_ZERO_DB,
+                            variance.sqrt(),
+                        )
+                    });
+                    geometric_confidence[direction]
+                        * kernel_confidence
+                        * ear_confidence[0].min(ear_confidence[1])
+                })
+                .collect();
+            (0..bins)
+                .map(|bin| {
+                    let frequency =
+                        bin as f64 * f64::from(sample_rate) / design_n as f64;
+                    if frequency <= centres[0] {
+                        return centre_confidence[0];
+                    }
+                    if frequency >= centres[centres.len() - 1] {
+                        return centre_confidence[centres.len() - 1];
+                    }
+                    let upper = centres.partition_point(|centre| *centre < frequency);
+                    let lower = upper - 1;
+                    let fraction = (frequency.ln() - centres[lower].ln())
+                        / (centres[upper].ln() - centres[lower].ln());
+                    centre_confidence[lower]
+                        + fraction
+                            * (centre_confidence[upper] - centre_confidence[lower])
+                })
+                .collect()
+        })
+        .collect()
 }
 
 fn local_power_from_kernels(
@@ -2079,61 +2582,12 @@ fn spherical_area_weights(cache: &[StereoIr]) -> Vec<f64> {
         .iter()
         .map(|ir| unit_direction(ir.azimuth, ir.elevation))
         .collect();
-    let samples = directions
-        .len()
-        .saturating_mul(AREA_SAMPLES_PER_DIRECTION)
-        .clamp(MIN_AREA_SAMPLES, MAX_AREA_SAMPLES);
-    let mut counts = vec![0_u32; directions.len()];
-    let golden = std::f64::consts::PI * (3.0 - 5.0_f64.sqrt());
-    let count_range = |start: usize, end: usize, counts: &mut [u32]| {
-        for sample in start..end {
-            let z = 1.0 - 2.0 * (sample as f64 + 0.5) / samples as f64;
-            let radius = (1.0 - z * z).max(0.0).sqrt();
-            let azimuth = golden * sample as f64;
-            let probe = [radius * azimuth.cos(), radius * azimuth.sin(), z];
-            let nearest = directions
-                .iter()
-                .enumerate()
-                .max_by(|(_, a), (_, b)| {
-                    (a[0] * probe[0] + a[1] * probe[1] + a[2] * probe[2])
-                        .total_cmp(&(b[0] * probe[0] + b[1] * probe[1] + b[2] * probe[2]))
-                })
-                .map(|(index, _)| index)
-                .unwrap_or(0);
-            counts[nearest] += 1;
-        }
-    };
-    if directions.len().saturating_mul(samples) >= PARALLEL_AREA_WORK && directions.len() > 1 {
-        const SAMPLE_CHUNK: usize = 1_024;
-        let chunks = samples.div_ceil(SAMPLE_CHUNK);
-        let partial: Vec<Vec<u32>> = (0..chunks)
-            .into_par_iter()
-            .map(|chunk| {
-                let mut local = vec![0_u32; directions.len()];
-                let start = chunk * SAMPLE_CHUNK;
-                count_range(start, (start + SAMPLE_CHUNK).min(samples), &mut local);
-                local
-            })
-            .collect();
-        for local in partial {
-            for (total, value) in counts.iter_mut().zip(local) {
-                *total += value;
-            }
-        }
-    } else {
-        count_range(0, samples, &mut counts);
-    }
-    let mut weights: Vec<f64> = counts.into_iter().map(f64::from).collect();
-    for weight in &mut weights {
-        if *weight == 0.0 {
-            *weight = 0.5;
-        }
-    }
-    let total: f64 = weights.iter().sum();
-    for weight in &mut weights {
-        *weight /= total.max(1.0);
-    }
-    weights
+    spherical_coverage(&directions)
+        .map(|coverage| coverage.area_weights)
+        .unwrap_or_else(|_| {
+            let weight = 1.0 / directions.len().max(1) as f64;
+            vec![weight; directions.len()]
+        })
 }
 
 fn unit_direction(azimuth: f64, elevation: f64) -> [f64; 3] {
@@ -2315,6 +2769,37 @@ mod tests {
             }
         }
         bank
+    }
+
+    fn fibonacci_directions(count: usize, upper_only: bool) -> Vec<[f64; 3]> {
+        let golden = std::f64::consts::PI * (3.0 - 5.0_f64.sqrt());
+        (0..count)
+            .map(|index| {
+                let z = if upper_only {
+                    (index as f64 + 0.5) / count as f64
+                } else {
+                    1.0 - 2.0 * (index as f64 + 0.5) / count as f64
+                };
+                let radius = (1.0 - z * z).max(0.0).sqrt();
+                let azimuth = golden * index as f64;
+                [radius * azimuth.cos(), radius * azimuth.sin(), z]
+            })
+            .collect()
+    }
+
+    fn bank_at_directions(
+        directions: &[[f64; 3]],
+        prototype: &StereoIr,
+    ) -> Vec<StereoIr> {
+        directions
+            .iter()
+            .map(|direction| StereoIr {
+                azimuth: (-direction[0]).atan2(direction[1]).to_degrees(),
+                elevation: direction[2].clamp(-1.0, 1.0).asin().to_degrees(),
+                dry: prototype.dry.clone(),
+                wet: Vec::new(),
+            })
+            .collect()
     }
 
     fn analysis_fft_len(cache: &[StereoIr]) -> usize {
@@ -3702,6 +4187,21 @@ mod tests {
                 alpha_dir_p90,
                 alpha_dir_max,
             ) = distribution(&mut direction_alpha_means);
+            let mut confidence_band = Vec::with_capacity(
+                model.confidence().len() * active_bins.len(),
+            );
+            for direction in model.confidence() {
+                confidence_band.extend(active_bins.iter().map(|&bin| direction[bin]));
+            }
+            let (
+                confidence_min,
+                confidence_p10,
+                confidence_median,
+                confidence_mean,
+                confidence_p90,
+                confidence_max,
+            ) = distribution(&mut confidence_band);
+            let coverage = model.coverage_summary();
             let alpha_limited = alpha_band.iter().filter(|alpha| **alpha < 0.999).count();
             let alpha_zero = alpha_band.iter().filter(|alpha| **alpha <= 0.001).count();
             let alpha_full_directions = model
@@ -3761,9 +4261,14 @@ mod tests {
                 .copied()
                 .fold(0.0_f64, f64::max);
             eprintln!(
-                "REAL_CUE {name} dirs={} sigma={:.3} prepare_ms={prepare_ms:.3} global_fb_mean_loss_db={gfb_mean:.4} global_fb_max_loss_db={gfb_max:.4} global_fb_flips={gfb_flips} global_el_mean_loss_db={gel_mean:.4} global_el_max_loss_db={gel_max:.4} global_el_flips={gel_flips} local_fb_mean_loss_db={lfb_mean:.4} local_fb_max_loss_db={lfb_max:.4} local_fb_flips={lfb_flips}/{lfb_count} local_el_mean_loss_db={lel_mean:.4} local_el_max_loss_db={lel_max:.4} local_el_flips={lel_flips}/{lel_count} fb_pairs={} fb_mean_loss_db={fb_mean:.4} fb_max_loss_db={fb_max:.4} fb_flips={fb_flips}/{fb_count} el_pairs={} el_mean_loss_db={el_mean:.4} el_max_loss_db={el_max:.4} el_flips={el_flips}/{el_count} alpha_bin_min={alpha_min:.4} alpha_bin_p10={alpha_p10:.4} alpha_bin_median={alpha_median:.4} alpha_bin_mean={alpha_mean:.4} alpha_bin_p90={alpha_p90:.4} alpha_bin_max={alpha_max:.4} alpha_limited={alpha_limited}/{} alpha_zero={alpha_zero} alpha_full_dirs={alpha_full_directions}/{} alpha_dir_min={alpha_dir_min:.4} alpha_dir_p10={alpha_dir_p10:.4} alpha_dir_median={alpha_dir_median:.4} alpha_dir_mean={alpha_dir_mean:.4} alpha_dir_p90={alpha_dir_p90:.4} alpha_dir_max={alpha_dir_max:.4} alpha_max_step={alpha_max_step:.4}@{alpha_max_step_hz:.1}Hz local_global_mean_abs_db={local_global_mean:.4} local_global_max_abs_db={local_global_max:.4} max_ild_change_db={max_ild_change:.4} global_ild_change_db={max_global_ild_change:.4} max_phase_change_rad={max_phase_change:.6} max_coherence_change={max_coherence_change:.6} global_coherence_change={max_global_coherence_change:.6} max_itd_samples={max_itd_samples}",
+                "REAL_CUE {name} dirs={} sigma={:.3} coverage45={:.4} max_cell_deg={:.3} max_area_ratio={:.3} empty_area={:.4} median_nn_deg={:.3} prepare_ms={prepare_ms:.3} global_fb_mean_loss_db={gfb_mean:.4} global_fb_max_loss_db={gfb_max:.4} global_fb_flips={gfb_flips} global_el_mean_loss_db={gel_mean:.4} global_el_max_loss_db={gel_max:.4} global_el_flips={gel_flips} local_fb_mean_loss_db={lfb_mean:.4} local_fb_max_loss_db={lfb_max:.4} local_fb_flips={lfb_flips}/{lfb_count} local_el_mean_loss_db={lel_mean:.4} local_el_max_loss_db={lel_max:.4} local_el_flips={lel_flips}/{lel_count} fb_pairs={} fb_mean_loss_db={fb_mean:.4} fb_max_loss_db={fb_max:.4} fb_flips={fb_flips}/{fb_count} el_pairs={} el_mean_loss_db={el_mean:.4} el_max_loss_db={el_max:.4} el_flips={el_flips}/{el_count} alpha_bin_min={alpha_min:.4} alpha_bin_p10={alpha_p10:.4} alpha_bin_median={alpha_median:.4} alpha_bin_mean={alpha_mean:.4} alpha_bin_p90={alpha_p90:.4} alpha_bin_max={alpha_max:.4} alpha_limited={alpha_limited}/{} alpha_zero={alpha_zero} alpha_full_dirs={alpha_full_directions}/{} alpha_dir_min={alpha_dir_min:.4} alpha_dir_p10={alpha_dir_p10:.4} alpha_dir_median={alpha_dir_median:.4} alpha_dir_mean={alpha_dir_mean:.4} alpha_dir_p90={alpha_dir_p90:.4} alpha_dir_max={alpha_dir_max:.4} alpha_max_step={alpha_max_step:.4}@{alpha_max_step_hz:.1}Hz confidence_min={confidence_min:.4} confidence_p10={confidence_p10:.4} confidence_median={confidence_median:.4} confidence_mean={confidence_mean:.4} confidence_p90={confidence_p90:.4} confidence_max={confidence_max:.4} local_global_mean_abs_db={local_global_mean:.4} local_global_max_abs_db={local_global_max:.4} max_ild_change_db={max_ild_change:.4} global_ild_change_db={max_global_ild_change:.4} max_phase_change_rad={max_phase_change:.6} max_coherence_change={max_coherence_change:.6} global_coherence_change={max_global_coherence_change:.6} max_itd_samples={max_itd_samples}",
                 raw.len(),
                 model.sigma_degrees(),
+                coverage.covered_45_fraction,
+                coverage.max_cell_radius_degrees,
+                coverage.max_area_ratio,
+                coverage.empty_area_fraction,
+                coverage.median_nearest_neighbour_degrees,
                 front_back.len(),
                 elevation.len(),
                 alpha_band.len(),
@@ -4042,6 +4547,9 @@ mod tests {
             .unwrap()
             .unwrap();
         let local_power = local_power_from_kernels(&smoothed, &kernels, bins);
+        let features =
+            dominant_spectral_features(&global_smoothed, design_n, TEST_RATE);
+        let confidence = model.confidence();
         let reference_position = 1_000.0 * design_n as f64 / f64::from(TEST_RATE);
         let references: Vec<[f64; 2]> = local_power
             .iter()
@@ -4090,15 +4598,24 @@ mod tests {
                             .max(1.0e-30)
                             .log10();
                     let local_change = left_gain - right_gain;
-                    let allowed = (LOCAL_CUE_LOSS_FRACTION * before.abs())
+                    let legacy_allowed = (LOCAL_CUE_LOSS_FRACTION * before.abs())
                         .min(LOCAL_CUE_MAX_LOSS_DB);
                     if before * local_change < 0.0
-                        && before.abs() - (before + local_change).abs() > allowed + 1.0e-9
+                        && before.abs() - (before + local_change).abs()
+                            > legacy_allowed + 1.0e-9
                     {
                         unguarded_violations += 1;
                     }
-                    let guarded_change = model.cue_alpha()[left][bin] * left_gain
-                        - model.cue_alpha()[right][bin] * right_gain;
+                    let left_effective_gain = confidence[left][bin] * left_gain;
+                    let right_effective_gain = confidence[right][bin] * right_gain;
+                    let protection = cue_pair_protection_weight(
+                        frequency,
+                        features[left][ear],
+                        features[right][ear],
+                    );
+                    let allowed = local_cue_allowed_loss(before, protection);
+                    let guarded_change = model.cue_alpha()[left][bin] * left_effective_gain
+                        - model.cue_alpha()[right][bin] * right_effective_gain;
                     if before * (before + guarded_change) < 0.0 {
                         guarded_flips += 1;
                     }
@@ -4143,6 +4660,269 @@ mod tests {
         );
         assert_eq!(guarded_flips, 0);
         assert!(guarded_max_loss_db <= LOCAL_CUE_MAX_LOSS_DB + 0.2);
+    }
+
+    #[test]
+    fn local_diffuse_field_cue_guard_weights_6_to_12_khz_and_pinna_features() {
+        assert!(cue_band_emphasis(1_000.0) < 0.01);
+        assert!(cue_band_emphasis(4_000.0) > 0.0);
+        assert!((cue_band_emphasis(8_000.0) - 1.0).abs() < 1.0e-12);
+        assert!((cue_band_emphasis(12_000.0) - 1.0).abs() < 1.0e-12);
+        assert!(cue_band_emphasis(14_000.0) > 0.0);
+        assert!(cue_band_emphasis(14_000.0) < 1.0);
+
+        let design_n = 4_096;
+        let bins = design_n / 2 + 1;
+        let mut shaped = vec![1.0_f64; bins];
+        let notch_hz = 8_000.0;
+        let peak_hz = 1_000.0 * 2.0_f64.powf(10.0 / 3.0);
+        let notch_position = notch_hz * design_n as f64 / f64::from(TEST_RATE);
+        let peak_position = peak_hz * design_n as f64 / f64::from(TEST_RATE);
+        for bin in notch_position.floor() as usize..=notch_position.ceil() as usize {
+            shaped[bin] = 10.0_f64.powf(-18.0 / 10.0);
+        }
+        for bin in peak_position.floor() as usize..=peak_position.ceil() as usize {
+            shaped[bin] = 10.0_f64.powf(12.0 / 10.0);
+        }
+        let flat = vec![1.0_f64; bins];
+        let power = vec![
+            [shaped.clone(), shaped.clone()],
+            [flat.clone(), flat.clone()],
+        ];
+        let features = dominant_spectral_features(&power, design_n, TEST_RATE);
+        let shaped_features = features[0][0];
+        let flat_features = features[1][0];
+        let notch = shaped_features.notch.expect("dominant notch was not found");
+        let peak = shaped_features.peak.expect("dominant peak was not found");
+        assert!((notch.frequency_hz - notch_hz).abs() < 1.0);
+        assert!((notch.prominence_db - 18.0).abs() < 0.05);
+        assert!((peak.frequency_hz - peak_hz).abs() < 1.0);
+        assert!((peak.prominence_db - 12.0).abs() < 0.05);
+        assert!(flat_features.notch.is_none());
+        assert!(flat_features.peak.is_none());
+
+        let at_notch =
+            cue_pair_protection_weight(notch_hz, shaped_features, flat_features);
+        let at_peak = cue_pair_protection_weight(peak_hz, shaped_features, flat_features);
+        let off_notch = cue_pair_protection_weight(
+            notch_hz * 2.0_f64.powf(1.0 / 6.0),
+            shaped_features,
+            flat_features,
+        );
+        let at_1khz = cue_pair_protection_weight(1_000.0, shaped_features, flat_features);
+        assert!(at_notch > 5.0);
+        assert!(at_peak > 5.0);
+        assert!(off_notch > at_1khz && off_notch < at_notch);
+
+        let shallow = CueSpectralFeatures {
+            notch: Some(DominantSpectralFeature {
+                frequency_hz: notch_hz,
+                prominence_db: 6.0,
+            }),
+            peak: None,
+        };
+        let shallow_weight =
+            cue_pair_protection_weight(notch_hz, shallow, flat_features);
+        assert!(shallow_weight > at_1khz && shallow_weight < at_notch);
+        assert!(
+            local_cue_allowed_loss(8.0, at_notch)
+                < local_cue_allowed_loss(8.0, shallow_weight)
+        );
+        assert!(
+            local_cue_allowed_loss(8.0, shallow_weight)
+                < local_cue_allowed_loss(8.0, at_1khz)
+        );
+
+        let mut left_power = vec![1.0_f64; bins];
+        let right_power = vec![1.0_f64; bins];
+        let unity = vec![1.0_f64; bins];
+        let mut ratios =
+            vec![[unity.clone(), unity.clone()], [unity.clone(), unity.clone()]];
+        for bin in 0..bins {
+            let frequency = bin as f64 * f64::from(TEST_RATE) / design_n as f64;
+            if (700.0..=1_400.0).contains(&frequency)
+                || (6_000.0..=10_500.0).contains(&frequency)
+            {
+                let octaves_from_8k = (frequency / 8_000.0).abs().log2();
+                left_power[bin] =
+                    2.0 + 0.8 * (-0.5 * (octaves_from_8k / 0.05).powi(2)).exp();
+                ratios[0][0][bin] = 0.8;
+                ratios[0][1][bin] = 0.8;
+            }
+        }
+        let guard = local_cue_guard_alpha(
+            &[
+                [left_power.clone(), left_power],
+                [right_power.clone(), right_power],
+            ],
+            &ratios,
+            [1.0, 1.0],
+            &[unity.clone(), unity.clone()],
+            &[(0, 1)],
+            &[vec![1.0; bins], vec![1.0; bins]],
+            design_n,
+            TEST_RATE,
+        );
+        let bin_1khz =
+            (1_000.0 * design_n as f64 / f64::from(TEST_RATE)).round() as usize;
+        let bin_8khz =
+            (8_000.0 * design_n as f64 / f64::from(TEST_RATE)).round() as usize;
+        assert!(guard.alpha[0][bin_8khz] < guard.alpha[0][bin_1khz] * 0.5);
+    }
+
+    #[test]
+    fn local_diffuse_field_coverage_gate_uses_spherical_area_and_neighbours() {
+        let dense_directions = fibonacci_directions(61, false);
+        let dense = spherical_coverage(&dense_directions).unwrap();
+        assert!(dense.accepted);
+        assert!(dense.covered_45_fraction >= LOCAL_MIN_COVERAGE_45_FRACTION);
+        assert!(dense.max_cell_radius_degrees <= LOCAL_MAX_COVERAGE_RADIUS_DEGREES);
+        assert!(dense.max_area_ratio <= LOCAL_MAX_AREA_RATIO);
+        assert!(dense.empty_area_fraction <= LOCAL_MAX_EMPTY_AREA_FRACTION);
+        assert!(dense
+            .direction_confidence
+            .iter()
+            .all(|confidence| *confidence > 0.999));
+
+        let hemisphere_directions = fibonacci_directions(61, true);
+        let hemisphere = spherical_coverage(&hemisphere_directions).unwrap();
+        assert!(!hemisphere.accepted);
+        assert!(hemisphere.covered_45_fraction < LOCAL_MIN_COVERAGE_45_FRACTION);
+
+        let golden = std::f64::consts::PI * (3.0 - 5.0_f64.sqrt());
+        let clustered_directions: Vec<[f64; 3]> = (0..61)
+            .map(|index| {
+                let polar = 22.0_f64.to_radians() * index as f64 / 60.0;
+                let azimuth = golden * index as f64;
+                [
+                    polar.sin() * azimuth.cos(),
+                    polar.sin() * azimuth.sin(),
+                    polar.cos(),
+                ]
+            })
+            .collect();
+        let clustered = spherical_coverage(&clustered_directions).unwrap();
+        assert!(!clustered.accepted);
+        assert!(clustered.covered_45_fraction < 0.5);
+
+        let mut duplicated_directions = fibonacci_directions(24, false);
+        duplicated_directions.push(duplicated_directions[0]);
+        let duplicated = spherical_coverage(&duplicated_directions).unwrap();
+        assert!(
+            duplicated.accepted,
+            "duplicated coverage summary: {:?}",
+            duplicated.summary()
+        );
+        assert_eq!(
+            duplicated
+                .direction_confidence
+                .iter()
+                .filter(|confidence| **confidence <= 0.0)
+                .count(),
+            1
+        );
+        assert!(duplicated.empty_area_fraction <= LOCAL_MAX_EMPTY_AREA_FRACTION);
+
+        let prototype = synthetic_bank(1, 96, 0).remove(0);
+        let partial_bank = bank_at_directions(&hemisphere_directions, &prototype);
+        let global = equalize_bank(
+            &mut partial_bank.clone(),
+            TEST_RATE,
+            Provenance::NotEqualized,
+        )
+        .unwrap()
+        .filter;
+        assert!(LocalDiffuseField::prepare(&partial_bank, TEST_RATE, &global)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn local_diffuse_field_confidence_falls_back_per_direction_and_band() {
+        let mut bank = synthetic_bank(24, 96, 0);
+        bank.push(bank[0].clone());
+        let mut global_bank = bank.clone();
+        let global = equalize_bank(&mut global_bank, TEST_RATE, Provenance::NotEqualized)
+            .unwrap()
+            .filter;
+        let model = LocalDiffuseField::prepare(&bank, TEST_RATE, &global)
+            .unwrap()
+            .unwrap();
+        let directions: Vec<_> = bank
+            .iter()
+            .map(|ir| unit_direction(ir.azimuth, ir.elevation))
+            .collect();
+        let coverage = spherical_coverage(&directions).unwrap();
+        let unsupported = coverage
+            .direction_confidence
+            .iter()
+            .enumerate()
+            .filter_map(|(index, confidence)| (*confidence <= 0.0).then_some(index))
+            .collect::<Vec<_>>();
+        assert_eq!(unsupported.len(), 1);
+        let unsupported = unsupported[0];
+        assert!(model.confidence()[unsupported]
+            .iter()
+            .all(|confidence| *confidence <= 0.0));
+        assert_eq!(model.filters()[unsupported].left, global.left);
+        assert_eq!(model.filters()[unsupported].right, global.right);
+        assert!(model
+            .filters()
+            .iter()
+            .enumerate()
+            .any(|(index, filter)| index != unsupported
+                && (filter.left != global.left || filter.right != global.right)));
+
+        let design_n = 4_096;
+        let bins = design_n / 2 + 1;
+        let low = vec![1.0_f64; bins];
+        let mut high = low.clone();
+        let lower_band_bin =
+            (1_000.0 * 2.0_f64.powf(8.0 / 3.0) * design_n as f64
+                / f64::from(TEST_RATE))
+            .floor() as usize;
+        let upper_band_bin =
+            (1_000.0 * 2.0_f64.powf(10.0 / 3.0) * design_n as f64
+                / f64::from(TEST_RATE))
+            .ceil() as usize;
+        for bin in lower_band_bin..=upper_band_bin {
+            high[bin] = 1.0e6;
+        }
+        let power: Vec<[Vec<f64>; 2]> = (0..8)
+            .map(|direction| {
+                let spectrum = if direction < 4 {
+                    low.clone()
+                } else {
+                    high.clone()
+                };
+                [spectrum.clone(), spectrum]
+            })
+            .collect();
+        let kernels = vec![
+            (0..8)
+                .map(|neighbour| (neighbour, 1.0 / 8.0))
+                .collect::<Vec<_>>();
+            8
+        ];
+        let confidence = local_confidence_matrix(
+            &power,
+            &kernels,
+            &[1.0; 8],
+            design_n,
+            TEST_RATE,
+        );
+        let bin_1khz =
+            (1_000.0 * design_n as f64 / f64::from(TEST_RATE)).round() as usize;
+        let bin_8khz =
+            (8_000.0 * design_n as f64 / f64::from(TEST_RATE)).round() as usize;
+        assert!(confidence[0][bin_1khz] > 0.999);
+        assert!(confidence[4][bin_1khz] > 0.999);
+        assert!(confidence[0][bin_8khz] <= 1.0e-12);
+        assert!(confidence[4][bin_8khz] <= 1.0e-12);
+        assert!(confidence
+            .iter()
+            .flatten()
+            .all(|value| value.is_finite() && (0.0..=1.0).contains(value)));
     }
 
     #[test]

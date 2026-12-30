@@ -1,4 +1,5 @@
-//! Experimental low-frequency finite-distance correction, not a measured NF-HRTF.
+//! Finite-distance binaural correction: geometric proximity cues below 1 kHz
+//! plus a compact, measured KU100 full-band near-field residual bank.
 //! ADM positions are normalized: metres_per_unit is an explicit user mapping.
 #[derive(Clone, Copy, Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,27 +59,12 @@ pub(crate) fn reflection_gain(
         .map_or(1.0, |r| 0.25 + 0.75 * r.clamp(0.20, 1.0))
 }
 
-/// Relative spherical-spreading ear gains referenced to the same direction at
-/// one ADM unit. Unity mean-square gain avoids adding a global inverse-distance
-/// volume law (the engine's distance gain owns loudness); this layer supplies
-/// the timbral near-field cues — bass build-up and interaural shading — that
-/// make "approaching" audible beyond raw level. The effect fades in below one
-/// unit and stays transparent on the unit sphere and beyond.
-pub fn gains(position: [f32; 3], head: Option<[f32; 4]>, settings: Settings) -> [f32; 2] {
-    if !settings.enabled || !settings.valid() || !position.iter().all(|x| x.is_finite()) {
-        return [1.0; 2];
-    }
-    let p = crate::spatial::head_relative_adm(position, head);
+fn legacy_gains(p: [f32; 3], settings: Settings) -> [f32; 2] {
     let norm = p.iter().map(|x| x * x).sum::<f32>().sqrt();
     if norm < 1e-6 {
         return [1.0; 2];
     }
     let r = (norm * settings.metres_per_unit).max(0.20);
-    // Fade across the documented 0.20 m floor -> 1.0 m reference. The old
-    // 0.6 -> 1.0 fade saturated inside 0.6 m, making frontal/rear distances
-    // between 0.2 m and 0.6 m acoustically identical. A monotonic ramp keeps
-    // the same endpoints while preserving a static distance cue throughout
-    // the supported range.
     if r >= 1.0 {
         return [1.0; 2];
     }
@@ -91,18 +77,294 @@ pub fn gains(position: [f32; 3], head: Option<[f32; 4]>, settings: Settings) -> 
     };
     let g = [ear_gain(-0.0875), ear_gain(0.0875)];
     let scale = (2.0 / (g[0] * g[0] + g[1] * g[1])).sqrt();
-    // Frontal/back bearings have near-equal ear paths, so the pairwise term
-    // alone is silent exactly where ADM music places its voices. Add a
-    // direction-independent proximity shelf: a source inside the reference
-    // sphere also sounds warmer (bass build-up) and more present.
     let shelf = 1.0 + 0.8 * fade;
     g.map(|ear| 1.0 + ((ear * scale) * shelf - 1.0) * fade)
+}
+
+/// Relative spherical-spreading ear gains referenced to the same direction at
+/// one ADM unit. Unity mean-square gain avoids adding a global inverse-distance
+/// volume law (the engine's distance gain owns loudness); this layer supplies
+/// the timbral near-field cues — bass build-up and interaural shading — that
+/// make "approaching" audible beyond raw level. The effect fades in below one
+/// unit and stays transparent on the unit sphere and beyond.
+pub fn gains(position: [f32; 3], head: Option<[f32; 4]>, settings: Settings) -> [f32; 2] {
+    if !settings.enabled || !settings.valid() || !position.iter().all(|x| x.is_finite()) {
+        return [1.0; 2];
+    }
+    let p = crate::spatial::head_relative_adm(position, head);
+    legacy_gains(p, settings)
+}
+
+/// Complete per-frame near-field target. `gain` keeps the established low-band
+/// geometry; the private direction/radius pair selects the measured full-band
+/// residual FIR in [`Filter`]. Values created with [`Target::from_gains`]
+/// preserve the legacy gain-only contract used by authored scenes and tests.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Target {
+    pub gain: [f32; 2],
+    direction: Option<[f32; 3]>,
+    radius: f32,
+}
+impl Target {
+    pub const fn identity() -> Self {
+        Self {
+            gain: [1.0; 2],
+            direction: None,
+            radius: 1.0,
+        }
+    }
+    pub const fn from_gains(gain: [f32; 2]) -> Self {
+        Self {
+            gain,
+            direction: None,
+            radius: 1.0,
+        }
+    }
+}
+impl Default for Target {
+    fn default() -> Self {
+        Self::identity()
+    }
+}
+
+pub fn target(position: [f32; 3], head: Option<[f32; 4]>, settings: Settings) -> Target {
+    if !settings.enabled || !settings.valid() || !position.iter().all(|x| x.is_finite()) {
+        return Target::identity();
+    }
+    let p = crate::spatial::head_relative_adm(position, head);
+    let norm = p.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if norm < 1e-6 {
+        return Target::identity();
+    }
+    let gain = legacy_gains(p, settings);
+    let radius = norm * settings.metres_per_unit;
+    if radius >= 1.0 {
+        return Target::identity();
+    }
+    Target {
+        gain,
+        direction: Some(p.map(|axis| axis / norm)),
+        radius,
+    }
+}
+
+const BANK: &[u8] = include_bytes!("../assets/near-field/ku100-nf-residual-v1.f32");
+const BANK_MAGIC: &[u8; 8] = b"SDAKNF01";
+const BANK_DIRECTIONS: usize = 642;
+const BANK_TAPS: usize = 32;
+const BANK_DISTANCES: usize = 2;
+const BANK_HEADER: usize = 8 + 3 * 4 + BANK_DISTANCES * 4;
+const BANK_DIRECTIONS_BYTES: usize = BANK_DIRECTIONS * 3 * 4;
+const BANK_TAPS_OFFSET: usize = BANK_HEADER + BANK_DIRECTIONS_BYTES;
+const BANK_EXPECTED_BYTES: usize =
+    BANK_TAPS_OFFSET + BANK_DIRECTIONS * BANK_DISTANCES * 2 * BANK_TAPS * 4;
+
+fn read_u32(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+}
+fn read_f32(bytes: &[u8], offset: usize) -> f32 {
+    f32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+}
+
+mod bank {
+    use super::*;
+
+    fn measured_direction(index: usize) -> [f32; 3] {
+        let offset = BANK_HEADER + index * 12;
+        [
+            read_f32(BANK, offset),
+            read_f32(BANK, offset + 4),
+            read_f32(BANK, offset + 8),
+        ]
+    }
+
+    fn measured_tap(index: usize, layer: usize, ear: usize, tap_index: usize) -> f32 {
+        let offset = BANK_TAPS_OFFSET
+            + ((((index * BANK_DISTANCES + layer) * 2 + ear) * BANK_TAPS + tap_index) * 4);
+        read_f32(BANK, offset)
+    }
+
+    /// Interpolate the nearest three measured directions and adjacent distance
+    /// layers. The bank fades to exact zero at 1.0 m; below the measured 0.5 m
+    /// limit it saturates at the 0.5 m layer instead of inventing a closer one.
+    pub(super) fn coefficients(
+        query_direction: [f32; 3],
+        radius: f32,
+        output: &mut [[f32; BANK_TAPS]; 2],
+    ) -> bool {
+        if !query_direction.iter().all(|v| v.is_finite())
+            || !radius.is_finite()
+            || radius >= 1.0
+        {
+            output.fill([0.0; BANK_TAPS]);
+            return false;
+        }
+        let mut nearest = [(f32::INFINITY, 0usize); 3];
+        for index in 0..BANK_DIRECTIONS {
+            let measured = measured_direction(index);
+            let distance = (1.0
+                - query_direction[0] * measured[0]
+                - query_direction[1] * measured[1]
+                - query_direction[2] * measured[2])
+                .max(0.0);
+            if distance < nearest[2].0 {
+                if distance < nearest[1].0 {
+                    nearest[2] = nearest[1];
+                    if distance < nearest[0].0 {
+                        nearest[1] = nearest[0];
+                        nearest[0] = (distance, index);
+                    } else {
+                        nearest[1] = (distance, index);
+                    }
+                } else {
+                    nearest[2] = (distance, index);
+                }
+            }
+        }
+        let weights = nearest.map(|(distance, _)| 1.0 / (distance + 0.002).powi(2));
+        let weight_sum = weights.iter().sum::<f32>();
+        let (layer_a, layer_b, alpha) = if radius <= 0.5 {
+            (0, 0, 0.0)
+        } else if radius < 0.75 {
+            (0, 1, (radius - 0.5) / 0.25)
+        } else {
+            (1, 1, (radius - 0.75) / 0.25)
+        };
+        for ear in 0..2 {
+            for tap_index in 0..BANK_TAPS {
+                let mut value = 0.0;
+                for (weight, (_, index)) in weights.iter().zip(nearest) {
+                    let a = measured_tap(index, layer_a, ear, tap_index);
+                    let b = if layer_b == layer_a {
+                        a
+                    } else {
+                        measured_tap(index, layer_b, ear, tap_index)
+                    };
+                    value += weight * (a + alpha * (b - a));
+                }
+                output[ear][tap_index] = if layer_a == 1 && radius >= 0.75 {
+                    // Both measured layers are 0.75 m; fade this residual to
+                    // exact identity at the 1.0 m reference.
+                    value * (1.0 - alpha) / weight_sum
+                } else {
+                    value / weight_sum
+                };
+            }
+        }
+        true
+    }
+}
+
+#[derive(Clone)]
+struct Spectral {
+    ring: [[f32; BANK_TAPS]; 2],
+    cursor: usize,
+    current: [[f32; BANK_TAPS]; 2],
+    target: [[f32; BANK_TAPS]; 2],
+    last_direction: Option<[f32; 3]>,
+    last_radius: f32,
+    slew_countdown: u8,
+    slew_steps: u8,
+    smoothing_remaining: u16,
+    tail_remaining: u16,
+}
+impl Default for Spectral {
+    fn default() -> Self {
+        Self {
+            ring: [[0.0; BANK_TAPS]; 2],
+            cursor: 0,
+            current: [[0.0; BANK_TAPS]; 2],
+            target: [[0.0; BANK_TAPS]; 2],
+            last_direction: None,
+            last_radius: 0.0,
+            slew_countdown: 0,
+            slew_steps: 0,
+            smoothing_remaining: 0,
+            tail_remaining: 0,
+        }
+    }
+}
+impl Spectral {
+    fn is_bypassed(&self) -> bool {
+        self.smoothing_remaining == 0
+            && self.tail_remaining == 0
+            && self.current.iter().all(|ear| ear.iter().all(|tap| *tap == 0.0))
+    }
+    fn process(&mut self, input: [f32; 2], target: Target) -> [f32; 2] {
+        let active = target.direction.is_some();
+        if let Some(direction) = target.direction {
+            let changed = self.last_direction.is_none_or(|last| {
+                let dot = last[0] * direction[0] + last[1] * direction[1] + last[2] * direction[2];
+                dot < 0.999_995 || (self.last_radius - target.radius).abs() > 0.005
+            });
+            if changed {
+                bank::coefficients(direction, target.radius, &mut self.target);
+                self.last_direction = Some(direction);
+                self.last_radius = target.radius;
+                self.slew_countdown = 0;
+                self.slew_steps = 60;
+            }
+            self.smoothing_remaining = 960;
+        } else {
+            if self.last_direction.take().is_some() {
+                self.target.fill([0.0; BANK_TAPS]);
+                self.slew_countdown = 0;
+                self.slew_steps = 60;
+            }
+        }
+        if self.slew_steps > 0 && self.slew_countdown == 0 {
+            let divisor = f32::from(self.slew_steps);
+            for ear in 0..2 {
+                for tap in 0..BANK_TAPS {
+                    let difference = self.target[ear][tap] - self.current[ear][tap];
+                    if self.slew_steps == 1 || difference.abs() < 1e-7 {
+                        self.current[ear][tap] = self.target[ear][tap];
+                    } else {
+                        self.current[ear][tap] += difference / divisor;
+                    }
+                }
+            }
+            self.slew_steps -= 1;
+            self.slew_countdown = 16;
+        } else if self.slew_countdown > 0 {
+            self.slew_countdown -= 1;
+        }
+        if !active && self.smoothing_remaining > 0 {
+            self.smoothing_remaining -= 1;
+        }
+
+        let mut output = input;
+        if self.tail_remaining > 0 || input != [0.0; 2] {
+            for ear in 0..2 {
+                self.ring[ear][self.cursor] = input[ear];
+            }
+            for ear in 0..2 {
+                let mut sum = 0.0;
+                for tap in 0..BANK_TAPS {
+                    let mut index = self.cursor + BANK_TAPS - tap;
+                    if index >= BANK_TAPS {
+                        index -= BANK_TAPS;
+                    }
+                    sum += self.current[ear][tap] * self.ring[ear][index];
+                }
+                output[ear] = input[ear] + sum;
+            }
+            self.cursor = (self.cursor + 1) % BANK_TAPS;
+            if input != [0.0; 2] {
+                self.tail_remaining = BANK_TAPS as u16;
+            } else {
+                self.tail_remaining -= 1;
+            }
+        }
+        output
+    }
 }
 
 pub struct Filter {
     low: [f32; 2],
     previous: [f32; 2],
     gain: [f32; 2],
+    spectral: Spectral,
 }
 impl Default for Filter {
     fn default() -> Self {
@@ -110,18 +372,18 @@ impl Default for Filter {
             low: [0.0; 2],
             previous: [0.0; 2],
             gain: [1.0; 2],
+            spectral: Spectral::default(),
         }
     }
 }
 impl Filter {
     pub fn is_bypassed(&self) -> bool {
-        self.gain == [1.0; 2]
+        self.gain == [1.0; 2] && self.spectral.is_bypassed()
     }
-    pub fn process(&mut self, input: [f32; 2], target: [f32; 2]) -> [f32; 2] {
+    pub fn process(&mut self, input: [f32; 2], target: Target) -> [f32; 2] {
         // Fixed 48 kHz internal renderer. 700 Hz one-pole shelf, 20 ms smoothing.
-        // Keep correction below the main pinna-cue region. No second
-        // propagation/ITD delay is added; this is a minimum-phase shelf.
-        std::array::from_fn(|ear| {
+        // It retains the established bass/proximity cue below the pinna region.
+        let low = std::array::from_fn(|ear| {
             // Bilinear one-pole at 700 Hz: an explicit zero at Nyquist removes
             // the old exponential pole's high-band feedthrough. Coefficients
             // are fixed (k=tan(pi*700/48000)); no runtime trigonometry needed.
@@ -134,12 +396,13 @@ impl Filter {
             if self.low[ear].abs() < 1e-20 {
                 self.low[ear] = 0.0;
             }
-            self.gain[ear] += (target[ear] - self.gain[ear]) / 960.0;
-            if (target[ear] - self.gain[ear]).abs() < 1e-4 {
-                self.gain[ear] = target[ear];
+            self.gain[ear] += (target.gain[ear] - self.gain[ear]) / 960.0;
+            if (target.gain[ear] - self.gain[ear]).abs() < 1e-4 {
+                self.gain[ear] = target.gain[ear];
             }
             input[ear] + (self.gain[ear] - 1.0) * self.low[ear]
-        })
+        });
+        self.spectral.process(low, target)
     }
 }
 
@@ -149,15 +412,16 @@ mod tests {
     #[test]
     fn silent_tail_settles_without_subnormal_state() {
         let mut filter = Filter::default();
+        let target = Target::from_gains([1.3, 0.6]);
         for _ in 0..1024 {
-            filter.process([0.1, -0.1], [1.3, 0.6]);
+            filter.process([0.1, -0.1], target);
         }
         for _ in 0..4096 {
-            filter.process([0.0; 2], [1.3, 0.6]);
+            filter.process([0.0; 2], target);
         }
         assert_eq!(filter.low, [0.0; 2]);
-        assert_eq!(filter.process([0.0; 2], [1.3, 0.6]), [0.0; 2]);
-        assert!(filter.process([0.1; 2], [1.3, 0.6])[0] > 0.1);
+        assert_eq!(filter.process([0.0; 2], target), [0.0; 2]);
+        assert!(filter.process([0.1; 2], target)[0] > 0.1);
     }
     fn render(
         enabled: bool,
@@ -330,13 +594,15 @@ mod tests {
     #[test]
     fn bypass_is_exact_and_toggle_is_smooth() {
         let mut f = Filter::default();
+        let unity = Target::from_gains([1.0; 2]);
+        let modified = Target::from_gains([1.3, 0.55]);
         for i in 0..4800 {
             let x = (i as f32 * 0.17).sin();
-            assert_eq!(f.process([x, x], [1.0; 2]), [x, x]);
+            assert_eq!(f.process([x, x], unity), [x, x]);
         }
-        let mut previous = f.process([0.1; 2], [1.0; 2]);
+        let mut previous = f.process([0.1; 2], unity);
         for i in 0..24000 {
-            let output = f.process([0.1; 2], if i < 4800 { [1.3, 0.55] } else { [1.0; 2] });
+            let output = f.process([0.1; 2], if i < 4800 { modified } else { unity });
             assert!(output.iter().all(|x| x.is_finite()));
             if i > 100 {
                 assert!((output[0] - previous[0]).abs() < 0.001);
@@ -382,7 +648,7 @@ mod tests {
 
     #[test]
     fn near_field_shelf_does_not_leak_a_constant_high_frequency_gain() {
-        let target = [1.3, 0.6];
+        let target = Target::from_gains([1.3, 0.6]);
         for hz in [125.0, 700.0, 4000.0, 8000.0, 16000.0] {
             let mut f = Filter::default();
             let mut input_energy = 0.0_f64;
@@ -406,5 +672,80 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn measured_full_band_bank_is_valid_directional_and_distance_sensitive() {
+        assert_eq!(&BANK[..8], BANK_MAGIC);
+        assert_eq!(BANK.len(), BANK_EXPECTED_BYTES);
+        assert_eq!(read_u32(BANK, 8) as usize, BANK_DIRECTIONS);
+        assert_eq!(read_u32(BANK, 12) as usize, BANK_TAPS);
+        assert_eq!(read_u32(BANK, 16) as usize, BANK_DISTANCES);
+        assert_eq!(read_f32(BANK, 20), 0.5);
+        assert_eq!(read_f32(BANK, 24), 0.75);
+
+        let mut front_close = [[0.0; BANK_TAPS]; 2];
+        let mut front_farther = [[0.0; BANK_TAPS]; 2];
+        let mut left_close = [[0.0; BANK_TAPS]; 2];
+        assert!(bank::coefficients([0.0, 1.0, 0.0], 0.5, &mut front_close));
+        assert!(bank::coefficients([0.0, 1.0, 0.0], 0.9, &mut front_farther));
+        assert!(bank::coefficients([-1.0, 0.0, 0.0], 0.5, &mut left_close));
+        assert_ne!(front_close, left_close);
+        let close_energy: f32 = front_close
+            .iter()
+            .flatten()
+            .map(|tap| tap * tap)
+            .sum();
+        let farther_energy: f32 = front_farther
+            .iter()
+            .flatten()
+            .map(|tap| tap * tap)
+            .sum();
+        assert!(close_energy > farther_energy);
+
+        // A 4 kHz projection proves the measured residual reaches the pinna
+        // band rather than being another sub-1 kHz shelf.
+        let mut real = 0.0_f64;
+        let mut imaginary = 0.0_f64;
+        for (tap, coefficient) in front_close[0].iter().enumerate() {
+            let phase =
+                std::f64::consts::TAU * 4_000.0 * tap as f64 / f64::from(48_000_u32);
+            real += f64::from(*coefficient) * phase.cos();
+            imaginary -= f64::from(*coefficient) * phase.sin();
+        }
+        assert!(real.hypot(imaginary) > 0.02);
+
+        assert!(bank::coefficients([0.0, 1.0, 0.0], 1.0, &mut front_close) == false);
+        assert_eq!(front_close, [[0.0; BANK_TAPS]; 2]);
+    }
+
+    #[test]
+    fn spatial_targets_reach_the_full_band_filter_and_bypass_again() {
+        let settings = Settings {
+            enabled: true,
+            ..Default::default()
+        };
+        let close = target([0.0, 0.5, 0.0], None, settings);
+        assert!(close.direction.is_some());
+        assert_eq!(close.gain, gains([0.0, 0.5, 0.0], None, settings));
+        assert_eq!(target([0.0, 1.0, 0.0], None, settings), Target::identity());
+
+        let mut full = Filter::default();
+        let mut legacy = Filter::default();
+        let mut difference = 0.0_f32;
+        for i in 0..4800 {
+            let x = if i % 97 == 0 { 0.2 } else { -0.02 };
+            let a = full.process([x, -x], close);
+            let b = legacy.process([x, -x], Target::from_gains(close.gain));
+            difference += (a[0] - b[0]).abs() + (a[1] - b[1]).abs();
+        }
+        assert!(difference > 0.01, "measured bank did not reach PCM");
+
+        let unity = Target::identity();
+        for _ in 0..12_000 {
+            let _ = full.process([0.0; 2], unity);
+        }
+        assert!(full.is_bypassed());
+        assert_eq!(full.process([0.25, -0.25], unity), [0.25, -0.25]);
     }
 }

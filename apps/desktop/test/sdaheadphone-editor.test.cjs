@@ -30,6 +30,27 @@ test("native authoring, file export/import and corrupted files", async t => {
   await assert.rejects(editor.operation({ op: "import" }), /digest_mismatch/);
   document.bands[0].q = 0; await assert.rejects(editor.operation({ op: "validate", document }), /invalid_dsp/);
 });
+test("native editor preserves per-ear v1.3 FIR and rejects invalid FIR", async t => {
+  await fs.access(tool); const root = await temporary(t), saved = path.join(root, "Fir.sdaheadphone"); let opened = saved;
+  const editor = createHeadphoneEditor({ root: () => path.join(root, "work"), executable: () => tool, parent: () => null,
+    dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [opened] }), showSaveDialog: async () => ({ canceled: false, filePath: saved }) }, nativeApply: async () => true });
+  t.after(() => editor.close());
+  const document = JSON.parse(await fs.readFile(source, "utf8")); document.profileId = (await editor.operation({ op: "new" })).profileId;
+  document.preampDb = null; document.bands = [];
+  document.hptf = { left: { bands: [], gainDb: 0, delaySamples: 0, inverted: false, firCoefficients: [0, 0.25, 0.75, 0] },
+    right: { bands: [], gainDb: 0, delaySamples: 0, inverted: false, firCoefficients: [0.5, -0.5] } };
+  const built = await editor.operation({ op: "validate", document });
+  assert.deepEqual(built.document.hptf.left.firCoefficients, document.hptf.left.firCoefficients);
+  assert.deepEqual(built.document.hptf.right.firCoefficients, document.hptf.right.firCoefficients);
+  const exported = await editor.operation({ op: "save", document }); const bytes = await fs.readFile(saved);
+  assert.equal(bytes.readUInt16LE(10), 3); assert.equal(exported.summary.id, built.summary.id);
+  const imported = await editor.operation({ op: "import" }); assert.deepEqual(imported.document.hptf, document.hptf);
+  const maxFir = Array(1024).fill(0); maxFir[0] = 1; document.hptf.left.firCoefficients = maxFir;
+  const maximum = await editor.operation({ op: "validate", document });
+  assert.deepEqual(maximum.document.hptf.left.firCoefficients, maxFir);
+  document.hptf.left.firCoefficients = Array(1025).fill(0); await assert.rejects(editor.operation({ op: "validate", document }), /array too large|HPTF/);
+  document.hptf.left.firCoefficients = [65]; await assert.rejects(editor.operation({ op: "validate", document }), /HPTF/);
+});
 test("pinned TLS refuses the wrong certificate before sending a token", async t => {
   const certificate = require("../remote-certificate.cjs").createRemoteCertificate(); let requests = 0;
   const server = https.createServer(certificate, (request, response) => { requests++; assert.equal(request.headers.authorization, "Bearer synthetic-token"); response.end(JSON.stringify({ ok: true })); });

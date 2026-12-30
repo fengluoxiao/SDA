@@ -1,5 +1,6 @@
 //! Native, fixed output-device compensation after the stereo merge. No song
-//! measurement, delay line, PCM persistence or content-dependent gain.
+//! measurement, PCM persistence or content-dependent gain. Delay lines are
+//! bounded per-ear profile compensation.
 // Keep the short low-frequency cascade in f64 until the final stereo sample.
 // Rounding each section back to f32 accumulates different errors in delayed or
 // differently scaled ear signals; coefficients and histories remain native.
@@ -124,13 +125,83 @@ pub fn profile_for_binding(
 }
 
 #[derive(Clone)]
+struct DelayLine {
+    buffer: Vec<f64>,
+    cursor: usize,
+}
+impl DelayLine {
+    fn new(samples: usize) -> Self {
+        Self {
+            buffer: vec![0.0; samples],
+            cursor: 0,
+        }
+    }
+    fn process(&mut self, input: f64) -> f64 {
+        if self.buffer.is_empty() {
+            return input;
+        }
+        let output = self.buffer[self.cursor];
+        self.buffer[self.cursor] = input;
+        self.cursor = (self.cursor + 1) % self.buffer.len();
+        output
+    }
+    fn clear(&mut self) {
+        self.buffer.fill(0.0);
+        self.cursor = 0;
+    }
+}
+
+#[derive(Clone)]
+struct FirFilter {
+    coefficients: Vec<f64>,
+    history: Vec<f64>,
+    cursor: usize,
+}
+impl FirFilter {
+    fn new(coefficients: &[f64]) -> Self {
+        Self {
+            coefficients: coefficients.to_vec(),
+            history: vec![0.0; coefficients.len()],
+            cursor: 0,
+        }
+    }
+    fn process(&mut self, input: f64) -> f64 {
+        let length = self.coefficients.len();
+        if length == 0 {
+            return input;
+        }
+        self.history[self.cursor] = input;
+        let (head, tail) = self.history.split_at(self.cursor + 1);
+        let head_output = self.coefficients[..head.len()]
+            .iter()
+            .zip(head.iter().rev())
+            .map(|(coefficient, sample)| coefficient * sample)
+            .sum::<f64>();
+        let tail_output = self.coefficients[head.len()..]
+            .iter()
+            .zip(tail.iter().rev())
+            .map(|(coefficient, sample)| coefficient * sample)
+            .sum::<f64>();
+        self.cursor = (self.cursor + 1) % length;
+        head_output + tail_output
+    }
+    fn clear(&mut self) {
+        self.history.fill(0.0);
+        self.cursor = 0;
+    }
+}
+
+#[derive(Clone)]
 pub struct Bank {
     profile: Profile,
     id: String,
     revision: u64,
     monitor: Option<crate::monitor::Settings>,
     filters: Option<[Vec<FixedBiquad>; 2]>,
+    firs: Option<[FirFilter; 2]>,
     gain: f64,
+    ear_gain: Option<[f64; 2]>,
+    delays: Option<[DelayLine; 2]>,
 }
 impl Bank {
     fn new(profile: Profile, rate: u32) -> Result<Self, String> {
@@ -156,15 +227,18 @@ impl Bank {
             revision: 0,
             monitor: None,
             filters,
+            firs: None,
             gain: match profile {
                 Profile::Reference => 1.0,
                 Profile::SonyWh1000Xm5 => 10.0_f64.powf(f64::from(XM5_PREAMP_DB) / 20.0),
             },
+            ear_gain: None,
+            delays: None,
         })
     }
     /// Called on the native control/preparation thread, never per sample.
     pub fn prepared(p: &sda_headphone::Prepared, revision: u64) -> Self {
-        let stages = p
+        let shared = p
             .coefficients
             .iter()
             .map(|&c| FixedBiquad {
@@ -173,17 +247,47 @@ impl Bank {
                 z2: 0.0,
             })
             .collect::<Vec<_>>();
+        let mut left = shared.clone();
+        let mut right = shared;
+        let mut firs = None;
+        let mut ear_gain = None;
+        let mut delays = None;
+        if let Some(hptf) = &p.hptf {
+            left.extend(hptf.left.coefficients.iter().map(|&c| FixedBiquad {
+                c,
+                z1: 0.0,
+                z2: 0.0,
+            }));
+            right.extend(hptf.right.coefficients.iter().map(|&c| FixedBiquad {
+                c,
+                z1: 0.0,
+                z2: 0.0,
+            }));
+            if !hptf.left.fir_coefficients.is_empty() || !hptf.right.fir_coefficients.is_empty() {
+                firs = Some([
+                    FirFilter::new(&hptf.left.fir_coefficients),
+                    FirFilter::new(&hptf.right.fir_coefficients),
+                ]);
+            }
+            ear_gain = Some([hptf.left.gain, hptf.right.gain]);
+            if hptf.left.delay_samples > 0 || hptf.right.delay_samples > 0 {
+                delays = Some([
+                    DelayLine::new(hptf.left.delay_samples),
+                    DelayLine::new(hptf.right.delay_samples),
+                ]);
+            }
+        }
+        let filters = (!left.is_empty() || !right.is_empty()).then_some([left, right]);
         Self {
             profile: Profile::Reference,
             id: p.file_sha256.clone(),
             revision,
             monitor: p.monitor.clone(),
-            filters: if stages.is_empty() && p.gain == 1.0 {
-                None
-            } else {
-                Some([stages.clone(), stages])
-            },
+            filters,
+            firs,
             gain: p.gain,
+            ear_gain,
+            delays,
         }
     }
     pub fn identity(revision: u64) -> Self {
@@ -199,19 +303,68 @@ impl Bank {
     }
     pub fn active(&self) -> bool {
         self.monitor.as_ref().is_some_and(|m| m.enabled)
-            || self.filters.as_ref().is_some_and(|f| !f[0].is_empty())
+            || self
+                .filters
+                .as_ref()
+                .is_some_and(|f| !f[0].is_empty() || !f[1].is_empty())
+            || self.firs.is_some()
             || self.gain != 1.0
+            || self
+                .ear_gain
+                .is_some_and(|gains| gains[0] != 1.0 || gains[1] != 1.0)
+            || self.delays.is_some()
+    }
+    fn warmup_frames(&self) -> usize {
+        (0..2)
+            .map(|ear| {
+                let delay = self
+                    .delays
+                    .as_ref()
+                    .map_or(0, |delays| delays[ear].buffer.len());
+                let fir = self
+                    .firs
+                    .as_ref()
+                    .map_or(0, |firs| firs[ear].coefficients.len().saturating_sub(1));
+                delay + fir
+            })
+            .max()
+            .unwrap_or(0)
     }
     fn process(&mut self, input: [f32; 2]) -> [f32; 2] {
-        let Some(filters) = &mut self.filters else {
+        if self.filters.is_none()
+            && self.firs.is_none()
+            && self.gain == 1.0
+            && self.ear_gain.is_none()
+            && self.delays.is_none()
+        {
             return input;
-        };
+        }
+        let Self {
+            filters,
+            firs,
+            gain,
+            ear_gain,
+            delays,
+            ..
+        } = self;
         std::array::from_fn(|ear| {
             let mut x = f64::from(input[ear]);
-            for stage in &mut filters[ear] {
-                x = stage.process(x);
+            if let Some(filters) = filters {
+                for stage in &mut filters[ear] {
+                    x = stage.process(x);
+                }
             }
-            (x * self.gain) as f32
+            if let Some(firs) = firs {
+                x = firs[ear].process(x);
+            }
+            x *= *gain;
+            if let Some(gains) = ear_gain {
+                x *= gains[ear];
+            }
+            if let Some(delays) = delays {
+                x = delays[ear].process(x);
+            }
+            x as f32
         })
     }
 }
@@ -303,12 +456,17 @@ impl Processor {
     }
     pub(crate) fn process(&mut self, input: [f32; 2]) -> [f32; 2] {
         let a = self.current.process(input);
-        let Some(next) = &mut self.next else { return a };
+        let Some(next) = &mut self.next else {
+            return a;
+        };
+        // Fill the new FIR histories and delay lines before fading, so neither
+        // path fades toward an empty initial state during a transition.
+        let warmup = next.warmup_frames();
         let b = next.process(input);
-        let mix = self.frame as f32 / self.fade as f32;
+        let mix = self.frame.saturating_sub(warmup) as f32 / self.fade as f32;
         let result = std::array::from_fn(|ear| a[ear] * (1.0 - mix) + b[ear] * mix);
         self.frame += 1;
-        if self.frame >= self.fade {
+        if self.frame >= warmup + self.fade {
             self.current = self.next.take().unwrap();
             self.frame = 0;
             self.next = self.queued.take().filter(|bank| bank.id != self.current.id);
@@ -327,6 +485,16 @@ impl Processor {
                 }
             }
         }
+        if let Some(delays) = &mut self.current.delays {
+            for delay in delays {
+                delay.clear();
+            }
+        }
+        if let Some(firs) = &mut self.current.firs {
+            for fir in firs {
+                fir.clear();
+            }
+        }
         self.next = None;
         self.queued = None;
         self.frame = 0;
@@ -336,6 +504,302 @@ impl Processor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn hptf_prepared(hptf: sda_headphone::Hptf, preamp_db: Option<f64>) -> sda_headphone::Prepared {
+        let document = sda_headphone::Document {
+            profile_id: "12272f9e-a3f2-4f64-905b-24d9062b9f6f".into(),
+            meta: serde_json::json!({"schema":"sdaheadphone.meta/1","name":"Per-ear HPTF","manufacturer":"","model":"","author":"Test","creationKind":"manual","scope":"model","rendererSampleRate":48000,"stereoMode":"shared-coefficients","conditions":{"anc":"unspecified","vendorEq":"off","padsOrTips":"stock","connection":"unspecified","firmware":"unspecified"},"description":""}),
+            preamp_db,
+            bands: vec![],
+            sources: serde_json::json!({"schema":"sdaheadphone.sources/1","entries":[{"id":"author","kind":"manual","title":"Original configuration"}]}),
+            licenses: serde_json::json!({"schema":"sdaheadphone.licenses/1","entries":[{"sourceIds":["author"],"license":"CC0-1.0","attribution":"Test","text":"Original test data, CC0-1.0."}]}),
+            monitor: None,
+            hptf: Some(hptf),
+        };
+        let profile = sda_headphone::decode(&sda_headphone::encode(&document).unwrap()).unwrap();
+        (*profile.prepared).clone()
+    }
+
+    #[test]
+    fn per_ear_hptf_applies_independent_delay_polarity_and_gain() {
+        let prepared = hptf_prepared(
+            sda_headphone::Hptf {
+                left: sda_headphone::HptfEar {
+                    delay_samples: 2,
+                    inverted: true,
+                    ..Default::default()
+                },
+                right: sda_headphone::HptfEar {
+                    delay_samples: 5,
+                    ..Default::default()
+                },
+            },
+            Some(0.0),
+        );
+        let mut processor = Processor::new(48000);
+        let bank = Bank::prepared(&prepared, 1);
+        assert!(bank.active());
+        processor.install(bank, true);
+        let mut output = Vec::new();
+        for frame in 0..8 {
+            output.push(processor.process(if frame == 0 { [1.0, 1.0] } else { [0.0; 2] }));
+        }
+        for (index, frame) in output.iter().enumerate() {
+            assert!((frame[0] - if index == 2 { -1.0 } else { 0.0 }).abs() < 1e-7);
+            assert!((frame[1] - if index == 5 { 1.0 } else { 0.0 }).abs() < 1e-7);
+        }
+        processor.reset();
+        for frame in 0..6 {
+            let output = processor.process(if frame == 0 { [1.0, 1.0] } else { [0.0; 2] });
+            assert!((output[0] - if frame == 2 { -1.0 } else { 0.0 }).abs() < 1e-7);
+            assert!((output[1] - if frame == 5 { 1.0 } else { 0.0 }).abs() < 1e-7);
+        }
+    }
+
+    #[test]
+    fn per_ear_hptf_filters_are_independent_and_share_fixed_headroom() {
+        let prepared = hptf_prepared(
+            sda_headphone::Hptf {
+                left: sda_headphone::HptfEar {
+                    bands: vec![sda_headphone::Band {
+                        kind: sda_headphone::Kind::Peaking,
+                        frequency_hz: 1000.0,
+                        q: 1.0,
+                        gain_db: 6.0,
+                    }],
+                    ..Default::default()
+                },
+                right: Default::default(),
+            },
+            None,
+        );
+        assert!((prepared.preamp_db + 6.5).abs() < 1e-9);
+        assert!(prepared.maximum_response_db <= -0.499);
+        assert!(
+            (prepared.response_db_for_ear(0, 1000.0)
+                - prepared.response_db_for_ear(1, 1000.0)
+                - 6.0)
+                .abs()
+                < 1e-6
+        );
+        let mut processor = Processor::new(48000);
+        processor.install(Bank::prepared(&prepared, 2), true);
+        let left = processor.process([1.0, 0.0]);
+        let right = processor.process([0.0, 1.0]);
+        assert!(left[0].abs() > 0.4);
+        assert!((right[1] - prepared.gain as f32).abs() < 1e-7);
+        assert!(left[0] > 0.0 && right[1] > 0.0);
+        assert!((left[0] - right[1]).abs() > 0.02);
+    }
+
+    #[test]
+    fn per_ear_hptf_fir_applies_fractional_delay_phase_and_reset() {
+        let prepared = hptf_prepared(
+            sda_headphone::Hptf {
+                left: sda_headphone::HptfEar {
+                    fir_coefficients: vec![0.0, 0.25, 0.75, 0.0],
+                    ..Default::default()
+                },
+                right: sda_headphone::HptfEar {
+                    fir_coefficients: vec![0.5, -0.5],
+                    ..Default::default()
+                },
+            },
+            Some(0.0),
+        );
+        let mut processor = Processor::new(48000);
+        let bank = Bank::prepared(&prepared, 3);
+        assert!(bank.active());
+        assert_eq!(bank.warmup_frames(), 3);
+        processor.install(bank, true);
+        for frame in 0..4 {
+            let output = processor.process(if frame == 0 { [1.0, 1.0] } else { [0.0; 2] });
+            let expected = match frame {
+                0 => [0.0, 0.5],
+                1 => [0.25, -0.5],
+                2 => [0.75, 0.0],
+                _ => [0.0, 0.0],
+            };
+            assert!((output[0] - expected[0]).abs() < 1e-7);
+            assert!((output[1] - expected[1]).abs() < 1e-7);
+        }
+        processor.reset();
+        for frame in 0..3 {
+            let output = processor.process(if frame == 0 { [1.0, 1.0] } else { [0.0; 2] });
+            let expected = match frame {
+                0 => [0.0, 0.5],
+                1 => [0.25, -0.5],
+                _ => [0.75, 0.0],
+            };
+            assert!((output[0] - expected[0]).abs() < 1e-7);
+            assert!((output[1] - expected[1]).abs() < 1e-7);
+        }
+    }
+
+    #[test]
+    fn per_ear_hptf_fir_matches_direct_convolution_for_arbitrary_input() {
+        let left = vec![0.125, -0.25, 0.5, 0.375, -0.125, 0.0625];
+        let right = vec![0.0, 0.3, 0.2, -0.4, 0.5];
+        let prepared = hptf_prepared(
+            sda_headphone::Hptf {
+                left: sda_headphone::HptfEar {
+                    fir_coefficients: left.clone(),
+                    ..Default::default()
+                },
+                right: sda_headphone::HptfEar {
+                    fir_coefficients: right.clone(),
+                    ..Default::default()
+                },
+            },
+            None,
+        );
+        let mut processor = Processor::new(48000);
+        processor.install(Bank::prepared(&prepared, 4), true);
+        let input: Vec<[f32; 2]> = (0..64)
+            .map(|i| {
+                [
+                    (i as f32 * 0.17).sin() * 0.25,
+                    (i as f32 * 0.11).cos() * 0.2,
+                ]
+            })
+            .collect();
+        let output: Vec<_> = input
+            .iter()
+            .copied()
+            .map(|frame| processor.process(frame))
+            .collect();
+        for frame in 0..input.len() {
+            for (ear, coefficients) in [&left, &right].into_iter().enumerate() {
+                let expected = coefficients
+                    .iter()
+                    .enumerate()
+                    .filter(|(tap, _)| *tap <= frame)
+                    .map(|(tap, coefficient)| {
+                        f64::from(input[frame - tap][ear]) * coefficient * prepared.gain
+                    })
+                    .sum::<f64>() as f32;
+                assert!(
+                    (output[frame][ear] - expected).abs() < 1e-7,
+                    "frame {frame} ear {ear}: {} vs {expected}",
+                    output[frame][ear]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn per_ear_hptf_fir_renders_maximum_length() {
+        let mut coefficients = vec![0.0; sda_headphone::MAX_HPTF_FIR_TAPS_PER_EAR];
+        coefficients[0] = 0.25;
+        coefficients[511] = -0.5;
+        coefficients[1023] = 0.75;
+        let prepared = hptf_prepared(
+            sda_headphone::Hptf {
+                left: sda_headphone::HptfEar {
+                    fir_coefficients: coefficients,
+                    ..Default::default()
+                },
+                right: Default::default(),
+            },
+            None,
+        );
+        let mut processor = Processor::new(48000);
+        let bank = Bank::prepared(&prepared, 5);
+        assert_eq!(bank.warmup_frames(), 1023);
+        processor.install(bank, true);
+        let gain = prepared.gain as f32;
+        for frame in 0..1024 {
+            let output = processor.process(if frame == 0 { [1.0, 1.0] } else { [0.0; 2] });
+            let expected = match frame {
+                0 => 0.25 * gain,
+                511 => -0.5 * gain,
+                1023 => 0.75 * gain,
+                _ => 0.0,
+            };
+            assert!(
+                (output[0] - expected).abs() < 1e-7,
+                "frame {frame}: {} vs {expected}",
+                output[0]
+            );
+            let right = if frame == 0 { gain } else { 0.0 };
+            assert!((output[1] - right).abs() < 1e-7);
+        }
+    }
+
+    #[test]
+    fn hptf_delay_transition_waits_for_warmup_before_fading() {
+        let prepared = hptf_prepared(
+            sda_headphone::Hptf {
+                left: sda_headphone::HptfEar {
+                    delay_samples: 5,
+                    ..Default::default()
+                },
+                right: Default::default(),
+            },
+            Some(0.0),
+        );
+        let mut processor = Processor::new(48000);
+        processor.install(Bank::prepared(&prepared, 3), false);
+        for frame in 0..(5 + 2400) {
+            let output = processor.process([1.0, 1.0]);
+            assert!(
+                (output[0] - 1.0).abs() < 1e-7 && (output[1] - 1.0).abs() < 1e-7,
+                "transition dip at {frame}: {output:?}"
+            );
+        }
+        assert!(processor.next.is_none());
+    }
+
+    #[test]
+    fn hptf_fir_transition_waits_for_full_history_before_fading() {
+        let prepared = hptf_prepared(
+            sda_headphone::Hptf {
+                left: sda_headphone::HptfEar {
+                    fir_coefficients: vec![0.25, 0.5, 0.25],
+                    ..Default::default()
+                },
+                right: Default::default(),
+            },
+            Some(0.0),
+        );
+        let mut processor = Processor::new(48000);
+        processor.install(Bank::prepared(&prepared, 5), false);
+        for frame in 0..(2 + 2400) {
+            let output = processor.process([1.0, 1.0]);
+            assert!(
+                (output[0] - 1.0).abs() < 1e-7 && (output[1] - 1.0).abs() < 1e-7,
+                "transition dip at {frame}: {output:?}"
+            );
+        }
+        assert!(processor.next.is_none());
+    }
+
+    #[test]
+    fn hptf_fir_and_delay_transition_warms_both_stages() {
+        let prepared = hptf_prepared(
+            sda_headphone::Hptf {
+                left: sda_headphone::HptfEar {
+                    fir_coefficients: vec![0.25, 0.5, 0.25],
+                    delay_samples: 5,
+                    ..Default::default()
+                },
+                right: Default::default(),
+            },
+            Some(0.0),
+        );
+        let mut processor = Processor::new(48000);
+        let bank = Bank::prepared(&prepared, 6);
+        assert_eq!(bank.warmup_frames(), 7);
+        processor.install(bank, false);
+        for frame in 0..(7 + 2400) {
+            let output = processor.process([1.0, 1.0]);
+            assert!(
+                (output[0] - 1.0).abs() < 1e-7 && (output[1] - 1.0).abs() < 1e-7,
+                "transition dip at {frame}: {output:?}"
+            );
+        }
+        assert!(processor.next.is_none());
+    }
+
     #[test]
     fn imported_xm5_matches_existing_native_samples_and_reset_keeps_latest_revision() {
         let profile = sda_headphone::decode(include_bytes!(

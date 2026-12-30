@@ -556,7 +556,7 @@ fn handle(service: &Service, request: Request) -> Result<(u16, Value)> {
     match (request.method.as_str(), path) {
         ("GET", "/v1/capabilities") => Ok((
             200,
-            json!({"version":1,"formatMinor":1,"monitorParameters":true,"sampleRate":48000,"maxBytes":sda_headphone::MAX_BYTES,"algorithm":1,"mobileParametersReadOnly":true}),
+            json!({"version":1,"formatMinor":3,"monitorParameters":true,"perEarHptf":true,"perEarHptfFir":true,"maxHptfFirTaps":sda_headphone::MAX_HPTF_FIR_TAPS_PER_EAR,"sampleRate":48000,"maxBytes":sda_headphone::MAX_BYTES,"algorithm":sda_headphone::HPTF_ALGORITHM_FIR,"mobileParametersReadOnly":true}),
         )),
         ("GET", "/v1/snapshot") => {
             let mut s = lock(&service.state);

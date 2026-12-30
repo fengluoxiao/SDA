@@ -144,10 +144,23 @@ fn render(
     chunk: usize,
 ) -> (Vec<f32>, Value) {
     render_policy(
-        set, layout, codec, fast, extended, signal, only, chunk, false, false,
+        set,
+        layout,
+        codec,
+        fast,
+        extended,
+        signal,
+        only,
+        chunk,
+        false,
+        false,
+        false,
+        0.0,
+        true,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_policy(
     set: &hrtf::NativeHrtfSet,
     layout: vbap::LayoutId,
@@ -159,11 +172,19 @@ fn render_policy(
     chunk: usize,
     dry_extent: bool,
     diffuse_field_tuning: bool,
+    per_source_diffuse_field: bool,
+    extent_diffusion: f32,
+    directional_hrtf: bool,
 ) -> (Vec<f32>, Value) {
     let mut e = engine(set, layout, codec, fast, extended);
+    if !directional_hrtf {
+        e.set_directional_hrtf(false);
+    }
+    e.source_extent.diffusion = extent_diffusion;
     if diffuse_field_tuning {
         e.set_listening_profile(listening_profile::Settings {
             diffuse_field_tuning: true,
+            per_source_diffuse_field,
             ..Default::default()
         })
         .unwrap();
@@ -243,16 +264,18 @@ fn render_policy(
         .values()
         .filter(|s| s.object_id.is_some_and(|id| id < 121))
     {
-        let route = s
-            .continuous
-            .as_ref()
-            .unwrap()
-            .applied_route_for_audit()
-            .unwrap();
-        assert_eq!(
-            route.0.perceptual_width, extended,
-            "width model was not exercised"
-        );
+        if directional_hrtf {
+            let route = s
+                .continuous
+                .as_ref()
+                .unwrap()
+                .applied_route_for_audit()
+                .unwrap();
+            assert_eq!(
+                route.0.perceptual_width, extended,
+                "width model was not exercised"
+            );
+        }
     }
     let peak = out.iter().map(|x| x.abs()).fold(0.0f32, f32::max);
     let tail_energy = out[14_336 * 2..]
@@ -281,7 +304,13 @@ fn render_policy(
         out,
         json!({"peak":peak,"tailEnergy":tail_energy,"sourceMajorBlocks":e.fast_object_blocks,
         "routeUpdates":e.route_update_count,"clock":e.sample_pos,"motion":motion,
-        "motionBlocks":motion_blocks,"movedObjects":moved_objects}),
+        "motionBlocks":motion_blocks,"movedObjects":moved_objects,
+        "diffuseField":e.hrtf_diffuse_field_enabled(),
+        "perSourceDiffuseField":e.hrtf_per_source_diffuse_field_enabled(),
+        "sourceDiffusionMix":e.sources.values()
+            .filter(|source| source.object_id.is_some_and(|id| id < 121))
+            .map(|source| source.diffusion_mix)
+            .fold(0.0_f32, f32::max)}),
     )
 }
 
@@ -304,6 +333,9 @@ fn fused_shared_extent_is_independent_through_native_mixers_and_codec_labels() {
                 257,
                 true,
                 false,
+                false,
+                0.0,
+                true,
             );
             for (total, value) in oracle.iter_mut().zip(solo) {
                 *total += value;
@@ -331,6 +363,9 @@ fn fused_shared_extent_is_independent_through_native_mixers_and_codec_labels() {
                 chunk,
                 true,
                 false,
+                false,
+                0.0,
+                true,
             );
             assert_eq!(state["sourceMajorBlocks"].as_u64().unwrap() > 0, fast);
             let error = compare(&actual, &oracle);
@@ -361,6 +396,9 @@ fn hrtf_diffuse_field_preserves_moving_objects_in_both_native_mixers() {
             257,
             true,
             true,
+            false,
+            0.0,
+            true,
         );
         let (source_major, source_major_state) = render_policy(
             &set,
@@ -372,6 +410,9 @@ fn hrtf_diffuse_field_preserves_moving_objects_in_both_native_mixers() {
             None,
             1024,
             true,
+            true,
+            false,
+            0.0,
             true,
         );
         assert!(
@@ -521,6 +562,176 @@ fn object_codec_labels_do_not_change_the_same_decoded_spatial_scene() {
             assert!(
                 delta["maximumAbsoluteError"].as_f64().unwrap() < 2e-6,
                 "codec={codec}, {layout:?}: {delta}"
+            );
+        }
+    }
+}
+
+#[test]
+fn diffuse_field_and_source_diffusion_cover_360ra_ac4_joc_and_audio_vivid() {
+    #[derive(Clone, Copy)]
+    struct PathMode {
+        name: &'static str,
+        diffuse_field: bool,
+        per_source: bool,
+        extent_diffusion: f32,
+        directional_hrtf: bool,
+        legacy_diffusion_mix: bool,
+    }
+
+    let modes = [
+        PathMode {
+            name: "raw",
+            diffuse_field: false,
+            per_source: false,
+            extent_diffusion: 0.0,
+            directional_hrtf: true,
+            legacy_diffusion_mix: false,
+        },
+        PathMode {
+            name: "global",
+            diffuse_field: true,
+            per_source: false,
+            extent_diffusion: 0.0,
+            directional_hrtf: true,
+            legacy_diffusion_mix: false,
+        },
+        PathMode {
+            name: "per-source",
+            diffuse_field: true,
+            per_source: true,
+            extent_diffusion: 0.0,
+            directional_hrtf: true,
+            legacy_diffusion_mix: false,
+        },
+        PathMode {
+            name: "directional-diffuse-blend",
+            diffuse_field: true,
+            per_source: true,
+            extent_diffusion: 0.35,
+            directional_hrtf: true,
+            legacy_diffusion_mix: false,
+        },
+        PathMode {
+            name: "velvet-noise-diffuse-branch",
+            diffuse_field: true,
+            per_source: true,
+            extent_diffusion: 0.35,
+            directional_hrtf: false,
+            legacy_diffusion_mix: true,
+        },
+    ];
+
+    let raw = hrtf::NativeHrtfSet::synthetic(24, 96, 768).unwrap();
+    let mut prepared = raw.clone();
+    prepared.set_diffuse_field_mode(true, true).unwrap();
+    assert!(prepared.diffuse_field_enabled());
+    assert!(prepared.per_source_diffuse_field_enabled());
+
+    let render_path = |codec: &str, layout: vbap::LayoutId, mode: PathMode| {
+        render_policy(
+            &prepared,
+            layout,
+            codec,
+            true,
+            false,
+            Signal::Independent,
+            None,
+            1024,
+            false,
+            mode.diffuse_field,
+            mode.per_source,
+            mode.extent_diffusion,
+            mode.directional_hrtf,
+        )
+    };
+
+    let mut references = std::collections::BTreeMap::new();
+    for layout in [vbap::LayoutId::Dolby7_1_4, vbap::LayoutId::Sony360Ra13] {
+        for mode in modes {
+            if mode.legacy_diffusion_mix {
+                continue;
+            }
+            let (audio, state) = render_path("adm", layout, mode);
+            assert_eq!(state["diffuseField"], mode.diffuse_field, "{}", mode.name);
+            assert_eq!(
+                state["perSourceDiffuseField"], mode.per_source,
+                "{}",
+                mode.name
+            );
+            assert!(
+                state["peak"].as_f64().unwrap() > 1e-8,
+                "{} produced a silent reference",
+                mode.name
+            );
+            references.insert((layout.as_str().to_owned(), mode.name), audio);
+        }
+    }
+
+    // These labels are applied directly to the decoded-scene Engine. The test
+    // covers format-independent object rendering, not real bitstream decoding
+    // or FrameRouter propagation. E-AC-3 and AC-4 represent the two JOC paths;
+    // mpegh represents 360 Reality Audio and av3a Audio Vivid.
+    let formats = [
+        ("mpegh", vbap::LayoutId::Sony360Ra13),
+        ("ac4", vbap::LayoutId::Dolby7_1_4),
+        ("av3a", vbap::LayoutId::Dolby7_1_4),
+        ("eac3", vbap::LayoutId::Dolby7_1_4),
+    ];
+    for (codec, layout) in formats {
+        let mut outputs = Vec::new();
+        for mode in modes {
+            let (audio, state) = render_path(codec, layout, mode);
+            assert_eq!(
+                state["diffuseField"], mode.diffuse_field,
+                "{codec}/{}",
+                mode.name
+            );
+            assert_eq!(
+                state["perSourceDiffuseField"], mode.per_source,
+                "{codec}/{}",
+                mode.name
+            );
+            if mode.legacy_diffusion_mix {
+                assert!(
+                    state["sourceDiffusionMix"].as_f64().unwrap() > 0.3,
+                    "{codec}: velvet-noise diffuse branch was not engaged"
+                );
+            }
+            // Dolby object codecs intentionally promote above-ceiling objects
+            // to the continuous directional renderer even when the user turns
+            // directional HRTF off. Other labels take the legacy bus path, so
+            // the velvet-noise mode is checked within each format rather than
+            // against the ADM label.
+            if !mode.legacy_diffusion_mix {
+                let reference = &references[&(layout.as_str().to_owned(), mode.name)];
+                let delta = compare(&audio, reference);
+                assert!(
+                    delta["maximumAbsoluteError"].as_f64().unwrap() < 2e-6,
+                    "{codec}/{} changed the common decoded-scene output: {delta}",
+                    mode.name
+                );
+                assert!(
+                    delta["relativeRmsError"].as_f64().unwrap() < 1e-4,
+                    "{codec}/{} changed the common decoded-scene output: {delta}",
+                    mode.name
+                );
+            }
+            outputs.push((mode.name, audio));
+        }
+        for pair in outputs.windows(2) {
+            let delta = compare(&pair[1].1, &pair[0].1);
+            assert!(
+                delta["maximumAbsoluteError"].as_f64().unwrap() > 1e-8,
+                "{codec}: {} did not change the output relative to {}: {delta}",
+                pair[1].0,
+                pair[0].0
+            );
+            assert!(
+                delta["relativeRmsError"].as_f64().unwrap() > 1e-4,
+                "{codec}: {} did not materially change the output relative to {}: {delta}",
+                pair[1].0,
+                pair[0].0
             );
         }
     }

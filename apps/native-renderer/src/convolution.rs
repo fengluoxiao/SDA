@@ -26,17 +26,62 @@ pub struct PreparedStereoFilter {
     filters_right: Vec<Vec<Complex32>>,
 }
 
+/// Truncated stereo taps packed as `left + i * right`. The convolver turns
+/// these into a prepared filter in its reusable forward-FFT workspace, while
+/// asynchronous preparation can materialize the same filter independently.
+#[derive(Debug, Clone)]
+pub(crate) struct PackedStereoTime {
+    taps: Vec<Complex32>,
+    partitions: usize,
+}
+
+impl PackedStereoTime {
+    pub(crate) fn new(taps: Vec<Complex32>, partitions: usize) -> Self {
+        assert!(!taps.is_empty());
+        assert!(partitions > 0);
+        Self { taps, partitions }
+    }
+
+    pub(crate) fn into_prepared_filter(self, partition: usize) -> PreparedStereoFilter {
+        PreparedStereoFilter::from_packed_time(self.taps, partition, self.partitions)
+    }
+}
+
 impl PreparedStereoFilter {
     pub(crate) fn from_pair(left: &[f32], right: &[f32], partition: usize) -> Self {
         let fft_len = partition * 2;
-        static PLANNER: OnceLock<Mutex<FftPlanner<f32>>> = OnceLock::new();
-        let forward = {
-            let mut planner = PLANNER.get_or_init(|| Mutex::new(FftPlanner::new())).lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            plan_fft(&mut planner, fft_len, rustfft::FftDirection::Forward)
-        };
+        let forward = forward_plan(fft_len);
         let (filters_left, filters_right) = prepare_filters_stereo(left, right, partition, fft_len, &forward);
         Self { filters_left, filters_right }
+    }
+    /// Build a filter from packed time-domain taps, where the real and
+    /// imaginary parts are the left and right channels. The first partition
+    /// is transformed in place, so an interpolator can avoid materializing
+    /// separate time-domain channels before the convolver's forward FFT.
+    pub(crate) fn from_packed_time(
+        mut packed: Vec<Complex32>,
+        partition: usize,
+        partitions: usize,
+    ) -> Self {
+        assert!(!packed.is_empty() && packed.len() <= partition);
+        assert!(partitions > 0);
+        let fft_len = partition * 2;
+        let forward = forward_plan(fft_len);
+        packed.resize(fft_len, Complex32::new(0.0, 0.0));
+        let mut scratch = vec![Complex32::new(0.0, 0.0); forward.get_inplace_scratch_len()];
+        forward.process_with_scratch(&mut packed, &mut scratch);
+        let (mut filters_left, mut filters_right) = (Vec::new(), Vec::new());
+        unpack_packed_spectrum_into(
+            &packed,
+            fft_len,
+            partitions,
+            &mut filters_left,
+            &mut filters_right,
+        );
+        Self {
+            filters_left,
+            filters_right,
+        }
     }
     pub fn clear(&mut self) {
         for partition in self.filters_left.iter_mut().chain(&mut self.filters_right) {
@@ -294,7 +339,44 @@ impl StereoPartitionedConvolver {
     /// direction again before its prior handoff completes.
     pub fn transition_to_pair(&mut self, left: &[f32], right: &[f32], samples: usize) {
         self.spectral_revision=self.spectral_revision.wrapping_add(1);
-        let recycle = if let Some((old, elapsed, duration)) = self.transition.take() {
+        let mut target = self.recycled_transition_target();
+        self.prepare_pair_into(left, right, &mut target);
+        // Live tuning banks may cross a convolution-partition boundary in
+        // either direction. Preserve all existing input spectra, allocate any
+        // new partition, and zero-pad a shorter target so both the active and
+        // transition paths always cover the same history length.
+        self.extend_history(target.filters_left.len());
+        self.pad_filter(&mut target);
+        self.transition = Some((target, 0, samples.max(1)));
+    }
+    /// Retarget from packed stereo time taps while reusing the convolver's
+    /// forward-FFT workspace and abandoned transition target.
+    pub(crate) fn transition_to_packed_time(
+        &mut self,
+        packed: PackedStereoTime,
+        samples: usize,
+    ) {
+        self.spectral_revision = self.spectral_revision.wrapping_add(1);
+        let mut target = self.recycled_transition_target();
+        self.prepare_packed_time_into(&packed.taps, packed.partitions, &mut target);
+        self.extend_history(target.filters_left.len());
+        self.pad_filter(&mut target);
+        self.transition = Some((target, 0, samples.max(1)));
+    }
+    /// Install a first filter from packed stereo time taps using the
+    /// convolver's reusable forward-FFT workspace.
+    pub(crate) fn set_packed_time(&mut self, packed: PackedStereoTime) {
+        let mut filter = self.spare_filter.take().unwrap_or_default();
+        self.prepare_packed_time_into(&packed.taps, packed.partitions, &mut filter);
+        self.extend_history(filter.filters_left.len());
+        self.pad_filter(&mut filter);
+        self.transition = None;
+        self.filters_left = filter.filters_left;
+        self.filters_right = filter.filters_right;
+        self.reset();
+    }
+    fn recycled_transition_target(&mut self) -> PreparedStereoFilter {
+        if let Some((old, elapsed, duration)) = self.transition.take() {
             let mix = elapsed as f32 / duration as f32;
             for (current, target) in self
                 .filters_left
@@ -315,16 +397,7 @@ impl StereoPartitionedConvolver {
             old
         } else {
             self.spare_filter.take().unwrap_or_default()
-        };
-        let mut target = recycle;
-        self.prepare_pair_into(left, right, &mut target);
-        // Live tuning banks may cross a convolution-partition boundary in
-        // either direction. Preserve all existing input spectra, allocate any
-        // new partition, and zero-pad a shorter target so both the active and
-        // transition paths always cover the same history length.
-        self.extend_history(target.filters_left.len());
-        self.pad_filter(&mut target);
-        self.transition = Some((target, 0, samples.max(1)));
+        }
     }
     fn prepare_pair_into(
         &mut self,
@@ -340,6 +413,26 @@ impl StereoPartitionedConvolver {
             &self.forward,
             &mut self.filter_work,
             &mut self.fft_scratch,
+            &mut filter.filters_left,
+            &mut filter.filters_right,
+        );
+    }
+    fn prepare_packed_time_into(
+        &mut self,
+        taps: &[Complex32],
+        partitions: usize,
+        filter: &mut PreparedStereoFilter,
+    ) {
+        assert!(!taps.is_empty() && taps.len() <= self.partition);
+        assert!(partitions > 0);
+        self.filter_work.fill(Complex32::new(0.0, 0.0));
+        self.filter_work[..taps.len()].copy_from_slice(taps);
+        self.forward
+            .process_with_scratch(&mut self.filter_work, &mut self.fft_scratch);
+        unpack_packed_spectrum_into(
+            &self.filter_work,
+            self.fft_len,
+            partitions,
             &mut filter.filters_left,
             &mut filter.filters_right,
         );
@@ -534,6 +627,47 @@ fn plan_fft(planner: &mut FftPlanner<f32>, length: usize, direction: rustfft::Ff
         }
     }
     planner.plan_fft(length, direction)
+}
+
+fn forward_plan(fft_len: usize) -> Arc<dyn Fft<f32>> {
+    static PLANNER: OnceLock<Mutex<FftPlanner<f32>>> = OnceLock::new();
+    let mut planner = PLANNER
+        .get_or_init(|| Mutex::new(FftPlanner::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    plan_fft(&mut planner, fft_len, rustfft::FftDirection::Forward)
+}
+
+fn unpack_packed_spectrum_into(
+    packed: &[Complex32],
+    fft_len: usize,
+    partitions: usize,
+    filters_left: &mut Vec<Vec<Complex32>>,
+    filters_right: &mut Vec<Vec<Complex32>>,
+) {
+    assert_eq!(packed.len(), fft_len);
+    assert!(partitions > 0);
+    let bins = fft_len / 2 + 1;
+    let zero = Complex32::new(0.0, 0.0);
+    for filters in [&mut *filters_left, &mut *filters_right] {
+        filters.resize_with(partitions, || vec![zero; bins]);
+        for partition in filters.iter_mut() {
+            if partition.len() != bins {
+                partition.resize(bins, zero);
+            }
+        }
+        for partition in &mut filters[1..] {
+            partition.fill(zero);
+        }
+    }
+    for bin in 0..bins {
+        let a = packed[bin];
+        let b = packed[(fft_len - bin) % fft_len];
+        filters_left[0][bin] =
+            Complex32::new((a.re + b.re) * 0.5, (a.im - b.im) * 0.5);
+        filters_right[0][bin] =
+            Complex32::new((a.im + b.im) * 0.5, (b.re - a.re) * 0.5);
+    }
 }
 
 fn accumulate_stereo(

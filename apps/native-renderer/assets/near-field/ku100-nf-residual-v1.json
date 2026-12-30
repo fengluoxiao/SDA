@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "asset": "ku100-nf-residual-v1.f32",
+  "assetSha256": "a5302b131166665a0aa9ef789e71eb418c422efaa561703c98bfedba7c1554cf",
+  "assetBytes": 336436,
+  "sampleRate": 48000,
+  "fftSize": 512,
+  "directions": 642,
+  "taps": 32,
+  "distancesMetres": [
+    0.5,
+    0.75
+  ],
+  "referenceDistanceMetres": 1.0,
+  "maximumGainDb": 12.0,
+  "filter": "1/6-octave smoothed minimum-phase log-magnitude residual, 100-300 Hz and 20-23 kHz taper",
+  "meanRmsSpectralErrorDb": 0.09773475930375455,
+  "maximumRmsSpectralErrorDb": 0.7522044619207655,
+  "source": {
+    "title": "Spherical Near-Field (NF) HRIR Compilation of the Neumann KU100",
+    "recordUrl": "https://zenodo.org/records/4297951",
+    "doi": "10.5281/zenodo.4297951",
+    "archiveUrl": "https://zenodo.org/api/records/4297951/files/NFHRIR_L2702_SOFA.zip/content",
+    "archiveSha256": "5f3a4c6df0f0c0bbbce6639f41129a20bc03603d19316db74637f70bfa1ff5f9",
+    "recordLicense": "CC-BY-4.0",
+    "sofaEmbeddedLicense": "CC 3.0 BY-SA",
+    "attribution": "Johannes M. Arend, Technische Hochschule Köln"
+  },
+  "notes": [
+    "Directions are selected by farthest-point sampling from the measured 2702-direction grid.",
+    "The bank corrects mid/high timbre; existing geometry retains proximity level and low-frequency build-up.",
+    "Distances below 0.50 m clamp to the 0.50 m layer; 1.00 m and beyond bypass exactly."
+  ]
+}
