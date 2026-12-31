@@ -428,6 +428,26 @@ impl LocalDiffuseField {
         &self.filters
     }
 
+    /// Reuse a well-covered field estimate at a sparse set of exact speaker
+    /// anchors. The local response is still estimated from the source sphere;
+    /// only the already-designed directional filters are sampled here.
+    pub(crate) fn project_filters(&self, filters: Vec<Filter>) -> Result<Self, String> {
+        if filters.is_empty() {
+            return Err("local diffuse-field projection has no directions".into());
+        }
+        for filter in &filters {
+            validate_filter(filter)?;
+        }
+        let mut projected = self.clone();
+        projected.filters = filters;
+        #[cfg(test)]
+        {
+            projected.cue_alpha.clear();
+            projected.confidence.clear();
+        }
+        Ok(projected)
+    }
+
     pub(crate) fn filter_for_weights(
         &self,
         weights: &[(usize, f64)],

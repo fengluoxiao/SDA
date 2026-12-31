@@ -223,9 +223,8 @@ final class SdaPlayer {
    prefs.set(db, forKey:"sda.spatialCueDb")
   }
  }
- func saveListeningProfile(_ json: String) throws {
-  guard let data=json.data(using:.utf8), let object=try JSONSerialization.jsonObject(with:data) as? [String:Any],
-   Set(["rear","height","bassDb","trebleDb"]).isSubset(of:Set(object.keys)),
+ func normalizedListeningProfile(_ object:[String:Any]) throws -> ([String:Any],String) {
+  guard Set(["rear","height","bassDb","trebleDb"]).isSubset(of:Set(object.keys)),
    Set(object.keys).isSubset(of:Set(["rear","height","bassDb","trebleDb","diffuseFieldTuning","perSourceDiffuseField"])) else { throw SdaError.message("试听参数超出范围") }
   func number(_ key:String)->Double? {
    guard let raw=object[key], CFGetTypeID(raw as CFTypeRef) != CFBooleanGetTypeID(), let value=raw as? NSNumber else { return nil }
@@ -249,12 +248,39 @@ final class SdaPlayer {
   let perSourceDiffuseField=diffuseFieldTuning && perSourceDiffuseFieldRequested
   let normalized:[String:Any]=["rear":rear,"height":height,"bassDb":bassDb,"trebleDb":trebleDb,"diffuseFieldTuning":diffuseFieldTuning,"perSourceDiffuseField":perSourceDiffuseField]
   let normalizedJSON=String(data:try JSONSerialization.data(withJSONObject:normalized),encoding:.utf8)!
+  return (normalized,normalizedJSON)
+ }
+ @discardableResult
+ func saveListeningProfile(_ json: String) throws -> String {
+  guard systemSpatial == nil && !sdarActive else { throw SdaError.message("当前播放模式不能应用试听设置") }
+  guard let data=json.data(using:.utf8), let object=try JSONSerialization.jsonObject(with:data) as? [String:Any] else { throw SdaError.message("试听参数超出范围") }
+  let (_,normalizedJSON)=try normalizedListeningProfile(object)
   try locked {
    if handle != nil && systemSpatial == nil { _ = try command("listeningProfile", ["json":normalizedJSON]) }
    prefs.set(normalizedJSON,forKey:"sda.listeningProfile")
    // Invalidate any reference-cue preparation that captured the old profile.
    renderingSelectionEpoch += 1
   }
+  return normalizedJSON
+ }
+ func savedListeningProfile() -> [String:Any] {
+  let defaults:[String:Any]=["rear":1.0,"height":1.0,"bassDb":0.0,"trebleDb":0.0,
+   "diffuseFieldTuning":false,"perSourceDiffuseField":false]
+  guard let json=prefs.string(forKey:"sda.listeningProfile"),
+   let saved=(try? JSONSerialization.jsonObject(with:Data(json.utf8))) as? [String:Any],
+   let normalized=try? normalizedListeningProfile(saved) else { return defaults }
+  return normalized.0
+ }
+ func setDiffuseFieldTuning(_ enabled: Bool) throws -> String {
+  var profile=savedListeningProfile()
+  profile["diffuseFieldTuning"]=enabled
+  if !enabled { profile["perSourceDiffuseField"]=false }
+  return try saveListeningProfile(json(profile))
+ }
+ func setPerSourceDiffuseField(_ enabled: Bool) throws -> String {
+  var profile=savedListeningProfile()
+  profile["perSourceDiffuseField"]=(profile["diffuseFieldTuning"] as? Bool ?? false) && enabled
+  return try saveListeningProfile(json(profile))
  }
  func saveSpatialEnhancement(_ enabled: Bool) throws {
   if handle != nil && systemSpatial == nil { _ = try command("spatialEnhancement", ["enabled":enabled]) }

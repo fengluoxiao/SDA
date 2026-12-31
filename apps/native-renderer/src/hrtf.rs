@@ -463,22 +463,71 @@ impl NativeHrtfSet {
     }
 
     fn prepare_local_diffuse_field(&mut self) -> Result<(), String> {
+        if !self.diffuse_field_provenance.may_apply_residual() {
+            return Ok(());
+        }
+        if !self.local_diffuse_field_bank_ready() {
+            let Some(filter) = self.diffuse_field_filter.clone() else {
+                return Ok(());
+            };
+            let Some(model) = crate::diffuse_field::LocalDiffuseField::prepare(
+                self.raw_cache.as_slice(),
+                self.sample_rate,
+                filter.as_ref(),
+            )? else {
+                return Ok(());
+            };
+            self.install_local_diffuse_field(std::sync::Arc::new(model), filter)?;
+        }
+
+        let Some(source_grid) = self.local_diffuse_field_grid.clone() else {
+            return Ok(());
+        };
+        let Some(source_model) = self.local_diffuse_field_model.clone() else {
+            return Ok(());
+        };
+        if let Some(companion) = self.speaker_set.as_deref_mut() {
+            companion.prepare_local_diffuse_field_from(&source_grid, &source_model)?;
+        }
+        Ok(())
+    }
+
+    fn prepare_local_diffuse_field_from(
+        &mut self,
+        source_grid: &crate::directional::Grid,
+        source_model: &std::sync::Arc<crate::diffuse_field::LocalDiffuseField>,
+    ) -> Result<(), String> {
         if !self.diffuse_field_provenance.may_apply_residual()
-            || self.local_diffuse_field_chain_ready()
+            || self.local_diffuse_field_bank_ready()
         {
             return Ok(());
         }
-        let Some(filter) = self.diffuse_field_filter.clone() else {
+        let Some(global_filter) = self.diffuse_field_filter.clone() else {
             return Ok(());
         };
-        let Some(model) = crate::diffuse_field::LocalDiffuseField::prepare(
-            self.raw_cache.as_slice(),
-            self.sample_rate,
-            filter.as_ref(),
-        )? else {
-            return Ok(());
-        };
-        let model = std::sync::Arc::new(model);
+        let projected_filters = self
+            .raw_cache
+            .iter()
+            .map(|ir| {
+                source_grid
+                    .local_diffuse_field_filter(ir.azimuth, ir.elevation)
+                    .ok_or_else(|| {
+                        format!(
+                            "dense local diffuse-field model has no filter for speaker direction {}/{}",
+                            ir.azimuth, ir.elevation
+                        )
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let model = std::sync::Arc::new(source_model.project_filters(projected_filters)?);
+        self.install_local_diffuse_field(model, global_filter)
+    }
+
+    fn install_local_diffuse_field(
+        &mut self,
+        model: std::sync::Arc<crate::diffuse_field::LocalDiffuseField>,
+        filter: std::sync::Arc<crate::diffuse_field::Filter>,
+    ) -> Result<(), String> {
         let cache = std::sync::Arc::new(model.apply_to_bank(self.raw_cache.as_slice())?);
         let grid = self
             .raw_directional_grid
@@ -4780,6 +4829,77 @@ mod measured_response_tests {
         assert_eq!(
             set.speaker_ir(135.0, 35.0).unwrap().dry,
             companion.nearest(135.0, 35.0).unwrap().dry
+        );
+    }
+
+    #[test]
+    fn shared_hrtfhq_per_source_mode_selects_local_filters_for_all_7_1_4_speakers() {
+        let base = NativeHrtfSet::load_calibrated(&manifest()).unwrap();
+        assert_eq!(base.subject_id.as_deref(), Some("apple-public-hrtfhq"));
+        assert_eq!(base.simulation_shape().0, 542);
+        let mut global = base.clone();
+        let mut per_source = base;
+        global.set_diffuse_field_mode(true, false).unwrap();
+        per_source.set_diffuse_field_mode(true, true).unwrap();
+
+        assert_eq!(
+            per_source.active_diffuse_field_selection(),
+            DiffuseFieldSelection::PerSource
+        );
+        let companion = per_source.speaker_set.as_deref().unwrap();
+        assert_eq!(
+            companion.active_diffuse_field_selection(),
+            DiffuseFieldSelection::PerSource
+        );
+
+        let mut locally_changed = 0;
+        let mut companion_only = 0;
+        let mut companion_locally_changed = 0;
+        for speaker in crate::vbap::speakers(crate::vbap::LayoutId::Dolby7_1_4) {
+            let azimuth = f64::from(speaker.azimuth);
+            let elevation = f64::from(speaker.elevation);
+            let uses_companion = !per_source.has_exact_measurement(azimuth, elevation)
+                && companion.has_exact_measurement(azimuth, elevation);
+            let global_pair = global
+                .mixed_speaker(
+                    speaker.name,
+                    "7.1.4",
+                    azimuth,
+                    elevation,
+                    0.0,
+                )
+                .unwrap();
+            let local_pair = per_source
+                .mixed_speaker(
+                    speaker.name,
+                    "7.1.4",
+                    azimuth,
+                    elevation,
+                    0.0,
+                )
+                .unwrap();
+            let difference = global_pair
+                .0
+                .iter()
+                .chain(&global_pair.1)
+                .zip(local_pair.0.iter().chain(&local_pair.1))
+                .map(|(global, local)| (global - local).abs())
+                .fold(0.0_f32, f32::max);
+            let changed = difference > 1.0e-6;
+            locally_changed += usize::from(changed);
+            if uses_companion {
+                companion_only += 1;
+                companion_locally_changed += usize::from(changed);
+            }
+        }
+        assert_eq!(companion_only, 4, "all four overhead anchors use companion data");
+        assert!(
+            locally_changed > 0,
+            "HRTFHQ PerSource selected but no 7.1.4 speaker filter differs from Global"
+        );
+        assert!(
+            companion_locally_changed > 0,
+            "sparse companion speakers did not receive projected dense local filters"
         );
     }
 

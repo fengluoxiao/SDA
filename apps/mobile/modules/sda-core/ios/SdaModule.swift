@@ -7,10 +7,12 @@ import CryptoKit
 public final class SdaModule: Module {
  private let player = SdaPlayer()
  private let imports = TrackImportQueue()
+ private let listeningProfileQueue = DispatchQueue(label:"sda.ios.listening-profile",qos:.userInitiated)
  private let personalHrtf = PersonalHrtfCoordinator(localPipeline:PersonalHrtfPipelineFactory.make())
  public func definition() -> ModuleDefinition {
   let player = self.player
   let imports = self.imports
+  let listeningProfileQueue = self.listeningProfileQueue
   Name("SdaEngine")
   Function("personalHrtfStatus") { PersonalHrtfStore.status().merging(PersonalHrtfPipelineFactory.capabilities) { a,_ in a } }
   AsyncFunction("personalHrtfAction") { (action:String,promise:Promise) in
@@ -119,7 +121,15 @@ public final class SdaModule: Module {
   Function("diagnosticsStatus") { player.diagnostics.status }
   Function("diagnosticsEnabled") { player.prefs.bool(forKey:"sda.diagnostics.enabled") }
   Function("setVolume") { (v: Double) in try player.locked { guard v.isFinite && v >= 0 && v <= 1 else { throw SdaError.message("音量无效") }; if player.hasPlayback { _ = try player.command("volume",["volume":v]) }; player.prefs.set(v,forKey:"sda.volume") } }
-  Function("setListeningProfile") { (json: String) in try player.locked { try player.saveListeningProfile(json) } }
+  AsyncFunction("setListeningProfile") { (json: String) in
+   try player.locked { try player.saveListeningProfile(json) }
+  }.runOnQueue(listeningProfileQueue)
+  AsyncFunction("setDiffuseFieldTuning") { (enabled: Bool) in
+   try player.locked { try player.setDiffuseFieldTuning(enabled) }
+  }.runOnQueue(listeningProfileQueue)
+  AsyncFunction("setPerSourceDiffuseField") { (enabled: Bool) in
+   try player.locked { try player.setPerSourceDiffuseField(enabled) }
+  }.runOnQueue(listeningProfileQueue)
   Function("setSpatialEnhancement") { (enabled: Bool) in try player.locked { try player.saveSpatialEnhancement(enabled) } }
   Function("setAppleLoudness") { (v: Bool) in try player.locked { if player.hasPlayback { _ = try player.command("appleLoudness",["enabled":v]) }; player.prefs.set(v,forKey:"sda.appleLoudness") } }
   Function("setJocSparsePredictorRestart") { (enabled: Bool) in try player.locked {

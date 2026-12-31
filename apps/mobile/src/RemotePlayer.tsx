@@ -32,6 +32,8 @@ export interface PlayerProps {
   onLyricPreparationPreferences?(options: import("./file-open-lyrics").LyricPreparationOptions): void;
   listeningProfile?: import("./listening-profile").ListeningProfile;
   setListeningProfile?(profile: import("./listening-profile").ListeningProfile): Promise<void>;
+  setDiffuseFieldTuning?(enabled: boolean): Promise<void>;
+  setPerSourceDiffuseField?(enabled: boolean): Promise<void>;
   previewMode?: boolean;
   attachLyrics?(uri: string, source: LyricSource): void;
   soundingObjectIds?: readonly number[];
@@ -169,12 +171,24 @@ function LegacyRemotePlayer(p: PlayerProps) {
   }, [p.setVolume, volumeWidth]);
   const material = materialSchemes[appTheme.id][isLight ? "light" : "dark"];
   const c = { ...material, accent: material.primary, field: material.container, soft: material.container };
+  const canSetDiffuseField = !!p.setDiffuseFieldTuning || !!p.setListeningProfile;
+  const canSetPerSourceDiffuseField = !!p.setPerSourceDiffuseField || !!p.setListeningProfile;
   const setDiffuseFieldTuning = (enabled: boolean) => {
+    if (p.setDiffuseFieldTuning) {
+      void p.setDiffuseFieldTuning(enabled)
+        .catch(error => Alert.alert("扩散场调音未应用", error instanceof Error ? error.message : String(error)));
+      return;
+    }
     if (!p.setListeningProfile) return;
     void p.setListeningProfile(withDiffuseFieldTuning(p.listeningProfile, enabled))
       .catch(error => Alert.alert("扩散场调音未应用", error instanceof Error ? error.message : String(error)));
   };
   const setPerSourceDiffuseField = (enabled: boolean) => {
+    if (p.setPerSourceDiffuseField) {
+      void p.setPerSourceDiffuseField(enabled)
+        .catch(error => Alert.alert("逐声道／对象扩散场未应用", error instanceof Error ? error.message : String(error)));
+      return;
+    }
     if (!p.setListeningProfile) return;
     void p.setListeningProfile(withPerSourceDiffuseField(p.listeningProfile, enabled))
       .catch(error => Alert.alert("逐声道／对象扩散场未应用", error instanceof Error ? error.message : String(error)));
@@ -345,8 +359,8 @@ function LegacyRemotePlayer(p: PlayerProps) {
           </View>
           {label("声音增强", true, s.groupTitle)}
           <View style={[s.settingsCard, { backgroundColor: c.panel }]}>
-            <View style={s.settingRow}><View style={s.settingCopy}>{label(DIFFUSE_FIELD_LABEL, false, s.settingTitle)}{label(`${DIFFUSE_FIELD_DETAIL}。${DIFFUSE_FIELD_DESCRIPTION}`, true, s.settingDescription)}</View><Switch accessibilityLabel={DIFFUSE_FIELD_LABEL} trackColor={{ false: c.line, true: c.accent }} thumbColor="#ffffff" value={p.listeningProfile?.diffuseFieldTuning === true} disabled={p.busy || p.systemSpatial360RAActive || p.authoredPlayback || !p.setListeningProfile} onValueChange={setDiffuseFieldTuning} /></View>
-            <View style={[s.settingRow, { opacity: p.listeningProfile?.diffuseFieldTuning === true ? 1 : .45 }]}><View style={s.settingCopy}>{label(PER_SOURCE_DIFFUSE_FIELD_LABEL, false, s.settingTitle)}{label(`${PER_SOURCE_DIFFUSE_FIELD_DETAIL}。${PER_SOURCE_DIFFUSE_FIELD_DESCRIPTION}`, true, s.settingDescription)}</View><Switch accessibilityLabel={PER_SOURCE_DIFFUSE_FIELD_LABEL} trackColor={{ false: c.line, true: c.accent }} thumbColor="#ffffff" value={p.listeningProfile?.diffuseFieldTuning === true && p.listeningProfile?.perSourceDiffuseField === true} disabled={p.busy || p.systemSpatial360RAActive || p.authoredPlayback || !p.setListeningProfile || p.listeningProfile?.diffuseFieldTuning !== true} onValueChange={setPerSourceDiffuseField} /></View>
+            <View style={s.settingRow}><View style={s.settingCopy}>{label(DIFFUSE_FIELD_LABEL, false, s.settingTitle)}{label(`${DIFFUSE_FIELD_DETAIL}。${DIFFUSE_FIELD_DESCRIPTION}`, true, s.settingDescription)}</View><Switch accessibilityLabel={DIFFUSE_FIELD_LABEL} trackColor={{ false: c.line, true: c.accent }} thumbColor="#ffffff" value={p.listeningProfile?.diffuseFieldTuning === true} disabled={p.busy || p.systemSpatial360RAActive || p.authoredPlayback || !canSetDiffuseField} onValueChange={setDiffuseFieldTuning} /></View>
+            <View style={[s.settingRow, { opacity: p.listeningProfile?.diffuseFieldTuning === true ? 1 : .45 }]}><View style={s.settingCopy}>{label(PER_SOURCE_DIFFUSE_FIELD_LABEL, false, s.settingTitle)}{label(`${PER_SOURCE_DIFFUSE_FIELD_DETAIL}。${PER_SOURCE_DIFFUSE_FIELD_DESCRIPTION}`, true, s.settingDescription)}</View><Switch accessibilityLabel={PER_SOURCE_DIFFUSE_FIELD_LABEL} trackColor={{ false: c.line, true: c.accent }} thumbColor="#ffffff" value={p.listeningProfile?.diffuseFieldTuning === true && p.listeningProfile?.perSourceDiffuseField === true} disabled={p.busy || p.systemSpatial360RAActive || p.authoredPlayback || !canSetPerSourceDiffuseField || p.listeningProfile?.diffuseFieldTuning !== true} onValueChange={setPerSourceDiffuseField} /></View>
             <View style={s.settingRow}><View style={s.settingCopy}>{label("空间平衡", false, s.settingTitle)}{label("根据位置与可用余量调整空间细节，分离直达声与反射、保留声源宽高，并增强环境包围感。开启头部追踪后补偿转头响应延迟；仅对 SDA 共享渲染生效，可配合音量平衡。", true, s.settingDescription)}</View><Switch accessibilityLabel="空间平衡" trackColor={{ false: c.line, true: c.accent }} thumbColor="#ffffff" value={p.authoredPlayback?false:p.spatialEnhancementEnabled} disabled={p.busy || p.systemSpatial360RAActive || p.authoredPlayback} onValueChange={p.setSpatialEnhancement} /></View>
           </View>
           {Platform.OS === "ios" && <>

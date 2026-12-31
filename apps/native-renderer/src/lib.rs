@@ -6440,6 +6440,261 @@ mod tests {
     }
 
     #[test]
+    fn hrtfhq_stereo_modes_match_the_native_7_1_4_alac_routes() {
+        const RATE: usize = 48_000;
+        const FRAMES: usize = 32_768;
+        const ANALYSIS_START: usize = 8_192;
+        const ANALYSIS_END: usize = FRAMES - 2_048;
+        const ALAC_UPMIX_GAIN: f32 = 0.794_328_2;
+        let hrtf_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/hrtf/apple-hrtfhq-v1/hrtf-dense/hrtf-set.json");
+        let mut hrtf = hrtf::NativeHrtfSet::load_calibrated(&hrtf_path).unwrap();
+        assert_eq!(hrtf.subject_id.as_deref(), Some("apple-public-hrtfhq"));
+        assert_eq!(hrtf.simulation_shape().0, 542);
+        hrtf.set_diffuse_field_mode(true, true).unwrap();
+        assert!(hrtf.local_diffuse_field_model().is_some());
+
+        fn render(
+            prepared: &hrtf::NativeHrtfSet,
+            upmix: bool,
+            settings: listening_profile::Settings,
+        ) -> Vec<f32> {
+            let mut engine = Engine::new(RATE as u32, 2);
+            engine.replace_hrtf(prepared.clone(), 0.0).unwrap();
+            // iOS native ALAC always reserves the 7.1.4 bus graph. With
+            // upmix off, only the front L/R channels carry programme PCM.
+            engine.set_layout(vbap::LayoutId::Dolby7_1_4).unwrap();
+            engine.set_program_codec("alac".into());
+            engine.set_listening_profile(settings).unwrap();
+            assert_eq!(
+                engine.hrtf_per_source_diffuse_field_enabled(),
+                settings.per_source_diffuse_field,
+                "native engine should retain the requested PerSource flag"
+            );
+            engine.paused = false;
+            engine.output_active = true;
+
+            const SURROUND_LABELS: [&str; 12] = [
+                "L", "R", "C", "LFE", "Ls", "Rs", "Lb", "Rb", "Tfl", "Tfr", "Trl", "Trr",
+            ];
+            // live_sda_frame always carries twelve labelled channels. With
+            // upmix settled off, channels 2..11 are zero, not absent.
+            let labels = &SURROUND_LABELS;
+            let mut channels = vec![vec![0.0_f32; FRAMES]; labels.len()];
+            let alpha = 1.0 - (-2.0 * std::f32::consts::PI * 120.0 / RATE as f32).exp();
+            let mut lfe = 0.0_f32;
+            let mut rng = [0x1357_9bdf_u32, 0x2468_ace1_u32];
+            for frame in 0..FRAMES {
+                let mut noise = [0.0_f32; 2];
+                for ear in 0..2 {
+                    rng[ear] ^= rng[ear] << 13;
+                    rng[ear] ^= rng[ear] >> 17;
+                    rng[ear] ^= rng[ear] << 5;
+                    noise[ear] = (rng[ear] as f32 / u32::MAX as f32) * 2.0 - 1.0;
+                }
+                let left = 0.035 * noise[0]
+                    + 0.075 * (std::f32::consts::TAU * 443.0 * frame as f32 / RATE as f32).sin()
+                    + 0.025 * (std::f32::consts::TAU * 6_000.0 * frame as f32 / RATE as f32).sin();
+                let right = 0.035 * noise[1]
+                    + 0.065 * (std::f32::consts::TAU * 557.0 * frame as f32 / RATE as f32).sin()
+                    + 0.025 * (std::f32::consts::TAU * 9_000.0 * frame as f32 / RATE as f32).sin();
+                channels[0][frame] = left;
+                channels[1][frame] = right;
+                if upmix {
+                    let mono = (left + right) * 0.5;
+                    let side = (left - right) * 0.5;
+                    lfe += alpha * (mono - lfe);
+                    let matrix = [
+                        left * 0.8,
+                        right * 0.8,
+                        mono * 0.5,
+                        lfe * 0.25,
+                        side * 0.34,
+                        -side * 0.34,
+                        side * 0.2,
+                        -side * 0.2,
+                        side * 0.14,
+                        -side * 0.14,
+                        side * 0.1,
+                        -side * 0.1,
+                    ];
+                    for (channel, value) in channels.iter_mut().zip(matrix) {
+                        channel[frame] = value * ALAC_UPMIX_GAIN;
+                    }
+                }
+            }
+
+            for (index, label) in labels.iter().enumerate() {
+                let mut source = Source {
+                    kind: SourceKind::Bed,
+                    bed_label: Some((*label).into()),
+                    gain: 1.0,
+                    target_gain: 1.0,
+                    availability: 1.0,
+                    availability_target: 1.0,
+                    ..Source::default()
+                };
+                Engine::set_source_route(&mut source, bed_route(label, &engine.vbap), 0);
+                source.samples.write(0, 0, &channels[index]);
+                engine.sources.insert(format!("bed:{index}"), source);
+            }
+            let mut output = vec![0.0_f32; FRAMES * 2];
+            engine.render_into(&mut output, 2);
+            assert!(output.iter().all(|sample| sample.is_finite()));
+            output
+        }
+
+        fn channel(output: &[f32], ear: usize) -> Vec<f32> {
+            output.chunks_exact(2).map(|frame| frame[ear]).collect()
+        }
+        fn rms(samples: &[f32]) -> f64 {
+            (samples.iter().map(|sample| f64::from(*sample).powi(2)).sum::<f64>()
+                / samples.len() as f64)
+                .sqrt()
+        }
+        fn high_frequency_ratio(samples: &[f32]) -> f64 {
+            let level = rms(samples);
+            let derivative: Vec<f32> = samples.windows(2).map(|pair| pair[1] - pair[0]).collect();
+            if level <= 1.0e-15 {
+                0.0
+            } else {
+                rms(&derivative) / level
+            }
+        }
+        fn aligned_rms_difference(a: &[f32], b: &[f32], lag: isize) -> f64 {
+            let mut error = 0.0_f64;
+            let mut count = 0usize;
+            for index in ANALYSIS_START..ANALYSIS_END {
+                let other = index as isize + lag;
+                if !(ANALYSIS_START as isize..ANALYSIS_END as isize).contains(&other) {
+                    continue;
+                }
+                error += f64::from(a[index] - b[other as usize]).powi(2);
+                count += 1;
+            }
+            (error / count.max(1) as f64).sqrt()
+        }
+        fn best_aligned_correlation(a: &[f32], b: &[f32]) -> (isize, f64) {
+            let start = ANALYSIS_START;
+            let end = ANALYSIS_END;
+            let mut best = (0, f64::NEG_INFINITY);
+            for lag in -256_isize..=256 {
+                let mut dot = 0.0_f64;
+                let mut power_a = 0.0_f64;
+                let mut power_b = 0.0_f64;
+                for index in start..end {
+                    let other = index as isize + lag;
+                    if !(0..b.len() as isize).contains(&other) {
+                        continue;
+                    }
+                    let x = f64::from(a[index]);
+                    let y = f64::from(b[other as usize]);
+                    dot += x * y;
+                    power_a += x * x;
+                    power_b += y * y;
+                }
+                let correlation = dot / (power_a * power_b).sqrt().max(1.0e-30);
+                if correlation > best.1 {
+                    best = (lag, correlation);
+                }
+            }
+            best
+        }
+
+        let modes = [
+            ("off", listening_profile::Settings::default()),
+            (
+                "global",
+                listening_profile::Settings {
+                    diffuse_field_tuning: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "per-source",
+                listening_profile::Settings {
+                    diffuse_field_tuning: true,
+                    per_source_diffuse_field: true,
+                    ..Default::default()
+                },
+            ),
+        ];
+        for upmix in [false, true] {
+            let rendered: Vec<_> = modes
+                .iter()
+                .map(|(_, settings)| render(&hrtf, upmix, *settings))
+                .collect();
+            for (mode, output) in modes.iter().zip(&rendered) {
+                let left = channel(output, 0);
+                let right = channel(output, 1);
+                let left_window = &left[ANALYSIS_START..ANALYSIS_END];
+                let right_window = &right[ANALYSIS_START..ANALYSIS_END];
+                println!(
+                    "ALAC_DFE upmix={upmix} mode={} rms_l={:.6} rms_r={:.6} balance_db={:.4} diff_ratio_l={:.5} diff_ratio_r={:.5}",
+                    mode.0,
+                    rms(left_window),
+                    rms(right_window),
+                    20.0 * (rms(left_window) / rms(right_window).max(1.0e-30)).log10(),
+                    high_frequency_ratio(left_window),
+                    high_frequency_ratio(right_window),
+                );
+            }
+            for index in [1, 2] {
+                let left_a = channel(&rendered[0], 0);
+                let left_b = channel(&rendered[index], 0);
+                let right_a = channel(&rendered[0], 1);
+                let right_b = channel(&rendered[index], 1);
+                let (left_lag, left_corr) = best_aligned_correlation(&left_a, &left_b);
+                let (right_lag, right_corr) = best_aligned_correlation(&right_a, &right_b);
+                let left_diff = aligned_rms_difference(&left_a, &left_b, left_lag);
+                let right_diff = aligned_rms_difference(&right_a, &right_b, right_lag);
+                if index == 1 {
+                    assert!(
+                        left_diff > 1.0e-5 || right_diff > 1.0e-5,
+                        "Global DFE should change HRTFHQ PCM: upmix={upmix} left={left_diff} right={right_diff}"
+                    );
+                } else {
+                    assert!(
+                        left_diff > 1.0e-5 || right_diff > 1.0e-5,
+                        "PerSource DFE unexpectedly bypassed the HRTFHQ global correction: upmix={upmix} left={left_diff} right={right_diff}"
+                    );
+                }
+                println!(
+                    "ALAC_DFE_COMPARE upmix={upmix} mode={} left_lag={} left_corr={:.8} left_diff_rms={:.8} right_lag={} right_corr={:.8} right_diff_rms={:.8}",
+                    modes[index].0,
+                    left_lag,
+                    left_corr,
+                    left_diff,
+                    right_lag,
+                    right_corr,
+                    right_diff,
+                );
+            }
+            let global_left = channel(&rendered[1], 0);
+            let local_left = channel(&rendered[2], 0);
+            let global_right = channel(&rendered[1], 1);
+            let local_right = channel(&rendered[2], 1);
+            let (left_lag, left_corr) = best_aligned_correlation(&global_left, &local_left);
+            let (right_lag, right_corr) = best_aligned_correlation(&global_right, &local_right);
+            let left_diff = aligned_rms_difference(&global_left, &local_left, left_lag);
+            let right_diff = aligned_rms_difference(&global_right, &local_right, right_lag);
+            assert!(
+                left_diff > 1.0e-7 || right_diff > 1.0e-7,
+                "HRTFHQ PerSource PCM matched Global after delay alignment: upmix={upmix} left={left_diff} right={right_diff}"
+            );
+            println!(
+                "ALAC_DFE_LOCAL_VS_GLOBAL upmix={upmix} left_lag={} left_corr={:.8} left_diff_rms={:.8} right_lag={} right_corr={:.8} right_diff_rms={:.8}",
+                left_lag,
+                left_corr,
+                left_diff,
+                right_lag,
+                right_corr,
+                right_diff,
+            );
+        }
+    }
+
+    #[test]
     fn original_stereo_output_preserves_full_band_without_high_frequency_loss() {
         // Exercises final headphone FIR, EQ, volume and linked peak protection.
         // This is unity-path coverage, not a flat-response claim for HRTFs or

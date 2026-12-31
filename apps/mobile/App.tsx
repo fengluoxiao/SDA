@@ -1,5 +1,5 @@
 import { importHeadphoneAsset, isHeadphoneFile, openHeadphoneLink } from "./src/headphone-profiles";
-import { listeningProfile, DEFAULT_LISTENING_PROFILE, type ListeningProfile } from "./src/listening-profile";
+import { listeningProfile, nativeListeningProfile, DEFAULT_LISTENING_PROFILE, withDiffuseFieldTuning, withPerSourceDiffuseField, type ListeningProfile } from "./src/listening-profile";
 import { cleanupRetiredAiSettings } from "./src/retired-ai-cleanup";
 import { readExternalLyric, releaseLyricPickerCopy, readFileLyrics } from "./src/lyric-files";
 import { lyricSources, type LyricSource } from "./src/mobile-lyrics";
@@ -82,7 +82,9 @@ interface SdaEngineModule extends MpeghMp4Host {
   setAppleLoudness?(enabled: boolean): void;
   setJocSparsePredictorRestart?(enabled: boolean): void;
   setSpatialEnhancement?(enabled: boolean): void;
-  setListeningProfile?(json: string): void;
+  setListeningProfile?(json: string): Promise<string> | void;
+  setDiffuseFieldTuning?(enabled: boolean): Promise<string>;
+  setPerSourceDiffuseField?(enabled: boolean): Promise<string>;
   hrtfStatus(): string;
   renderingSettings(): string;
   set360RaSystemSpatialAudio?(enabled: boolean): boolean;
@@ -266,11 +268,13 @@ export default class App extends React.Component<Record<string, never>, State> {
         }));
       }
       const settings = JSON.parse(engine.renderingSettings());
+      const loadedListeningProfile = listeningProfile(settings.listeningProfile);
+      this.appliedListeningProfile = loadedListeningProfile;
       this.setState({ hrtfSet: settings.hrtfSet === "standard" ? "standard" : settings.hrtfSet === "dense-raw" ? "dense-raw" : "dense",
         binauralEnabled: settings.binauralEnabled !== false,
         headTrackingEnabled: settings.binauralEnabled !== false && settings.headTrackingEnabled === true,
         alacStereoUpmix: settings.alacStereoUpmix === true, systemSpatialStereo: settings.systemSpatialStereo === true,
-        listeningProfile: listeningProfile(settings.listeningProfile),
+        listeningProfile: loadedListeningProfile,
         spatialCueDb: settings.spatialCueDb ?? -6,
         hrtfWetWeight: settings.hrtfWetWeight ?? 0, directObjects: settings.direct, directionalObjects: settings.directional,
         volumeBalanceEnabled: settings.volumeBalanceEnabled === true,
@@ -307,32 +311,80 @@ export default class App extends React.Component<Record<string, never>, State> {
   };
 
   private setSystemSpatial360RA = (enabled: boolean) => {
-    if (Platform.OS !== "ios") return;
+    if (Platform.OS !== "ios") return false;
     try {
       const setter = this.getEngine().set360RaSystemSpatialAudio;
       if (!setter) throw new Error("当前 iOS 原生模块不支持系统空间音频开关");
-      setter(enabled);
+      if (setter(enabled) === false) return false;
       this.setState({ systemSpatial360RA: enabled, error: null });
-    } catch (error) { this.setState({error: error instanceof Error ? error.message : String(error)}); }
+      return true;
+    } catch (error) {
+      this.setState({error: error instanceof Error ? error.message : String(error)});
+      return false;
+    }
   };
 
   private setAlacStereoUpmix = (enabled: boolean) => {
     try {
       const setter = this.getEngine().setAlacStereoUpmix;
       if (!setter) throw new Error("请更新原生模块以启用 ALAC 上混");
-      setter(enabled); this.setState({ alacStereoUpmix: enabled, error: null });
-    } catch (error) { this.setState({ error: error instanceof Error ? error.message : String(error) }); }
+      if (setter(enabled) === false) return false;
+      this.setState({ alacStereoUpmix: enabled, error: null });
+      return true;
+    } catch (error) {
+      this.setState({ error: error instanceof Error ? error.message : String(error) });
+      return false;
+    }
   };
   private setSystemSpatialStereo = (enabled: boolean) => {
-    if (Platform.OS !== "ios") return;
+    if (Platform.OS !== "ios") return false;
     try {
       const setter = this.getEngine().setStereoSystemSpatialAudio;
       if (!setter) throw new Error("请更新 iOS 原生模块以启用立体声系统空间音频");
-      setter(enabled); this.setState({ systemSpatialStereo: enabled, error: null });
-    } catch (error) { this.setState({ error: error instanceof Error ? error.message : String(error) }); }
+      if (setter(enabled) === false) return false;
+      this.setState({ systemSpatialStereo: enabled, error: null });
+      return true;
+    } catch (error) {
+      this.setState({ error: error instanceof Error ? error.message : String(error) });
+      return false;
+    }
   };
 
   private cueUpdatePending = false;
+  private listeningProfileRevision = 0;
+  private appliedListeningProfileRevision = 0;
+  private appliedListeningProfile: ListeningProfile | null = null;
+  private listeningProfilePending = 0;
+  private recordListeningProfile(revision: number, profile: ListeningProfile) {
+    if (revision > this.appliedListeningProfileRevision) {
+      this.appliedListeningProfileRevision = revision;
+      this.appliedListeningProfile = profile;
+    }
+    if (revision === this.listeningProfileRevision) this.setState({ listeningProfile: profile, error: null });
+  }
+  private async applyListeningProfile(
+    request: () => string | void | Promise<string | void>,
+    fallback?: ListeningProfile,
+  ) {
+    const revision = ++this.listeningProfileRevision;
+    this.listeningProfilePending += 1;
+    try {
+      const result = await request();
+      const profile = typeof result === "string" ? nativeListeningProfile(result) : fallback;
+      if (!profile) throw new Error("原生返回了无效的试听参数");
+      this.recordListeningProfile(revision, profile);
+    } catch (error) {
+      if (revision === this.listeningProfileRevision) {
+        this.setState({
+          listeningProfile: this.appliedListeningProfile ?? this.state.listeningProfile,
+          error: null,
+        });
+      }
+      throw error;
+    } finally {
+      this.listeningProfilePending -= 1;
+    }
+  }
   private setSpatialCueDb = async (db: number) => {
     if(this.state.authoredPlayback)return;
     if (this.changingTrack || this.state.busy || this.cueUpdatePending || ![0, -3, -6, -9, -12].includes(db)) return;
@@ -703,6 +755,7 @@ export default class App extends React.Component<Record<string, never>, State> {
 
   private pollStatus() {
     try {
+    if (Platform.OS === "ios" && this.listeningProfilePending > 0) return;
     if (Platform.OS === "ios" && this.foreground && !this.state.busy && !this.changingTrack) {
       const detail = this.engine?.headTrackingStatus?.();
       if (detail !== undefined && detail !== this.state.headTrackingStatus) this.setState({ headTrackingStatus: detail });
@@ -852,25 +905,51 @@ export default class App extends React.Component<Record<string, never>, State> {
   private setListeningProfile = async (value: ListeningProfile) => {
     if (this.state.busy || this.changingTrack || this.state.authoredPlayback || this.state.systemSpatial360RAActive) throw new Error("当前播放模式不能应用试听设置");
     const profile = listeningProfile(value);
-    if (this.artworkPreview) { this.setState({ listeningProfile: profile }); return; }
+    if (this.artworkPreview) {
+      const revision = ++this.listeningProfileRevision;
+      this.appliedListeningProfileRevision = revision;
+      this.appliedListeningProfile = profile;
+      this.setState({ listeningProfile: profile });
+      return;
+    }
     if (!this.getEngine().setListeningProfile) throw new Error("请更新原生模块以使用试听校准");
-    this.getEngine().setListeningProfile!(JSON.stringify(profile));
-    this.setState({ listeningProfile: profile, error: null });
+    await this.applyListeningProfile(
+      () => this.getEngine().setListeningProfile!(JSON.stringify(profile)),
+      profile,
+    );
+  };
+  private setDiffuseFieldTuning = async (enabled: boolean) => {
+    if (this.state.busy || this.changingTrack || this.state.authoredPlayback || this.state.systemSpatial360RAActive) throw new Error("当前播放模式不能应用试听设置");
+    if (this.artworkPreview) { await this.setListeningProfile(withDiffuseFieldTuning(this.state.listeningProfile, enabled)); return; }
+    const setter = this.getEngine().setDiffuseFieldTuning;
+    if (!setter) { await this.setListeningProfile(withDiffuseFieldTuning(this.state.listeningProfile, enabled)); return; }
+    await this.applyListeningProfile(() => setter(enabled));
+  };
+  private setPerSourceDiffuseField = async (enabled: boolean) => {
+    if (this.state.busy || this.changingTrack || this.state.authoredPlayback || this.state.systemSpatial360RAActive) throw new Error("当前播放模式不能应用试听设置");
+    if (this.artworkPreview) { await this.setListeningProfile(withPerSourceDiffuseField(this.state.listeningProfile, enabled)); return; }
+    const setter = this.getEngine().setPerSourceDiffuseField;
+    if (!setter) { await this.setListeningProfile(withPerSourceDiffuseField(this.state.listeningProfile, enabled)); return; }
+    await this.applyListeningProfile(() => setter(enabled));
   };
 
   private setSpatialEnhancement = (spatialEnhancementEnabled: boolean) => {
-    if(this.state.authoredPlayback)return;
-    if (this.changingTrack || this.state.busy || this.state.systemSpatial360RAActive) return;
+    if(this.state.authoredPlayback)return false;
+    if (this.changingTrack || this.state.busy || this.state.systemSpatial360RAActive) return false;
     try {
       const setter = this.getEngine().setSpatialEnhancement;
       if (!setter) throw new Error("请更新原生模块以启用空间层增强");
       setter(spatialEnhancementEnabled);
       this.setState({ spatialEnhancementEnabled, error: null });
-    } catch (error) { this.setState({ error: error instanceof Error ? error.message : String(error) }); }
+      return true;
+    } catch (error) {
+      this.setState({ error: error instanceof Error ? error.message : String(error) });
+      return false;
+    }
   };
 
   private setJocSparsePredictorRestart = (jocSparsePredictorRestart: boolean) => {
-    if (this.state.busy || this.state.authoredPlayback) return;
+    if (this.state.busy || this.state.authoredPlayback) return false;
     try {
       if (!this.artworkPreview) {
         const setter = this.getEngine().setJocSparsePredictorRestart;
@@ -878,11 +957,15 @@ export default class App extends React.Component<Record<string, never>, State> {
         setter(jocSparsePredictorRestart);
       }
       this.setState({ jocSparsePredictorRestart, error: null });
-    } catch (error) { this.setState({ error: error instanceof Error ? error.message : String(error) }); }
+      return true;
+    } catch (error) {
+      this.setState({ error: error instanceof Error ? error.message : String(error) });
+      return false;
+    }
   };
 
   private setAppleLoudness = (appleLoudnessEnabled: boolean) => {
-    if(this.state.authoredPlayback || !this.state.volumeBalanceEnabled || this.state.busy)return;
+    if(this.state.authoredPlayback || !this.state.volumeBalanceEnabled || this.state.busy)return false;
     try {
       if(!this.artworkPreview){
         const setter=this.getEngine().setAppleLoudness;
@@ -890,15 +973,21 @@ export default class App extends React.Component<Record<string, never>, State> {
         setter(appleLoudnessEnabled);
       }
       this.setState({appleLoudnessEnabled,error:null});
-    } catch(error){this.setState({error:error instanceof Error?error.message:String(error)});}
+      return true;
+    } catch(error) {
+      this.setState({error:error instanceof Error?error.message:String(error)});
+      return false;
+    }
   };
   private setVolumeBalance = (volumeBalanceEnabled: boolean) => {
-    if(this.state.authoredPlayback)return;
+    if(this.state.authoredPlayback)return false;
     try {
       if(!this.artworkPreview)this.getEngine().setVolumeBalance(volumeBalanceEnabled);
       this.setState({ volumeBalanceEnabled, error: null });
+      return true;
     } catch (error) {
       this.setState({ error: error instanceof Error ? error.message : String(error) });
+      return false;
     }
   };
 
@@ -932,6 +1021,6 @@ export default class App extends React.Component<Record<string, never>, State> {
     return <RemotePlayer {...this.state} fileOpenLyrics={this.fileOpenLyrics} onLyricPreparationPreferences={this.onLyricPreparationPreferences} attachLyrics={this.attachLyrics} setHeadTracking={this.setHeadTracking} setBinauralEnabled={this.setBinauralEnabled} setSystemSpatial360RA={this.setSystemSpatial360RA} setAlacStereoUpmix={this.setAlacStereoUpmix} setSystemSpatialStereo={this.setSystemSpatialStereo} chooseFile={this.chooseFile} play={this.playSelected}
       selectTrack={this.selectTrack} previous={() => this.skipTrack(-1)} next={() => this.skipTrack(1)} setPlaybackMode={this.setPlaybackMode}
       seekTo={this.seekTo} togglePause={this.togglePause} stop={this.stop} adjustYaw={this.adjustYaw}
-      resetYaw={this.resetYaw} setVolume={this.setVolume} setVolumeBalance={this.setVolumeBalance} setAppleLoudness={this.setAppleLoudness} setJocSparsePredictorRestart={this.setJocSparsePredictorRestart} listeningProfile={this.state.listeningProfile} setListeningProfile={this.setListeningProfile} setSpatialEnhancement={this.setSpatialEnhancement} setSpatialCueDb={this.setSpatialCueDb} setRenderingPreset={this.setRenderingPreset} setRendering={this.setObjectRendering} setRoom={this.setRoom} setNearField={this.setNearField} {...previewProps} />;
+      resetYaw={this.resetYaw} setVolume={this.setVolume} setVolumeBalance={this.setVolumeBalance} setAppleLoudness={this.setAppleLoudness} setJocSparsePredictorRestart={this.setJocSparsePredictorRestart} listeningProfile={this.state.listeningProfile} setListeningProfile={this.setListeningProfile} setDiffuseFieldTuning={this.setDiffuseFieldTuning} setPerSourceDiffuseField={this.setPerSourceDiffuseField} setSpatialEnhancement={this.setSpatialEnhancement} setSpatialCueDb={this.setSpatialCueDb} setRenderingPreset={this.setRenderingPreset} setRendering={this.setObjectRendering} setRoom={this.setRoom} setNearField={this.setNearField} {...previewProps} />;
   }
 }

@@ -18,6 +18,7 @@ import sharedRenderProfile from "../ios-experiments/active.json";
 import { isPresetSelected } from "./ios-ui-model";
 import { DIFFUSE_FIELD_DESCRIPTION, DIFFUSE_FIELD_DETAIL, DIFFUSE_FIELD_LABEL, PER_SOURCE_DIFFUSE_FIELD_DESCRIPTION, PER_SOURCE_DIFFUSE_FIELD_DETAIL, PER_SOURCE_DIFFUSE_FIELD_LABEL, withDiffuseFieldTuning, withPerSourceDiffuseField } from "./listening-profile";
 import { IOS_SETTINGS_TABS, type IOSSettingsTabId } from "./settings-tabs";
+import { NativeSettingsToggle } from "./NativeSettingsToggle";
 
 const hasView = (name: string) => !!(globalThis as any).expo?.getViewConfig?.("ExpoUI", name);
 export const hasNativeIOSSettings = !!swiftUI && ["HostView", "FormView", "SectionView", "ToggleView", "PickerView", "TextView", "Button", "HStackView", "VStackView", "TabView", "Tab"].every(hasView);
@@ -196,20 +197,34 @@ function NativeSettingsPage({ player: p, onClose, category }: {
   const display = sceneDisplayCapabilities();
   const { width } = useWindowDimensions();
   if (!swiftUI) return null;
-  const { Form, Section, Toggle, Picker, Text, Button, HStack } = swiftUI;
+  const { Form, Section, Picker, Text, Button, HStack } = swiftUI;
   const { disabled, tag, pickerStyle, tint, scrollContentBackground, background, frame, buttonStyle } = require("@expo/ui/swift-ui/modifiers") as typeof import("@expo/ui/swift-ui/modifiers");
   const audioDisabled = p.systemSpatial360RAActive || p.busy || p.authoredPlayback===true;
   const presetDisabled = audioDisabled || p.roomBusy || p.nearFieldBusy;
   const preset = renderingPresets.find(profile => isPresetSelected(p, profile));
-  const setDiffuseFieldTuning = (enabled: boolean) => {
-    if (!p.setListeningProfile) return;
-    void p.setListeningProfile(withDiffuseFieldTuning(p.listeningProfile, enabled))
-      .catch(error => Alert.alert("扩散场调音未应用", error instanceof Error ? error.message : String(error)));
+  const canSetDiffuseField = !!p.setDiffuseFieldTuning || !!p.setListeningProfile;
+  const canSetPerSourceDiffuseField = !!p.setPerSourceDiffuseField || !!p.setListeningProfile;
+  const setDiffuseFieldTuning = async (enabled: boolean) => {
+    try {
+      if (p.setDiffuseFieldTuning) await p.setDiffuseFieldTuning(enabled);
+      else if (p.setListeningProfile) await p.setListeningProfile(withDiffuseFieldTuning(p.listeningProfile, enabled));
+      else return false;
+      return true;
+    } catch (error) {
+      Alert.alert("扩散场调音未应用", error instanceof Error ? error.message : String(error));
+      return false;
+    }
   };
-  const setPerSourceDiffuseField = (enabled: boolean) => {
-    if (!p.setListeningProfile) return;
-    void p.setListeningProfile(withPerSourceDiffuseField(p.listeningProfile, enabled))
-      .catch(error => Alert.alert("逐声道／对象扩散场未应用", error instanceof Error ? error.message : String(error)));
+  const setPerSourceDiffuseField = async (enabled: boolean) => {
+    try {
+      if (p.setPerSourceDiffuseField) await p.setPerSourceDiffuseField(enabled);
+      else if (p.setListeningProfile) await p.setListeningProfile(withPerSourceDiffuseField(p.listeningProfile, enabled));
+      else return false;
+      return true;
+    } catch (error) {
+      Alert.alert("逐声道／对象扩散场未应用", error instanceof Error ? error.message : String(error));
+      return false;
+    }
   };
   return <Form modifiers={[
     // The header owns the only title; the Form contains settings rows only.
@@ -227,34 +242,34 @@ function NativeSettingsPage({ player: p, onClose, category }: {
       </HStack>
     </Section>
     <Section title="歌词" footer={<Text>打开文件时便后台匹配逐词歌词，选歌后继续使用同一份结果；不上传音频，不写入歌曲或磁盘缓存。断网或没有匹配时继续显示本地歌词。</Text>}>
-      <Toggle label="在线补全逐词歌词" isOn={navigationPreferences.onlineLyricsEnabled} onIsOnChange={navigationPreferences.setOnlineLyricsEnabled} />
+      <NativeSettingsToggle label="在线补全逐词歌词" isOn={navigationPreferences.onlineLyricsEnabled} onIsOnChange={navigationPreferences.setOnlineLyricsEnabled} />
     </Section>
     <Section title="封面" footer={<Text>{supportsEmbeddedMotionArtwork ? "默认使用静态封面。开启后，播放页静音循环播放文件内嵌的竖版动态封面；列表仍显示静态封面。仅竖屏隐藏顶部栏，人头按钮移到歌曲信息右侧，仍可从资料库打开设置。" : "此预览仅显示静态封面，动态封面需要原生版本。"}</Text>}>
-      <Toggle label="动态封面" isOn={supportsEmbeddedMotionArtwork && navigationPreferences.motionArtwork} onIsOnChange={navigationPreferences.setMotionArtwork} modifiers={[disabled(!supportsEmbeddedMotionArtwork)]} />
-      {navigationPreferences.motionArtwork && <Toggle label="隐藏竖屏播放页顶部栏" isOn={navigationPreferences.hideMotionArtworkHeader} onIsOnChange={navigationPreferences.setHideMotionArtworkHeader} modifiers={[disabled(!supportsEmbeddedMotionArtwork)]} />}
+      <NativeSettingsToggle label="动态封面" isOn={supportsEmbeddedMotionArtwork && navigationPreferences.motionArtwork} onIsOnChange={navigationPreferences.setMotionArtwork} disabled={!supportsEmbeddedMotionArtwork} modifiers={[disabled(!supportsEmbeddedMotionArtwork)]} />
+      {navigationPreferences.motionArtwork && <NativeSettingsToggle label="隐藏竖屏播放页顶部栏" isOn={navigationPreferences.hideMotionArtworkHeader} onIsOnChange={navigationPreferences.setHideMotionArtworkHeader} disabled={!supportsEmbeddedMotionArtwork} modifiers={[disabled(!supportsEmbeddedMotionArtwork)]} />}
     </Section>
     <Section title="播放" footer={<Text>{p.authoredPlayback?"当前 SDAR 由文件混音参数控制，已写入音频的处理不重复执行。":"节目参考只衰减；已识别的空间节目另含 +1.8 dB 输出校准，仍受峰值保护。开启“对齐 Apple 响度”时采用 Apple Sound Check 的 −14 LUFS 固定目标，仍然只衰减；该目标在首个 PCM 前定值，不在播放中改变音量。"}</Text>}>
-      <Toggle label="音量平衡" isOn={p.authoredPlayback?false:p.volumeBalanceEnabled} onIsOnChange={p.setVolumeBalance} modifiers={[tint(appTheme.accent), disabled(p.busy||p.authoredPlayback===true)]} />
-      <Toggle label="对齐 Apple 响度" isOn={p.volumeBalanceEnabled&&!p.authoredPlayback&&p.appleLoudnessEnabled} onIsOnChange={p.setAppleLoudness} modifiers={[tint(appTheme.accent), disabled(p.busy||!p.volumeBalanceEnabled||p.authoredPlayback===true)]} />
+      <NativeSettingsToggle label="音量平衡" isOn={p.authoredPlayback?false:p.volumeBalanceEnabled} onIsOnChange={p.setVolumeBalance} disabled={p.busy||p.authoredPlayback===true} modifiers={[tint(appTheme.accent), disabled(p.busy||p.authoredPlayback===true)]} />
+      <NativeSettingsToggle label="对齐 Apple 响度" isOn={p.volumeBalanceEnabled&&!p.authoredPlayback&&p.appleLoudnessEnabled} onIsOnChange={p.setAppleLoudness} disabled={p.busy||!p.volumeBalanceEnabled||p.authoredPlayback===true} modifiers={[tint(appTheme.accent), disabled(p.busy||!p.volumeBalanceEnabled||p.authoredPlayback===true)]} />
     </Section>
     </>}
     {category === "sound" && <>
     <Section title="杜比全景声" footer={<Text>{JOC_SPARSE_DESCRIPTION}</Text>}>
-      <Toggle label={JOC_SPARSE_LABEL} isOn={p.jocSparsePredictorRestart} onIsOnChange={p.setJocSparsePredictorRestart} modifiers={[tint(appTheme.accent), disabled(p.busy||p.authoredPlayback===true)]} />
+      <NativeSettingsToggle label={JOC_SPARSE_LABEL} isOn={p.jocSparsePredictorRestart} onIsOnChange={p.setJocSparsePredictorRestart} disabled={p.busy||p.authoredPlayback===true} modifiers={[tint(appTheme.accent), disabled(p.busy||p.authoredPlayback===true)]} />
     </Section>
     <Section title="声音增强" footer={<Text>{`根据位置与可用余量调整空间细节，分离直达声与反射、保留声源宽高，并增强环境包围感。开启头部追踪后补偿转头响应延迟；仅对 SDA 共享渲染生效，可配合音量平衡。${DIFFUSE_FIELD_DETAIL}。${DIFFUSE_FIELD_DESCRIPTION}${PER_SOURCE_DIFFUSE_FIELD_DETAIL}。${PER_SOURCE_DIFFUSE_FIELD_DESCRIPTION}`}</Text>}>
       <Button label="个人 HRTF · 头耳扫描" systemImage="person.crop.square" onPress={showPersonalHrtfSettings} modifiers={[disabled(audioDisabled)]} />
       <Button label="耳机与个人试听校准" systemImage="ear" onPress={() => showListeningCalibration(p)} modifiers={[disabled(audioDisabled || !p.setListeningProfile)]} />
-      <Toggle label={DIFFUSE_FIELD_LABEL} isOn={p.listeningProfile?.diffuseFieldTuning === true} onIsOnChange={setDiffuseFieldTuning} modifiers={[tint(appTheme.accent), disabled(audioDisabled || !p.setListeningProfile)]} />
-      <Toggle label={`${PER_SOURCE_DIFFUSE_FIELD_LABEL}（需先开启完全扩散场调音）`} isOn={p.listeningProfile?.diffuseFieldTuning === true && p.listeningProfile?.perSourceDiffuseField === true} onIsOnChange={setPerSourceDiffuseField} modifiers={[tint(appTheme.accent), disabled(audioDisabled || !p.setListeningProfile || p.listeningProfile?.diffuseFieldTuning !== true)]} />
-      <Toggle label="空间平衡" isOn={p.authoredPlayback?false:p.spatialEnhancementEnabled} onIsOnChange={p.setSpatialEnhancement} modifiers={[tint(appTheme.accent), disabled(audioDisabled)]} />
+      <NativeSettingsToggle label={DIFFUSE_FIELD_LABEL} isOn={p.listeningProfile?.diffuseFieldTuning === true} onIsOnChange={setDiffuseFieldTuning} disabled={audioDisabled || !canSetDiffuseField} modifiers={[tint(appTheme.accent), disabled(audioDisabled || !canSetDiffuseField)]} />
+      <NativeSettingsToggle label={`${PER_SOURCE_DIFFUSE_FIELD_LABEL}（需先开启完全扩散场调音）`} isOn={p.listeningProfile?.diffuseFieldTuning === true && p.listeningProfile?.perSourceDiffuseField === true} onIsOnChange={setPerSourceDiffuseField} disabled={audioDisabled || !canSetPerSourceDiffuseField || p.listeningProfile?.diffuseFieldTuning !== true} modifiers={[tint(appTheme.accent), disabled(audioDisabled || !canSetPerSourceDiffuseField || p.listeningProfile?.diffuseFieldTuning !== true)]} />
+      <NativeSettingsToggle label="空间平衡" isOn={p.authoredPlayback?false:p.spatialEnhancementEnabled} onIsOnChange={p.setSpatialEnhancement} disabled={audioDisabled} modifiers={[tint(appTheme.accent), disabled(audioDisabled)]} />
     </Section>
     <Section title="360RA／Audio Vivid" footer={<Text>360RA / Audio Vivid：12 声道交给系统，旁路 SDA 共享渲染。修改后下一次播放生效，不中断当前歌曲。关闭后恢复 SDA Spatial 空间渲染，并非普通立体声下混。</Text>}>
-      <Toggle label="系统空间音频 · 7.1.4" isOn={p.systemSpatial360RA} onIsOnChange={p.setSystemSpatial360RA} modifiers={[tint(appTheme.accent), disabled(p.busy||p.authoredPlayback===true)]} />
+      <NativeSettingsToggle label="系统空间音频 · 7.1.4" isOn={p.systemSpatial360RA} onIsOnChange={p.setSystemSpatial360RA} disabled={p.busy||p.authoredPlayback===true} modifiers={[tint(appTheme.accent), disabled(p.busy||p.authoredPlayback===true)]} />
     </Section>
     <Section title="ALAC 立体声" footer={<Text>上混由立体声生成环绕和高度声道，不是原生 Atmos 或独立对象。系统输出开启时，未上混提交 2.0，上混提交 7.1.4，旁路 SDA 共享渲染。上混播放中平滑切换，已缓冲音频播完后生效；系统输出开关下次播放生效；空间效果取决于输出设备及系统设置。</Text>}>
-      <Toggle label="立体声上混 · 7.1.4" isOn={p.alacStereoUpmix} onIsOnChange={p.setAlacStereoUpmix} modifiers={[tint(appTheme.accent), disabled(p.busy||p.authoredPlayback===true)]} />
-      <Toggle label="立体声系统空间音频" isOn={p.systemSpatialStereo} onIsOnChange={p.setSystemSpatialStereo} modifiers={[tint(appTheme.accent), disabled(p.busy||p.authoredPlayback===true)]} />
+      <NativeSettingsToggle label="立体声上混 · 7.1.4" isOn={p.alacStereoUpmix} onIsOnChange={p.setAlacStereoUpmix} disabled={p.busy||p.authoredPlayback===true} modifiers={[tint(appTheme.accent), disabled(p.busy||p.authoredPlayback===true)]} />
+      <NativeSettingsToggle label="立体声系统空间音频" isOn={p.systemSpatialStereo} onIsOnChange={p.setSystemSpatialStereo} disabled={p.busy||p.authoredPlayback===true} modifiers={[tint(appTheme.accent), disabled(p.busy||p.authoredPlayback===true)]} />
     </Section>
     <Section title="空间渲染" footer={<Text>{preset?.description || "当前使用自定义渲染设置。"} 切换预设保留播放进度与播放 / 暂停状态；加载时可能短暂缓冲。</Text>}>
       <Picker label="渲染预设" selection={preset?.id || "custom"} onSelectionChange={(id: string) => { if (renderingPresets.some(profile => profile.id === id)) p.setRenderingPreset(id); }} modifiers={[pickerStyle("menu"), disabled(presetDisabled)]}>
@@ -270,20 +285,20 @@ function NativeSettingsPage({ player: p, onClose, category }: {
     </>}
     {category === "interface" && <>
     {Platform.OS === "ios" && !Platform.isPad && <Section title="界面布局" footer={<Text>竖屏使用平板布局，横屏只改为模糊背景，封面保持原样；关闭恢复原有样式。</Text>}>
-      <Toggle label="平板风格界面" isOn={navigationPreferences.tabletPortraitLayout} onIsOnChange={navigationPreferences.setTabletPortraitLayout} />
+      <NativeSettingsToggle label="平板风格界面" isOn={navigationPreferences.tabletPortraitLayout} onIsOnChange={navigationPreferences.setTabletPortraitLayout} />
     </Section>}
     <Section title="界面" footer={<Text>横屏时在所选侧的下角显示导航栏，长按后滑动选择，竖屏保持底部导航。</Text>}>
-      <Toggle label="横屏侧边导航" isOn={navigationPreferences.landscapeSideTabs} onIsOnChange={navigationPreferences.setLandscapeSideTabs} />
+      <NativeSettingsToggle label="横屏侧边导航" isOn={navigationPreferences.landscapeSideTabs} onIsOnChange={navigationPreferences.setLandscapeSideTabs} />
       <Picker label="导航栏位置" selection={navigationPreferences.sideTabPosition} onSelectionChange={(value: string) => { if (value === "left" || value === "right") navigationPreferences.setSideTabPosition(value); }} modifiers={[pickerStyle("menu")]}>
         <Text modifiers={[tag("left")]}>左边</Text>
         <Text modifiers={[tag("right")]}>右边</Text>
       </Picker>
     </Section>
     <Section title="空间视图" footer={<Text>开启纸盒 VR 后，空间全屏使用横屏双眼画面；回中和镜片校准在全屏内操作。 在空间标签页使用 柔光背景与彩色声源标记。默认以 60fps 显示。支持的设备可开启 120fps；实际刷新率由系统电源与温度策略决定。</Text>}>
-      <Toggle label="炫彩风格" isOn={navigationPreferences.immersiveSpace} onIsOnChange={navigationPreferences.setImmersiveSpace} />
-      <Toggle label="纸盒 VR" isOn={navigationPreferences.cardboard.enabled} onIsOnChange={enabled => navigationPreferences.setCardboard({ ...navigationPreferences.cardboard, enabled })} />
-      <Toggle label="显示声道音箱" isOn={navigationPreferences.showChannelSpeakers} onIsOnChange={navigationPreferences.setShowChannelSpeakers} />
-      <Toggle label="120fps 空间视图" isOn={display.supports120 && navigationPreferences.space120Fps} onIsOnChange={navigationPreferences.setSpace120Fps} modifiers={[disabled(!display.supports120)]} />
+      <NativeSettingsToggle label="炫彩风格" isOn={navigationPreferences.immersiveSpace} onIsOnChange={navigationPreferences.setImmersiveSpace} />
+      <NativeSettingsToggle label="纸盒 VR" isOn={navigationPreferences.cardboard.enabled} onIsOnChange={enabled => navigationPreferences.setCardboard({ ...navigationPreferences.cardboard, enabled })} />
+      <NativeSettingsToggle label="显示声道音箱" isOn={navigationPreferences.showChannelSpeakers} onIsOnChange={navigationPreferences.setShowChannelSpeakers} />
+      <NativeSettingsToggle label="120fps 空间视图" isOn={display.supports120 && navigationPreferences.space120Fps} onIsOnChange={navigationPreferences.setSpace120Fps} disabled={!display.supports120} modifiers={[disabled(!display.supports120)]} />
       {!display.supports120 && <Text>此设备或当前版本仅支持 60fps 空间视图</Text>}
     </Section>
     <Section title="主题色">
@@ -308,16 +323,20 @@ function RemoteDiagnosticsSettings() {
   const [status, setStatus] = useState("已关闭");
   useEffect(() => { const timer = setInterval(() => setStatus(engine?.diagnosticsStatus?.() ?? "原生模块未更新"), 1000); return () => clearInterval(timer); }, [engine]);
   if (!swiftUI) return null;
-  const { Section, Toggle, Text } = swiftUI;
+  const { Section, Text } = swiftUI;
   const save = (next: boolean) => {
     try {
       if (!engine?.configureDiagnostics) throw new Error("请更新原生模块");
       engine.configureDiagnostics(next);
       setEnabled(next);
-    } catch (error) { Alert.alert("远程诊断", error instanceof Error ? error.message : String(error)); }
+      return true;
+    } catch (error) {
+      Alert.alert("远程诊断", error instanceof Error ? error.message : String(error));
+      return false;
+    }
   };
   return <Section title="远程诊断" footer={<Text>{status}</Text>}>
-    <Toggle label="远程诊断服务" isOn={enabled} onIsOnChange={save} />
+    <NativeSettingsToggle label="远程诊断服务" isOn={enabled} onIsOnChange={save} />
     <Text>开启后，同网络设备可读取播放状态、姿态和性能数据。不提供音频、歌曲名或文件路径；每次启动默认关闭。</Text>
   </Section>;
 }

@@ -37,6 +37,21 @@ export function listeningProfile(value: unknown): ListeningProfile {
     perSourceDiffuseField: diffuseFieldTuning && s.perSourceDiffuseField === true,
   };
 }
+/** Parse a complete profile returned by native without re-deriving native policy. */
+export function nativeListeningProfile(value: unknown): ListeningProfile | null {
+  let v = value;
+  try { if (typeof v === "string") v = JSON.parse(v); } catch { return null; }
+  const s = v as Partial<ListeningProfile> | null;
+  if (!s || ["rear", "height", "bassDb", "trebleDb"].some(key => {
+    const k = key as "rear" | "height" | "bassDb" | "trebleDb"; const n = s[k];
+    return typeof n !== "number" || !Number.isFinite(n) || (k === "rear" || k === "height" ? n < .5 || n > 1.5 : n < -3 || n > 3);
+  }) || typeof s.diffuseFieldTuning !== "boolean" || typeof s.perSourceDiffuseField !== "boolean") return null;
+  return {
+    rear: s.rear!, height: s.height!, bassDb: s.bassDb!, trebleDb: s.trebleDb!,
+    diffuseFieldTuning: s.diffuseFieldTuning,
+    perSourceDiffuseField: s.perSourceDiffuseField,
+  };
+}
 export function withDiffuseFieldTuning(value: unknown, enabled: boolean): ListeningProfile {
   const profile = listeningProfile(value);
   return {
