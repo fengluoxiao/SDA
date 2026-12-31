@@ -199,7 +199,7 @@ public final class SdaModule: Module {
    try imports.session(token).extractNative(player.decodeReply)
   }.runOnQueue(imports.queue)
   AsyncFunction("mp4ImportProgrammeLoudness") { (token:String,codec:String) in
-   imports.session(token).programmeLoudness(codec)
+   try imports.session(token).programmeLoudness(codec)
   }.runOnQueue(imports.queue)
   AsyncFunction("readMp4Import") { (token:String,offset:Double,count:Int) in
    try imports.session(token).read(offset:offset,count:count)
