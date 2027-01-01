@@ -71,7 +71,7 @@ def main():
             assert struct.unpack_from('<H', data, 18)[0] == machine
             markers = [
                 reference_algorithm.encode(), sha.encode(), algorithm.encode(), spatial_algorithm.encode(),
-                policy.encode(), b'sda-hdf-dtf-v1',
+                policy.encode(), b'sda-hdf-dtf-v2',
                 b'Java_com_sda_nativebridge_SdaEngine_nativePrepareReferenceMonitor',
                 b'Java_com_sda_nativebridge_SdaEngine_nativePrepareSpatialCues',
                 b'Java_com_sda_nativebridge_SdaEngine_nativeSetListeningProfile',

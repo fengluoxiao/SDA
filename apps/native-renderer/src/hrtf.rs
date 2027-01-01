@@ -96,6 +96,21 @@ enum DiffuseFieldState {
 enum DiffuseFieldPreparation {
     None,
     SdaHdfDtfV1,
+    SdaHdfDtfV2,
+}
+
+impl DiffuseFieldPreparation {
+    fn method(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::SdaHdfDtfV1 => Some(crate::diffuse_field::LEGACY_ALGORITHM),
+            Self::SdaHdfDtfV2 => Some(crate::diffuse_field::ALGORITHM),
+        }
+    }
+
+    fn is_sda(self) -> bool {
+        self.method().is_some()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -202,7 +217,6 @@ fn manifest_diffuse_field_provenance(
     manifest: &Manifest,
 ) -> Result<crate::diffuse_field::Provenance, String> {
     const SADIE_DFE_METHOD: &str = "sadie-ii-two-stage-dfe";
-    const SDA_DFE_METHOD: &str = "sda-hdf-dtf-v1";
 
     if let Some(field) = &manifest.processing.diffuse_field {
         if !field.per_ear {
@@ -217,16 +231,16 @@ fn manifest_diffuse_field_provenance(
                 }
                 Ok(crate::diffuse_field::Provenance::PublisherEqualized)
             }
-            (DiffuseFieldState::PublisherEqualized, DiffuseFieldPreparation::SdaHdfDtfV1) => {
+            (DiffuseFieldState::PublisherEqualized, preparation) if preparation.is_sda() => {
                 Err("publisher-equalized diffuse field cannot also request SDA preparation".into())
             }
-            (_, DiffuseFieldPreparation::SdaHdfDtfV1) => {
-                if field.method.as_deref() != Some(SDA_DFE_METHOD) {
+            (state, preparation) if preparation.is_sda() => {
+                if field.method.as_deref() != preparation.method() {
                     return Err(
-                        "SDA diffuse-field preparation requires the sda-hdf-dtf-v1 method".into(),
+                        "SDA diffuse-field preparation method does not match its version".into(),
                     );
                 }
-                Ok(if field.state == DiffuseFieldState::Unverified {
+                Ok(if state == DiffuseFieldState::Unverified {
                     crate::diffuse_field::Provenance::Unverified
                 } else {
                     crate::diffuse_field::Provenance::NotEqualized
@@ -247,6 +261,7 @@ fn manifest_diffuse_field_provenance(
                     crate::diffuse_field::Provenance::NotEqualized
                 })
             }
+            _ => Err("unsupported diffuse-field provenance and preparation combination".into()),
         };
     }
     // Older SADIE II manifests predate the explicit field. Their published
@@ -321,9 +336,10 @@ fn prepared_hrtf_source_sha256(
     sha256_hex(hasher)
 }
 
-fn diffuse_field_filter_sha256(filter: &crate::diffuse_field::Filter) -> String {
+fn diffuse_field_filter_sha256(filter: &crate::diffuse_field::Filter, method: &str) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"sda-hdf-dtf-v1\0");
+    hasher.update(method.as_bytes());
+    hasher.update(b"\0");
     let (left, right) = filter.taps_pair();
     for sample in left.iter().chain(right) {
         hasher.update(sample.to_le_bytes());
@@ -336,20 +352,18 @@ fn precomputed_diffuse_field_filter(
     provenance: crate::diffuse_field::Provenance,
     source_sha256: &str,
 ) -> Result<Option<std::sync::Arc<crate::diffuse_field::Filter>>, String> {
-    let preparation_declared = manifest
+    let preparation = manifest
         .processing
         .diffuse_field
         .as_ref()
-        .is_some_and(|field| field.preparation == DiffuseFieldPreparation::SdaHdfDtfV1);
+        .map(|field| field.preparation);
+    let preparation_declared = preparation.is_some_and(DiffuseFieldPreparation::is_sda);
     let Some(precomputed) = &manifest.processing.diffuse_field_filter else {
         if !provenance.may_apply_residual() {
             return Ok(None);
         }
         if preparation_declared {
-            return Err(
-                "diffuseField declares sda-hdf-dtf-v1 preparation but diffuseFieldFilter is missing"
-                    .into(),
-            );
+            return Err("diffuseField declares SDA preparation but diffuseFieldFilter is missing".into());
         }
         return Err(
             "HRTF asset has no precomputed diffuseFieldFilter; regenerate or re-import it".into(),
@@ -358,19 +372,19 @@ fn precomputed_diffuse_field_filter(
     if !provenance.may_apply_residual() {
         return Err("publisher-equalized HRTF must not carry a residual diffuseFieldFilter".into());
     }
-    if !preparation_declared {
-        return Err("diffuseFieldFilter requires diffuseField preparation sda-hdf-dtf-v1".into());
-    }
+    let Some(expected_method) = preparation.and_then(DiffuseFieldPreparation::method) else {
+        return Err("diffuseFieldFilter requires a versioned SDA diffuseField preparation".into());
+    };
     if precomputed.schema_version != 1 {
         return Err(format!(
             "unsupported diffuseFieldFilter schemaVersion {}",
             precomputed.schema_version
         ));
     }
-    if precomputed.method != crate::diffuse_field::ALGORITHM {
+    if precomputed.method != expected_method {
         return Err(format!(
-            "unsupported diffuseFieldFilter method {}",
-            precomputed.method
+            "diffuseFieldFilter method {} does not match preparation {}",
+            precomputed.method, expected_method
         ));
     }
     if precomputed.sample_rate != manifest.sample_rate {
@@ -392,7 +406,7 @@ fn precomputed_diffuse_field_filter(
         precomputed.left.clone(),
         precomputed.right.clone(),
     )?;
-    if precomputed.filter_sha256 != diffuse_field_filter_sha256(&filter) {
+    if precomputed.filter_sha256 != diffuse_field_filter_sha256(&filter, &precomputed.method) {
         return Err("diffuseFieldFilter filterSha256 does not match its coefficients".into());
     }
     Ok(Some(std::sync::Arc::new(filter)))
@@ -891,7 +905,7 @@ impl NativeHrtfSet {
             "sampleRate": set.sample_rate,
             "taps": crate::diffuse_field::FILTER_TAPS,
             "sourceSha256": source_sha256,
-            "filterSha256": diffuse_field_filter_sha256(filter),
+            "filterSha256": diffuse_field_filter_sha256(filter, crate::diffuse_field::ALGORITHM),
             "left": left,
             "right": right,
         }))
@@ -921,8 +935,8 @@ impl NativeHrtfSet {
             })
             .as_object_mut()
             .ok_or("HRTF manifest has invalid diffuseField metadata")?;
-        field.insert("preparation".into(), serde_json::json!("sda-hdf-dtf-v1"));
-        field.insert("method".into(), serde_json::json!("sda-hdf-dtf-v1"));
+        field.insert("preparation".into(), serde_json::json!(crate::diffuse_field::ALGORITHM));
+        field.insert("method".into(), serde_json::json!(crate::diffuse_field::ALGORITHM));
         field.insert("perEar".into(), serde_json::json!(true));
         processing.insert("diffuseFieldFilter".into(), filter);
         let mut encoded =
@@ -1082,7 +1096,7 @@ impl NativeHrtfSet {
             .processing
             .diffuse_field
             .as_ref()
-            .is_some_and(|field| field.preparation == DiffuseFieldPreparation::SdaHdfDtfV1);
+            .is_some_and(|field| field.preparation.is_sda());
         let has_precomputed_filter = manifest.processing.diffuse_field_filter.is_some();
         let diffuse_field_source_sha256 = (diffuse_field_provenance.may_apply_residual()
             && (compute_diffuse_field_filter
@@ -2593,6 +2607,14 @@ mod raw_tests {
             provenance("not-equalized", "none", serde_json::Value::Null).unwrap(),
             crate::diffuse_field::Provenance::NotEqualized
         );
+        for preparation in ["sda-hdf-dtf-v1", "sda-hdf-dtf-v2"] {
+            let parsed = serde_json::from_value::<DiffuseFieldPreparation>(
+                serde_json::json!(preparation),
+            )
+            .unwrap();
+            assert!(parsed.is_sda());
+            assert_eq!(parsed.method(), Some(preparation));
+        }
         for (state, expected) in [
             ("unverified", crate::diffuse_field::Provenance::Unverified),
             (
@@ -2602,6 +2624,10 @@ mod raw_tests {
         ] {
             assert_eq!(
                 provenance(state, "sda-hdf-dtf-v1", serde_json::json!("sda-hdf-dtf-v1")).unwrap(),
+                expected
+            );
+            assert_eq!(
+                provenance(state, "sda-hdf-dtf-v2", serde_json::json!("sda-hdf-dtf-v2")).unwrap(),
                 expected
             );
         }
@@ -2624,7 +2650,7 @@ mod raw_tests {
                 assert!(
                     provenance(state, "sda-hdf-dtf-v1", method)
                         .unwrap_err()
-                        .contains("requires the sda-hdf-dtf-v1 method")
+                        .contains("does not match its version")
                 );
             }
             assert!(
@@ -2648,12 +2674,12 @@ mod raw_tests {
                     "diffuseField": {
                         "state": "unverified",
                         "preparation": preparation,
-                        "method": "sda-hdf-dtf-v1",
+                        "method": preparation,
                         "perEar": true
                     },
                     "diffuseFieldFilter": {
                         "schemaVersion": 1,
-                        "method": "sda-hdf-dtf-v1",
+                        "method": preparation,
                         "sampleRate": 48_000,
                         "taps": taps,
                         "sourceSha256": source_sha256,
@@ -2666,7 +2692,7 @@ mod raw_tests {
             }))
             .unwrap()
         };
-        let valid_hash = diffuse_field_filter_sha256(&filter);
+        let valid_hash = diffuse_field_filter_sha256(&filter, crate::diffuse_field::LEGACY_ALGORITHM);
         assert!(
             precomputed_diffuse_field_filter(
                 &manifest("sda-hdf-dtf-v1", "wrong", &valid_hash),
@@ -2692,11 +2718,30 @@ mod raw_tests {
                 "expected",
             )
             .unwrap_err()
-            .contains("requires diffuseField preparation")
+            .contains("requires a versioned SDA diffuseField preparation")
         );
         assert!(
             precomputed_diffuse_field_filter(
                 &manifest("sda-hdf-dtf-v1", "expected", &valid_hash),
+                crate::diffuse_field::Provenance::Unverified,
+                "expected",
+            )
+            .unwrap()
+            .is_some()
+        );
+        let v2_hash = diffuse_field_filter_sha256(&filter, crate::diffuse_field::ALGORITHM);
+        assert!(
+            precomputed_diffuse_field_filter(
+                &manifest(crate::diffuse_field::ALGORITHM, "expected", &valid_hash),
+                crate::diffuse_field::Provenance::Unverified,
+                "expected",
+            )
+            .unwrap_err()
+            .contains("filterSha256")
+        );
+        assert!(
+            precomputed_diffuse_field_filter(
+                &manifest(crate::diffuse_field::ALGORITHM, "expected", &v2_hash),
                 crate::diffuse_field::Provenance::Unverified,
                 "expected",
             )
@@ -2830,7 +2875,7 @@ mod raw_tests {
             ));
             let manifest: Manifest = serde_json::from_slice(&read(&path).unwrap()).unwrap();
             let field = manifest.processing.diffuse_field.as_ref().unwrap();
-            assert_eq!(field.preparation, DiffuseFieldPreparation::SdaHdfDtfV1);
+            assert_eq!(field.preparation, DiffuseFieldPreparation::SdaHdfDtfV2);
             assert_eq!(field.state, DiffuseFieldState::Unverified);
             let precomputed = manifest.processing.diffuse_field_filter.as_ref().unwrap();
             assert_eq!(precomputed.taps, crate::diffuse_field::FILTER_TAPS);
@@ -2846,6 +2891,61 @@ mod raw_tests {
             assert!(set.diffuse_field_filter().is_some(), "{family}");
             assert!(set.set_diffuse_field_enabled(true).unwrap(), "{family}");
             assert!(set.diffuse_field_enabled(), "{family}");
+        }
+    }
+
+    #[test]
+    fn apple_hrtfhq_global_and_local_diffuse_field_corrections_stay_bounded() {
+        let response_db = |taps: &[f32], frequency: f64| {
+            let (mut real, mut imaginary) = (0.0_f64, 0.0_f64);
+            for (index, tap) in taps.iter().enumerate() {
+                let phase = -std::f64::consts::TAU * frequency * index as f64 / 48_000.0;
+                real += f64::from(*tap) * phase.cos();
+                imaginary += f64::from(*tap) * phase.sin();
+            }
+            20.0 * real.hypot(imaginary).log10()
+        };
+
+        for family in ["hrtf", "hrtf-dense"] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+                "../../assets/hrtf/apple-hrtfhq-v1/{family}/hrtf-set.json"
+            ));
+            let mut set = NativeHrtfSet::load_calibrated(&path).unwrap();
+            let global = set.diffuse_field_filter().unwrap();
+            let (left, right) = global.taps_pair();
+            for taps in [left, right] {
+                let anchor = response_db(taps, 1_000.0);
+                for frequency in [125.0, 250.0, 500.0, 2_000.0, 4_000.0, 8_000.0, 12_000.0, 14_000.0] {
+                    let correction = response_db(taps, frequency) - anchor;
+                    assert!(
+                        correction.abs() <= 3.35,
+                        "{family} v2 correction {correction:.2} dB at {frequency} Hz exceeds its +/-3 dB target"
+                    );
+                }
+            }
+
+            if family != "hrtf-dense" {
+                continue;
+            }
+            assert!(set.set_diffuse_field_mode(true, true).unwrap());
+            let model = set.local_diffuse_field_model.as_ref().unwrap();
+            assert!(model.max_residual_db().iter().all(|db| *db <= 1.5 + 1.0e-9));
+            assert!(model.max_interaural_residual_db() <= 1.5 + 1.0e-9);
+            // Low confidence and the cue guard blend the local target back
+            // toward the global response; the blended FIR uses its wider envelope.
+            for (direction, filter) in model.filters().iter().enumerate() {
+                let (left, right) = filter.taps_pair();
+                for taps in [left, right] {
+                    let anchor = response_db(taps, 1_000.0);
+                    for frequency in [500.0, 2_000.0, 8_000.0, 12_000.0] {
+                        let correction = response_db(taps, frequency) - anchor;
+                        assert!(
+                            correction.abs() <= 3.35,
+                            "{family} local direction {direction} blended correction {correction:.2} dB at {frequency} Hz exceeds the global envelope plus FIR tolerance"
+                        );
+                    }
+                }
+            }
         }
     }
 

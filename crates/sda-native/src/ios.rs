@@ -764,12 +764,12 @@ mod tests {
         let prepared = std::fs::read(&path).unwrap();
         let manifest: Value = serde_json::from_slice(&prepared).unwrap();
         let processing = &manifest["processing"];
-        assert_eq!(processing["diffuseField"]["preparation"], "sda-hdf-dtf-v1");
-        assert_eq!(processing["diffuseField"]["method"], "sda-hdf-dtf-v1");
+        assert_eq!(processing["diffuseField"]["preparation"], "sda-hdf-dtf-v2");
+        assert_eq!(processing["diffuseField"]["method"], "sda-hdf-dtf-v2");
         assert_eq!(processing["diffuseField"]["perEar"], true);
         let filter = &processing["diffuseFieldFilter"];
         assert_eq!(filter["schemaVersion"], 1);
-        assert_eq!(filter["method"], "sda-hdf-dtf-v1");
+        assert_eq!(filter["method"], "sda-hdf-dtf-v2");
         assert_eq!(filter["sampleRate"], 48000);
         assert_eq!(filter["taps"], 257);
         assert_eq!(filter["left"].as_array().unwrap().len(), 257);

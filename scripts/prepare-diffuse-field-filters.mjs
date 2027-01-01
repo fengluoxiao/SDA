@@ -72,8 +72,8 @@ function main() {
         method: null,
         perEar: true,
       };
-      manifest.processing.diffuseField.preparation = "sda-hdf-dtf-v1";
-      manifest.processing.diffuseField.method = "sda-hdf-dtf-v1";
+      manifest.processing.diffuseField.preparation = "sda-hdf-dtf-v2";
+      manifest.processing.diffuseField.method = "sda-hdf-dtf-v2";
       manifest.processing.diffuseField.perEar = true;
       manifest.processing.diffuseFieldFilter = JSON.parse(lines[index]);
       validateDiffuseFieldFilter(manifest, {

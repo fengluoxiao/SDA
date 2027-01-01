@@ -14,7 +14,8 @@ use crate::hrtf::StereoIr;
 use rayon::prelude::*;
 use rustfft::{Fft, FftPlanner, num_complex::Complex64 as C};
 
-pub(crate) const ALGORITHM: &str = "sda-hdf-dtf-v1";
+pub(crate) const ALGORITHM: &str = "sda-hdf-dtf-v2";
+pub(crate) const LEGACY_ALGORITHM: &str = "sda-hdf-dtf-v1";
 pub(crate) const FILTER_TAPS: usize = 257;
 pub(crate) const COMMON_DELAY: usize = FILTER_TAPS / 2;
 const MIN_HZ: f64 = 80.0;
@@ -22,7 +23,7 @@ const PASS_LOW_HZ: f64 = 125.0;
 const PASS_HIGH_HZ: f64 = 14_000.0;
 const MAX_HZ: f64 = 16_000.0;
 const REGULARIZATION: f64 = 1.0e-3;
-const MAX_CORRECTION_DB: f64 = 6.0;
+const MAX_CORRECTION_DB: f64 = 3.0;
 const AREA_SAMPLES_PER_DIRECTION: usize = 32;
 const MIN_AREA_SAMPLES: usize = 16_384;
 const MAX_AREA_SAMPLES: usize = 65_536;
@@ -37,8 +38,8 @@ const LOCAL_MIN_EFFECTIVE_NEIGHBOURS: f64 = 3.0;
 const LOCAL_FULL_EFFECTIVE_NEIGHBOURS: f64 = 6.0;
 const LOCAL_SIGMA_MIN_DEGREES: f64 = 30.0;
 const LOCAL_SIGMA_MAX_DEGREES: f64 = 45.0;
-const LOCAL_MAX_RESIDUAL_DB: f64 = 3.0;
-const LOCAL_MAX_INTERAURAL_RESIDUAL_DB: f64 = 3.0;
+const LOCAL_MAX_RESIDUAL_DB: f64 = 1.5;
+const LOCAL_MAX_INTERAURAL_RESIDUAL_DB: f64 = 1.5;
 const LOCAL_MIN_COVERAGE_45_FRACTION: f64 = 0.97;
 const LOCAL_MAX_COVERAGE_RADIUS_DEGREES: f64 = 60.0;
 const LOCAL_MAX_AREA_RATIO: f64 = 4.0;
@@ -1675,11 +1676,11 @@ pub(crate) struct Report {
     pub before_hdf_db: [[f64; 3]; 2],
     pub after_hdf_db: [[f64; 3]; 2],
     /// Bounded per-ear spectral correction relative to the bank's own
-    /// diffuse-field response. This never exceeds +/-6 dB.
+    /// diffuse-field response. This never exceeds +/-3 dB.
     pub max_correction_db: [f64; 2],
     /// Frequency-independent per-ear alignment to an externally supplied
     /// dense/companion reference. This is separate from `max_correction_db`
-    /// and may exceed +/-6 dB when two libraries have different absolute
+    /// and may exceed +/-3 dB when two libraries have different absolute
     /// response levels.
     pub shared_reference_gain_db: [f64; 2],
     pub max_ild_change_db: f64,
@@ -3039,7 +3040,7 @@ mod tests {
     }
 
     #[test]
-    fn per_ear_hdf_is_equalized_independently_to_a_flat_common_target() {
+    fn per_ear_hdf_is_corrected_toward_a_common_target_with_a_three_db_limit() {
         let mut irs = synthetic_bank(96, 256, 64);
         let before_l = hdf_curve_db(&irs, TEST_RATE, 0, &TEST_POINTS);
         let before_r = hdf_curve_db(&irs, TEST_RATE, 1, &TEST_POINTS);
@@ -3054,13 +3055,15 @@ mod tests {
         let after_r = hdf_curve_db(&irs, TEST_RATE, 1, &TEST_POINTS);
         let spread_l = max_spread(&after_l);
         let spread_r = max_spread(&after_r);
+        let before_spread_l = max_spread(&before_l);
+        let before_spread_r = max_spread(&before_r);
         assert!(
-            spread_l < 0.6,
-            "left HDF spread was {spread_l:.3} dB: {after_l:?}"
+            spread_l < before_spread_l,
+            "left HDF spread did not improve: {before_spread_l:.3} -> {spread_l:.3} dB"
         );
         assert!(
-            spread_r < 0.6,
-            "right HDF spread was {spread_r:.3} dB: {after_r:?}"
+            spread_r < before_spread_r,
+            "right HDF spread did not improve: {before_spread_r:.3} -> {spread_r:.3} dB"
         );
         assert!(
             (after_l[2] - after_r[2]).abs() < 0.5,
@@ -4313,8 +4316,10 @@ mod tests {
         assert!(model
             .max_residual_db()
             .iter()
-            .all(|value| *value <= 3.0 + 1.0e-9));
-        assert!(model.max_interaural_residual_db() <= 3.0 + 1.0e-9);
+            .all(|value| *value <= LOCAL_MAX_RESIDUAL_DB + 1.0e-9));
+        assert!(
+            model.max_interaural_residual_db() <= LOCAL_MAX_INTERAURAL_RESIDUAL_DB + 1.0e-9
+        );
 
         let mut different = false;
         for (index, filter) in model.filters().iter().enumerate() {
@@ -4374,8 +4379,8 @@ mod tests {
     fn local_diffuse_field_power_correction_has_the_right_direction_and_bounds() {
         let boosted = bounded_local_inverse_gain(1.0, 0.25);
         let cut = bounded_local_inverse_gain(1.0, 4.0);
-        assert!((boosted - 10.0_f64.powf(3.0 / 20.0)).abs() < 1.0e-9);
-        assert!((cut - 10.0_f64.powf(-3.0 / 20.0)).abs() < 1.0e-9);
+        assert!((boosted - 10.0_f64.powf(LOCAL_MAX_RESIDUAL_DB / 20.0)).abs() < 1.0e-9);
+        assert!((cut - 10.0_f64.powf(-LOCAL_MAX_RESIDUAL_DB / 20.0)).abs() < 1.0e-9);
         assert!(boosted > 1.0 && cut < 1.0);
     }
 
@@ -4617,15 +4622,6 @@ mod tests {
                         * (global_1khz[ear] * local_at_bin[right][ear] / reference)
                             .max(1.0e-30)
                             .log10();
-                    let local_change = left_gain - right_gain;
-                    let legacy_allowed = (LOCAL_CUE_LOSS_FRACTION * before.abs())
-                        .min(LOCAL_CUE_MAX_LOSS_DB);
-                    if before * local_change < 0.0
-                        && before.abs() - (before + local_change).abs()
-                            > legacy_allowed + 1.0e-9
-                    {
-                        unguarded_violations += 1;
-                    }
                     let left_effective_gain = confidence[left][bin] * left_gain;
                     let right_effective_gain = confidence[right][bin] * right_gain;
                     let protection = cue_pair_protection_weight(
@@ -4634,6 +4630,10 @@ mod tests {
                         features[right][ear],
                     );
                     let allowed = local_cue_allowed_loss(before, protection);
+                    let unguarded = before + left_effective_gain - right_effective_gain;
+                    if before * unguarded < 0.0 || before.abs() - unguarded.abs() > allowed + 1.0e-9 {
+                        unguarded_violations += 1;
+                    }
                     let guarded_change = model.cue_alpha()[left][bin] * left_effective_gain
                         - model.cue_alpha()[right][bin] * right_effective_gain;
                     if before * (before + guarded_change) < 0.0 {

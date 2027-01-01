@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 
 CPU = {0x1000007: 'x64', 0x100000c: 'arm64', 0x8664: 'x64', 0xaa64: 'arm64'}
-DIFFUSE_FIELD_METHOD = 'sda-hdf-dtf-v1'
+DIFFUSE_FIELD_METHOD = 'sda-hdf-dtf-v2'
 DIFFUSE_FIELD_TAPS = 257
 HRTF_SOURCE_DOMAIN_V1 = b'sda-hrtf-dfe-source-v1\0'
 HRTF_SOURCE_DOMAIN_V2 = b'sda-hrtf-dfe-source-v2\0'
@@ -103,7 +103,7 @@ def validate_apple_diffuse_field_filter(manifest, label, read_file, recipe_path)
         assert isinstance(value, str) and re.fullmatch(r'[a-f0-9]{64}', value), f'{label}: invalid {key}'
     coefficients = (diffuse_field_ear_bytes(filter_data.get('left'), f'{label} left')
                     + diffuse_field_ear_bytes(filter_data.get('right'), f'{label} right'))
-    expected = hashlib.sha256(b'sda-hdf-dtf-v1\0' + coefficients).hexdigest()
+    expected = hashlib.sha256(DIFFUSE_FIELD_METHOD.encode('ascii') + b'\0' + coefficients).hexdigest()
     assert filter_data['filterSha256'] == expected, f'{label}: filterSha256 does not match coefficients'
     for position in manifest.get('positions', []):
         for kind in ('dry', 'wet'):

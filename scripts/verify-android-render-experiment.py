@@ -34,7 +34,7 @@ for path in paths:
             for name in libraries:
                 assert b'Shared HRTFHQ clarity profile v1' in apk.read(name), 'Stale native HRTF library: '+name
                 assert b'Java_com_sda_nativebridge_SdaEngine_nativeSetBinauralEnabled' in apk.read(name), 'Stale native spatial-mode API: '+name
-                assert b'sda-hdf-dtf-v1' in apk.read(name), 'Stale diffuse-field implementation: '+name
+                assert b'sda-hdf-dtf-v2' in apk.read(name), 'Stale diffuse-field implementation: '+name
                 assert b'Java_com_sda_nativebridge_SdaEngine_nativePrepareReferenceMonitor' in apk.read(name), 'Stale diffuse-field reference API: '+name
                 assert b'Java_com_sda_nativebridge_SdaEngine_nativePrepareSpatialCues' in apk.read(name), 'Stale diffuse-field cue API: '+name
         if len(sys.argv)>2:

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const hash=b=>createHash('sha256').update(b).digest('hex');
-const DIFFUSE_FIELD_METHOD='sda-hdf-dtf-v1';
+const DIFFUSE_FIELD_METHOD='sda-hdf-dtf-v2';
 const DIFFUSE_FIELD_TAPS=257;
 const DIFFUSE_FIELD_SAMPLE_RATE=48000;
 const SHA256_HEX=/^[a-f0-9]{64}$/;
