@@ -1971,6 +1971,10 @@ impl NativeHrtfSet {
                 .unwrap_or(256)
                 + crate::directional::INTERPOLATION_TAIL;
         }
+        let shared_depth_taps = self.shared_depth.as_ref().map_or(0, |bank| {
+            bank.max_taps()
+                .saturating_add(self.shared_depth_delay_samples())
+        });
         let base = self
             .cache
             .iter()
@@ -1985,7 +1989,7 @@ impl NativeHrtfSet {
         let monitor_delay = self.output_max_delay();
         if !self.cinema.enabled {
             return (base + monitor_delay)
-                .max(self.shared_depth.as_ref().map_or(0, |bank| bank.max_taps()))
+                .max(shared_depth_taps)
                 .max(self.speaker_tap_floor);
         }
         let room = self.room_profile.as_ref().map_or(0, |p| {
@@ -2031,6 +2035,14 @@ impl NativeHrtfSet {
             base.max(room)
         };
         (length + delay + tail + monitor_delay).max(self.speaker_tap_floor)
+    }
+
+    fn shared_depth_delay_samples(&self) -> usize {
+        if self.diffuse_field_enabled && self.diffuse_field_filter.is_some() {
+            crate::diffuse_field::COMMON_DELAY
+        } else {
+            0
+        }
     }
 
     pub fn mixed_speaker(
@@ -2230,7 +2242,13 @@ impl NativeHrtfSet {
                 return Ok((left, right));
             }
             if let Some(bank) = &self.shared_depth {
-                bank.add(name, layout, &mut left, &mut right)?;
+                bank.add_with_delay(
+                    name,
+                    layout,
+                    &mut left,
+                    &mut right,
+                    self.shared_depth_delay_samples(),
+                )?;
             }
         }
         Ok((left, right))

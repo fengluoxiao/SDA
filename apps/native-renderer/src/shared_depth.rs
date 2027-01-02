@@ -38,6 +38,17 @@ impl Bank {
         left: &mut [f32],
         right: &mut [f32],
     ) -> Result<(), String> {
+        self.add_with_delay(name, layout, left, right, 0)
+    }
+
+    pub(crate) fn add_with_delay(
+        &self,
+        name: &str,
+        layout: &str,
+        left: &mut [f32],
+        right: &mut [f32],
+        delay_samples: usize,
+    ) -> Result<(), String> {
         if layout != self.manifest.layout {
             return Err("Shared HRTFHQ depth profile v1: layout mismatch".into());
         }
@@ -47,12 +58,17 @@ impl Bank {
             .iter()
             .find(|s| s.name == name)
             .ok_or("Shared HRTFHQ depth profile v1: missing speaker")?;
-        if left.len() < s.taps || right.len() < s.taps {
+        let required = s
+            .taps
+            .checked_add(delay_samples)
+            .ok_or("Shared HRTFHQ depth profile v1: delay overflow")?;
+        if left.len() < required || right.len() < required {
             return Err("Shared HRTFHQ depth profile v1: short output".into());
         }
         for (ear, out) in [left, right].into_iter().enumerate() {
-            for (dst, src) in out.iter_mut().zip(
-                &self.samples[s.offset_floats + ear * s.taps..s.offset_floats + (ear + 1) * s.taps],
+            let start = s.offset_floats + ear * s.taps;
+            for (dst, src) in out[delay_samples..required].iter_mut().zip(
+                &self.samples[start..start + s.taps],
             ) {
                 *dst += src;
             }

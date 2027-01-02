@@ -121,6 +121,35 @@ fn shared_hrtfhq_depth_preserves_direct_and_respects_layout_and_user_room() {
 }
 
 #[test]
+fn shared_hrtfhq_reflections_follow_diffuse_field_delay_and_keep_their_tail() {
+    let original=hrtf::NativeHrtfSet::load_calibrated(&manifest()).unwrap();
+    for layout in [vbap::LayoutId::Dolby7_1_4,vbap::LayoutId::Sony360Ra13] {
+        for (name,enabled,per_source) in [("off",false,false),("global",true,false),("per-source",true,true)] {
+            let mut set=original.clone();
+            set.set_diffuse_field_mode(enabled,per_source).unwrap();
+            set.configure_spatial_cues(layout).unwrap();
+            let speaker=&vbap::speakers(layout)[0];
+            let delay=if enabled {diffuse_field::COMMON_DELAY} else {0};
+            let direct=set.mixed_speaker(speaker.name,layout.as_str(),speaker.azimuth as f64,speaker.elevation as f64,0.).unwrap();
+            let bank=shared_depth::merged_bank(layout).unwrap().unwrap();
+            let mut expected=direct.clone();
+            bank.add_with_delay(speaker.name,layout.as_str(),&mut expected.0,&mut expected.1,delay).unwrap();
+            let actual=set.mixed_speaker(speaker.name,layout.as_str(),speaker.azimuth as f64,speaker.elevation as f64,set.effective_wet(0.)).unwrap();
+            assert_eq!(actual.0.len(),expected.0.len(),"{:?} {name} left tail",layout);
+            assert_eq!(actual.1.len(),expected.1.len(),"{:?} {name} right tail",layout);
+            assert!(actual.0.iter().chain(&actual.1).zip(expected.0.iter().chain(&expected.1))
+                .all(|(actual,expected)|(actual-expected).abs()<1e-7),"{:?} {name} reflection timing or gain changed",layout);
+            assert!(actual.0.len()>=delay+bank.max_taps());
+            if enabled {
+                assert!(actual.0[delay..delay+bank.max_taps()].iter()
+                    .zip(direct.0[delay..delay+bank.max_taps()].iter())
+                    .any(|(actual,direct)|(actual-direct).abs()>1e-7),"{:?} {name} lost its delayed reflection tail",layout);
+            }
+        }
+    }
+}
+
+#[test]
 fn rear_candidate_engine_callback_head_pose_and_layouts() {
     for (layout,mode) in [(vbap::LayoutId::Dolby7_1_4,"objects"),(vbap::LayoutId::Sony360Ra13,"objects"),(vbap::LayoutId::Dolby7_1_4,"beds"),(vbap::LayoutId::Stereo2_0,"stereo")] {
         let a=render_rear_recipe(layout,128,mode,false,3.0);let b=render_rear_recipe(layout,512,mode,false,3.0);
